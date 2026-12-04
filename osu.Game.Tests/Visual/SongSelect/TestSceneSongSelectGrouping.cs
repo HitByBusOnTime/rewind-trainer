@@ -53,7 +53,7 @@ namespace osu.Game.Tests.Visual.SongSelect
             AddUntilStep("the folder bar shows on its own", () => SongSelect.ChildrenOfType<GroupNavigator>().Single().Alpha, () => Is.GreaterThan(0));
 
             // The first version drew the buttons as two blocks covering the whole list.
-            AddUntilStep("small labels: the folder above and the open one at the top of the list, the one below at the bottom", () =>
+            AddUntilStep("small labels stacked at the top of the list: the folder above, the open one, the one below", () =>
             {
                 var navigator = SongSelect.ChildrenOfType<GroupNavigator>().Single();
                 var list = Carousel.ScreenSpaceDrawQuad;
@@ -66,7 +66,7 @@ namespace osu.Game.Tests.Visual.SongSelect
                 return (navigator.Previous.Alpha > 0 || navigator.Next.Alpha > 0)
                        && small(current) && current.Centre.Y < list.Centre.Y
                        && (navigator.Previous.Alpha == 0 || (small(above) && above.Centre.Y < current.Centre.Y))
-                       && (navigator.Next.Alpha == 0 || (small(below) && below.Centre.Y > list.Centre.Y));
+                       && (navigator.Next.Alpha == 0 || (small(below) && below.Centre.Y > current.Centre.Y && below.Centre.Y < list.Centre.Y));
             });
 
             // Song select opens on a map, so a folder is already open: go to the one below it, or above it when it's the last.

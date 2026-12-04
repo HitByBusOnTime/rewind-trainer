@@ -18,9 +18,9 @@ using osuTK.Graphics;
 namespace osu.Game.Screens.Select
 {
     /// <summary>
-    /// Small labels over the song list when it's grouped (like "2 stars" when grouped by difficulty): the folder above at the top
-    /// with the open folder under it, and the folder below at the bottom. Clicking the one above or below opens it, the same as
-    /// Shift+Left/Right, so a big folder doesn't have to be scrolled through to reach the next.
+    /// Small labels at the top of the song list when it's grouped (like "2 stars" when grouped by difficulty): the folder above,
+    /// the open folder, and the folder below, stacked so the mouse doesn't have to travel far. Clicking the one above or below
+    /// opens it, the same as Shift+Left/Right, so a big folder doesn't have to be scrolled through to reach the next.
     /// </summary>
     public partial class GroupNavigator : CompositeDrawable
     {
@@ -75,13 +75,12 @@ namespace osu.Game.Screens.Select
                             Anchor = Anchor.TopCentre,
                             Origin = Anchor.TopCentre,
                         },
+                        Next = new FolderLabel(() => carousel.TraverseGroups(1))
+                        {
+                            Anchor = Anchor.TopCentre,
+                            Origin = Anchor.TopCentre,
+                        },
                     }
-                },
-                Next = new FolderLabel(() => carousel.TraverseGroups(1))
-                {
-                    Anchor = Anchor.BottomCentre,
-                    Origin = Anchor.BottomCentre,
-                    Margin = new MarginPadding { Bottom = 6 },
                 },
             };
         }
