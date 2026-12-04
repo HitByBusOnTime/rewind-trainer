@@ -169,6 +169,11 @@ namespace osu.Game.Screens.Play
 
         protected GameplayClockContainer GameplayClockContainer { get; private set; }
 
+        /// <summary>
+        /// Where in the song play is, for the "Fast edit" shortcut.
+        /// </summary>
+        public double SongTime => GameplayClockContainer?.CurrentTime ?? 0;
+
         public DimmableStoryboard DimmableStoryboard { get; private set; }
 
         /// <summary>

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using osu.Framework.Input;
 using osu.Framework.Input.Bindings;
@@ -197,6 +198,7 @@ namespace osu.Game.Input.Bindings
 
         private static IEnumerable<KeyBinding> inGameKeyBindings => new[]
         {
+            new KeyBinding(InputKey.None, GlobalAction.FastEdit),
             new KeyBinding(InputKey.Space, GlobalAction.SkipCutscene),
             new KeyBinding(InputKey.ExtraMouseButton2, GlobalAction.SkipCutscene),
             new KeyBinding(InputKey.Tilde, GlobalAction.QuickRetry),
@@ -631,6 +633,10 @@ namespace osu.Game.Input.Bindings
 
         [LocalisableDescription(typeof(EditorStrings), nameof(EditorStrings.SeekToEnd))]
         EditorSeekToEnd,
+
+        // Rewind Trainer. Added last: actions are saved by number, so one put in the middle would move every binding after it.
+        [Description("Fast edit")]
+        FastEdit,
     }
 
     public enum GlobalActionCategory

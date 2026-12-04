@@ -1599,10 +1599,42 @@ namespace osu.Game
             return component;
         }
 
+        /// <summary>
+        /// From a map being played: a copy of it to edit, from a little before this point, opened in the editor here.
+        /// </summary>
+        private void startFastEdit(double songTime)
+        {
+            WorkingBeatmap practice;
+
+            try
+            {
+                practice = FastEdit.CreatePracticeDifficulty(BeatmapManager, Beatmap.Value, Ruleset.Value, songTime);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Couldn't make a difficulty to fast edit");
+                return;
+            }
+
+            PerformFromScreen(screen =>
+            {
+                Ruleset.Value = practice.BeatmapInfo.Ruleset;
+                Beatmap.Value = practice;
+                screen.Push(new EditorLoader());
+            }, new[] { typeof(MainMenu) });
+        }
+
         public bool OnPressed(KeyBindingPressEvent<GlobalAction> e)
         {
             switch (e.Action)
             {
+                case GlobalAction.FastEdit:
+                    if (ScreenStack.CurrentScreen is not Player player)
+                        return false;
+
+                    startFastEdit(player.SongTime);
+                    return true;
+
                 case GlobalAction.DecreaseVolume:
                 case GlobalAction.IncreaseVolume:
                     return volume.Adjust(e.Action);

@@ -209,6 +209,12 @@ namespace osu.Game.Beatmaps
             return addDifficultyToSet(targetBeatmapSet, newBeatmap, referenceWorkingBeatmap.Skin, referenceWorkingBeatmap.Storyboard);
         }
 
+        /// <summary>
+        /// Adds a difficulty made elsewhere to a set, with the skin and storyboard of <paramref name="referenceWorkingBeatmap"/>.
+        /// </summary>
+        public WorkingBeatmap AddDifficulty(BeatmapSetInfo targetBeatmapSet, IBeatmap newBeatmap, WorkingBeatmap referenceWorkingBeatmap)
+            => addDifficultyToSet(targetBeatmapSet, newBeatmap, referenceWorkingBeatmap.Skin, referenceWorkingBeatmap.Storyboard);
+
         private WorkingBeatmap addDifficultyToSet(BeatmapSetInfo targetBeatmapSet, IBeatmap newBeatmap, ISkin beatmapSkin, Storyboard storyboard)
         {
             // populate circular beatmap set info <-> beatmap info references manually.
