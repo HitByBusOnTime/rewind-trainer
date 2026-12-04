@@ -674,7 +674,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         public void TestChordLimitIs60MillisecondsByDefault() => Assert.That(new ManiaModRewindOnMiss().ChordLimitMilliseconds.Value, Is.EqualTo(60));
 
         /// <summary>
-        /// Two notes 100 ms apart in different columns, pressed in the same frame half way between them, or each on time.
+        /// Two notes 100 ms apart in different columns, pressed in the same frame between them, or each on time.
         /// </summary>
         private void pressedTogetherTest(bool enabled, bool together, bool expectRewind)
         {
@@ -722,7 +722,9 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
 
                 for (int i = 0; i < 2; i++)
                 {
-                    double pressAt = together ? 1050 : 1000 + i * 100;
+                    // Pressed together a little before half way: a frame can land up to about 40 ms late, and each press has to stay
+                    // inside its note's hit window (halved at half speed) or it's simply a miss.
+                    double pressAt = together ? 1030 : 1000 + i * 100;
 
                     if (!pressed[i] && Player.GameplayClockContainer.IsRunning && t >= pressAt)
                     {

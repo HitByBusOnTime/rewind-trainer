@@ -215,6 +215,10 @@ namespace osu.Game.Rulesets.Mania.UI
             if (!judgedObject.DisplayResult || !DisplayJudgements.Value)
                 return;
 
+            // Rewind Trainer: hits show nothing in mania (skins label them PERFECT / GOOD / MEH, which the player didn't want), only misses.
+            if (result.IsHit)
+                return;
+
             judgements.Clear(false);
             judgements.Add(judgementPooler.Get(result.Type, j => j.Apply(result, judgedObject))!);
         }
