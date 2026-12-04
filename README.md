@@ -33,7 +33,7 @@ Other things this build adds:
 - **Middle-click a map** in the song list to search for its name.
 - **No Perfect or Good in mania.** A hit that would be a Perfect counts as a 300 (Great), and a Good as a 100 (Ok), like osu!.
 - **Fast edit** (Left Alt, or change it in Settings > Input > In Game). Pressed during a song, it opens the editor on a new difficulty: an exact copy of the one you're playing (in the mode you're playing, so a convert becomes that mode's notes), with everything more than 5% of the map before that point removed, and the editor at that point.
-- **Maps you've made your own version of are marked.** When you've added a difficulty of your own to a map (not from the website, like an edited copy), its official difficulties and the set show **HAS YOUR MAP**.
+- **Maps you've made your own version of are marked.** The difficulty you made an edit of (like "Easy" for "Easy (fast edit)" or "Easy (copy)") shows **HAS YOUR MAP**.
 
 ## Install (Windows 64-bit)
 
