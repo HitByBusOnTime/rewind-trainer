@@ -102,13 +102,13 @@ namespace osu.Game.Rulesets.Mania.Scoring
         private double meh;
         private double miss;
 
+        // Rewind Trainer leaves Perfect and Good out of mania, as the player asked: a hit that would be a Perfect is a Great (300)
+        // and one that would be a Good is an Ok (100), so mania has 300 / 100 / 50 / miss like osu!.
         public override bool IsHitResultAllowed(HitResult result)
         {
             switch (result)
             {
-                case HitResult.Perfect:
                 case HitResult.Great:
-                case HitResult.Good:
                 case HitResult.Ok:
                 case HitResult.Meh:
                 case HitResult.Miss:

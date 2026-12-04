@@ -409,9 +409,7 @@ namespace osu.Game.Rulesets.Mania
         {
             return new[]
             {
-                HitResult.Perfect,
                 HitResult.Great,
-                HitResult.Good,
                 HitResult.Ok,
                 HitResult.Meh,
                 HitResult.Miss,

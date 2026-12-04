@@ -8,6 +8,9 @@ namespace osu.Game.Rulesets.Mania.Judgements
 {
     public class ManiaJudgement : Judgement
     {
+        // Without Perfect (see ManiaHitWindows), a Great is the best a note can get.
+        public override HitResult MaxResult => HitResult.Great;
+
         protected override double HealthIncreaseFor(HitResult result)
         {
             switch (result)
@@ -22,7 +25,7 @@ namespace osu.Game.Rulesets.Mania.Judgements
                     return DEFAULT_MAX_HEALTH_INCREASE * 0.1;
 
                 case HitResult.Great:
-                    return DEFAULT_MAX_HEALTH_INCREASE * 0.8;
+                    return DEFAULT_MAX_HEALTH_INCREASE;
 
                 case HitResult.Perfect:
                     return DEFAULT_MAX_HEALTH_INCREASE;

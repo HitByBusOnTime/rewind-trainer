@@ -78,8 +78,9 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             }
         }
 
-        [TestCase(HitResult.Perfect, false, false)]
-        [TestCase(HitResult.Great, false, true)]
+        // Without Perfect in mania, a Great is an SS hit.
+        [TestCase(HitResult.Great, false, false)]
+        [TestCase(HitResult.Ok, false, true)]
         [TestCase(HitResult.Meh, false, true)]
         [TestCase(HitResult.Miss, true, true)]
         public void TestNoteTriggers(HitResult type, bool onMiss, bool onNotSS)
