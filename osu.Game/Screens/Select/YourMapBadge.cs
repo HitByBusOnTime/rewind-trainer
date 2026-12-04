@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System.Linq;
+using System.Text.RegularExpressions;
 using osu.Framework.Allocation;
 using osu.Framework.Extensions.Color4Extensions;
 using osu.Framework.Graphics;
@@ -15,8 +16,10 @@ using osuTK.Graphics;
 namespace osu.Game.Screens.Select
 {
     /// <summary>
-    /// Marks the official maps the player has made a version of their own from (a difficulty that isn't from the website,
-    /// like a copy they edited, added to the same set). The player's own difficulties themselves aren't marked.
+    /// Marks the official difficulties the player has made a version of their own from: a difficulty that isn't from the website
+    /// added to the same set, named after it like "Easy (fast edit)" or "Easy (copy)". Only that difficulty is marked, not the
+    /// rest of the set, and the player's own difficulties themselves aren't. One renamed to something else ("practic") doesn't
+    /// say what it came from, so it marks nothing.
     /// </summary>
     public partial class YourMapBadge : CircularContainer
     {
@@ -35,16 +38,52 @@ namespace osu.Game.Screens.Select
         /// </summary>
         public static bool IsYourOwn(BeatmapInfo beatmap) => beatmap.OnlineID <= 0 && beatmap.BeatmapSet?.Protected != true;
 
+        private static readonly Regex copy_suffix = new Regex(@" \((copy|fast edit|\d+)\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The name of the difficulty a copy was made from: "Easy (fast edit)", "Easy (copy)" and "Easy (copy) (2)" all give "Easy".
+        /// </summary>
+        public static string MadeFrom(string difficultyName)
+        {
+            string previous;
+
+            do
+            {
+                previous = difficultyName;
+                difficultyName = copy_suffix.Replace(difficultyName, string.Empty);
+            } while (difficultyName != previous);
+
+            return difficultyName;
+        }
+
+        /// <summary>
+        /// Every name a copy's name could have come from, taking one suffix off at a time, in case the original itself ends in one, like "Insane (2)".
+        /// </summary>
+        private static System.Collections.Generic.IEnumerable<string> namesOnTheWay(string difficultyName)
+        {
+            string next = copy_suffix.Replace(difficultyName, string.Empty);
+
+            while (next != difficultyName)
+            {
+                yield return next;
+
+                difficultyName = next;
+                next = copy_suffix.Replace(difficultyName, string.Empty);
+            }
+        }
+
         public static BadgeKind KindOf(BeatmapInfo beatmap)
         {
-            if (IsYourOwn(beatmap))
+            if (IsYourOwn(beatmap) || beatmap.BeatmapSet == null)
                 return BadgeKind.None;
 
-            return beatmap.BeatmapSet?.Beatmaps.Any(IsYourOwn) == true ? BadgeKind.HasYourMap : BadgeKind.None;
+            return beatmap.BeatmapSet.Beatmaps.Any(b => IsYourOwn(b) && b.DifficultyName != beatmap.DifficultyName && namesOnTheWay(b.DifficultyName).Contains(beatmap.DifficultyName))
+                ? BadgeKind.HasYourMap
+                : BadgeKind.None;
         }
 
         public static BadgeKind KindOf(BeatmapSetInfo beatmapSet)
-            => beatmapSet.Beatmaps.Any(IsYourOwn) ? BadgeKind.HasYourMap : BadgeKind.None;
+            => beatmapSet.Beatmaps.Any(b => KindOf(b) == BadgeKind.HasYourMap) ? BadgeKind.HasYourMap : BadgeKind.None;
 
         private Box background = null!;
         private OsuSpriteText text = null!;

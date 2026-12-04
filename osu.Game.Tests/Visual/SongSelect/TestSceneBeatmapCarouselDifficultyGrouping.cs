@@ -76,8 +76,13 @@ namespace osu.Game.Tests.Visual.SongSelect
             AddStep("add a set with a difficulty of your own, and a plain set", () =>
             {
                 var set = CreateTestBeatmapSetInfo(3, false);
+
+                // All in one star folder, so they're shown together.
+                foreach (var beatmap in set.Beatmaps)
+                    beatmap.StarRating = 2.5;
+
                 set.Beatmaps[0].OnlineID = -1;
-                set.Beatmaps[0].DifficultyName = "practic";
+                set.Beatmaps[0].DifficultyName = $"{set.Beatmaps[1].DifficultyName} (fast edit)";
                 BeatmapSets.Add(set);
                 BeatmapSets.Add(CreateTestBeatmapSetInfo(2, false));
             });
@@ -97,16 +102,16 @@ namespace osu.Game.Tests.Visual.SongSelect
                 return true;
             });
 
-            AddUntilStep("the official difficulties say HAS YOUR MAP and yours says nothing", () =>
+            AddUntilStep("only the difficulty your edit came from says HAS YOUR MAP", () =>
             {
                 var panels = Carousel.ChildrenOfType<PanelBeatmapStandalone>().Where(p => p.Item != null).ToList();
+                var source = panels.Where(p => YourMapBadge.KindOf(((GroupedBeatmap)p.Item!.Model).Beatmap) == YourMapBadge.BadgeKind.HasYourMap).ToList();
                 var mine = panels.Where(p => ((GroupedBeatmap)p.Item!.Model).Beatmap.OnlineID == -1).ToList();
-                var siblings = panels.Where(p => ((GroupedBeatmap)p.Item!.Model).Beatmap.BeatmapSet!.Beatmaps.Any(b => b.OnlineID == -1)
-                                                 && ((GroupedBeatmap)p.Item!.Model).Beatmap.OnlineID != -1).ToList();
 
-                return mine.Count > 0 && mine.All(p => p.ChildrenOfType<YourMapBadge>().Single().Kind == YourMapBadge.BadgeKind.None)
-                                      && siblings.All(p => p.ChildrenOfType<YourMapBadge>().Single().Kind == YourMapBadge.BadgeKind.HasYourMap)
-                                      && panels.Except(mine).Except(siblings).All(p => p.ChildrenOfType<YourMapBadge>().Single().Kind == YourMapBadge.BadgeKind.None);
+                return panels.Count >= 3 && source.Count == 1 && mine.Count == 1
+                       && ((GroupedBeatmap)mine[0].Item!.Model).Beatmap.DifficultyName == $"{((GroupedBeatmap)source[0].Item!.Model).Beatmap.DifficultyName} (fast edit)"
+                       && panels.All(p => p.ChildrenOfType<YourMapBadge>().Single().Kind
+                                          == (source.Contains(p) ? YourMapBadge.BadgeKind.HasYourMap : YourMapBadge.BadgeKind.None));
             });
         }
 
