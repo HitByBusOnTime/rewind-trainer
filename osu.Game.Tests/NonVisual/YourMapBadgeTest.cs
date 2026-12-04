@@ -35,8 +35,12 @@ namespace osu.Game.Tests.NonVisual
 
             Assert.That(YourMapBadge.KindOf(easy), Is.EqualTo(YourMapBadge.BadgeKind.HasYourMap));
             Assert.That(YourMapBadge.KindOf(normal), Is.EqualTo(YourMapBadge.BadgeKind.None), "no edit of this one");
-            Assert.That(YourMapBadge.KindOf(mine), Is.EqualTo(YourMapBadge.BadgeKind.None), "your own aren't marked");
             Assert.That(YourMapBadge.KindOf(set), Is.EqualTo(YourMapBadge.BadgeKind.HasYourMap));
+
+            var yours = YourMapBadge.MarkOf(mine);
+            Assert.That(yours.Kind, Is.EqualTo(YourMapBadge.BadgeKind.MadeFrom));
+            Assert.That(yours.Text, Is.EqualTo("FROM Easy"));
+            Assert.That(yours.Colour, Is.EqualTo(YourMapBadge.MarkOf(easy).Colour), "your edit has the colour of the map it came from");
         }
 
         [Test]
@@ -45,10 +49,43 @@ namespace osu.Game.Tests.NonVisual
             var set = new BeatmapSetInfo { OnlineID = 7 };
             var insane2 = add(set, "Insane (2)", 13);
             var insane = add(set, "Insane", 14);
-            add(set, "Insane (2) (copy)", -1);
+            var mine = add(set, "Insane (2) (copy)", -1);
 
             Assert.That(YourMapBadge.KindOf(insane2), Is.EqualTo(YourMapBadge.BadgeKind.HasYourMap));
-            Assert.That(YourMapBadge.KindOf(insane), Is.EqualTo(YourMapBadge.BadgeKind.HasYourMap), "the name also reads as a copy of a copy of Insane");
+            Assert.That(YourMapBadge.KindOf(insane), Is.EqualTo(YourMapBadge.BadgeKind.None), "the nearest name wins, so the edit belongs to Insane (2) only");
+            Assert.That(YourMapBadge.MarkOf(mine).Text, Is.EqualTo("FROM Insane (2)"));
+        }
+
+        [Test]
+        public void TestEachPairHasItsOwnColour()
+        {
+            var set = new BeatmapSetInfo { OnlineID = 8 };
+            var easy = add(set, "Easy", 20);
+            var hard = add(set, "Hard", 21);
+            add(set, "Normal", 22);
+            var easyCopy = add(set, "Easy (copy)", -1);
+            var easyCopyOfCopy = add(set, "Easy (copy) (copy)", -1);
+            var hardEdit = add(set, "Hard (fast edit)", -1);
+
+            var easyColour = YourMapBadge.MarkOf(easy).Colour;
+            var hardColour = YourMapBadge.MarkOf(hard).Colour;
+
+            Assert.That(hardColour, Is.Not.EqualTo(easyColour), "two pairs in one set never share a colour");
+            Assert.That(YourMapBadge.MarkOf(easyCopy).Colour, Is.EqualTo(easyColour));
+            Assert.That(YourMapBadge.MarkOf(easyCopyOfCopy).Colour, Is.EqualTo(easyColour), "a copy of your copy still belongs to Easy");
+            Assert.That(YourMapBadge.MarkOf(easyCopyOfCopy).Text, Is.EqualTo("FROM Easy"));
+            Assert.That(YourMapBadge.MarkOf(hardEdit).Colour, Is.EqualTo(hardColour));
+            Assert.That(YourMapBadge.MarkOf(hardEdit).Text, Is.EqualTo("FROM Hard"));
+        }
+
+        [Test]
+        public void TestALongNameIsShortened()
+        {
+            var set = new BeatmapSetInfo { OnlineID = 9 };
+            add(set, "Lemon's Extra Extreme Insane", 30);
+            var mine = add(set, "Lemon's Extra Extreme Insane (fast edit)", -1);
+
+            Assert.That(YourMapBadge.MarkOf(mine).Text, Is.EqualTo("FROM Lemon's Extra Ext…"));
         }
 
         [Test]
@@ -56,9 +93,10 @@ namespace osu.Game.Tests.NonVisual
         {
             var set = new BeatmapSetInfo { OnlineID = 6 };
             var easy = add(set, "Easy", 12);
-            add(set, "practic", 0);
+            var practic = add(set, "practic", 0);
 
             Assert.That(YourMapBadge.KindOf(easy), Is.EqualTo(YourMapBadge.BadgeKind.None));
+            Assert.That(YourMapBadge.KindOf(practic), Is.EqualTo(YourMapBadge.BadgeKind.None));
             Assert.That(YourMapBadge.KindOf(set), Is.EqualTo(YourMapBadge.BadgeKind.None));
         }
 

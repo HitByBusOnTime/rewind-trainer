@@ -239,7 +239,7 @@ namespace osu.Game.Screens.Select
             artistText.Text = new RomanisableString(beatmapSet.Metadata.ArtistUnicode, beatmapSet.Metadata.Artist);
             updateButton.BeatmapSet = beatmapSet;
             statusPill.Status = beatmap.Status;
-            yourMapBadge.Kind = YourMapBadge.KindOf(beatmap);
+            yourMapBadge.Shown = YourMapBadge.MarkOf(beatmap);
 
             difficultyIcon.Icon = beatmap.Ruleset.CreateInstance().CreateIcon();
             difficultyIcon.Show();

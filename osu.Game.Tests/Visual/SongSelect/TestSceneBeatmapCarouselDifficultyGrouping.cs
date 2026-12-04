@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System.Collections.Generic;
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -102,16 +103,26 @@ namespace osu.Game.Tests.Visual.SongSelect
                 return true;
             });
 
-            AddUntilStep("only the difficulty your edit came from says HAS YOUR MAP", () =>
+            AddUntilStep("only the difficulty your edit came from says HAS YOUR MAP, and your edit says FROM it", () =>
             {
                 var panels = Carousel.ChildrenOfType<PanelBeatmapStandalone>().Where(p => p.Item != null).ToList();
                 var source = panels.Where(p => YourMapBadge.KindOf(((GroupedBeatmap)p.Item!.Model).Beatmap) == YourMapBadge.BadgeKind.HasYourMap).ToList();
                 var mine = panels.Where(p => ((GroupedBeatmap)p.Item!.Model).Beatmap.OnlineID == -1).ToList();
 
-                return panels.Count >= 3 && source.Count == 1 && mine.Count == 1
-                       && ((GroupedBeatmap)mine[0].Item!.Model).Beatmap.DifficultyName == $"{((GroupedBeatmap)source[0].Item!.Model).Beatmap.DifficultyName} (fast edit)"
+                if (panels.Count < 3 || source.Count != 1 || mine.Count != 1)
+                    return false;
+
+                string sourceName = ((GroupedBeatmap)source[0].Item!.Model).Beatmap.DifficultyName;
+                var sourceBadge = source[0].ChildrenOfType<YourMapBadge>().Single();
+                var mineBadge = mine[0].ChildrenOfType<YourMapBadge>().Single();
+
+                return ((GroupedBeatmap)mine[0].Item!.Model).Beatmap.DifficultyName == $"{sourceName} (fast edit)"
                        && panels.All(p => p.ChildrenOfType<YourMapBadge>().Single().Kind
-                                          == (source.Contains(p) ? YourMapBadge.BadgeKind.HasYourMap : YourMapBadge.BadgeKind.None));
+                                          == (source.Contains(p) ? YourMapBadge.BadgeKind.HasYourMap
+                                              : mine.Contains(p) ? YourMapBadge.BadgeKind.MadeFrom : YourMapBadge.BadgeKind.None))
+                       && mineBadge.Text.StartsWith($"FROM {sourceName[..10]}", StringComparison.Ordinal) // long names are shortened
+                       && mineBadge.BadgeColour == sourceBadge.BadgeColour
+                       && mineBadge.Alpha == 1 && sourceBadge.Alpha == 1;
             });
         }
 

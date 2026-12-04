@@ -217,7 +217,7 @@ namespace osu.Game.Screens.Select
 
             localRank.Beatmap = beatmap;
             difficultyText.Text = beatmap.DifficultyName;
-            yourMapBadge.Kind = YourMapBadge.KindOf(beatmap);
+            yourMapBadge.Shown = YourMapBadge.MarkOf(beatmap);
             authorText.Text = BeatmapsetsStrings.ShowDetailsMappedBy(beatmap.Metadata.Author.Username);
 
             computeStarRating();

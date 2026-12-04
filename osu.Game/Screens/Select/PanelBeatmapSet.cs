@@ -214,7 +214,7 @@ namespace osu.Game.Screens.Select
             artistText.Text = new RomanisableString(beatmapSet.Metadata.ArtistUnicode, beatmapSet.Metadata.Artist);
             updateButton.BeatmapSet = beatmapSet;
             statusPill.Status = beatmapSet.Status;
-            yourMapBadge.Kind = YourMapBadge.KindOf(beatmapSet);
+            yourMapBadge.Shown = YourMapBadge.MarkOf(beatmapSet);
             spreadDisplay.BeatmapSet.Value = beatmapSet;
         }
 

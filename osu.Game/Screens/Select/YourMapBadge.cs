@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using osu.Framework.Allocation;
@@ -16,10 +17,10 @@ using osuTK.Graphics;
 namespace osu.Game.Screens.Select
 {
     /// <summary>
-    /// Marks the official difficulties the player has made a version of their own from: a difficulty that isn't from the website
-    /// added to the same set, named after it like "Easy (fast edit)" or "Easy (copy)". Only that difficulty is marked, not the
-    /// rest of the set, and the player's own difficulties themselves aren't. One renamed to something else ("practic") doesn't
-    /// say what it came from, so it marks nothing.
+    /// Connects the player's own difficulties with the official ones they were made from. A difficulty that isn't from the website,
+    /// added to the same set and named after one, like "Easy (fast edit)" or "Easy (copy)", says "FROM Easy", and "Easy" says
+    /// "HAS YOUR MAP", both in the same colour. Each pair gets its own colour, so the two can be matched when they sit in different
+    /// star folders. One renamed to something else ("practic") doesn't say what it came from, so it's marked nothing.
     /// </summary>
     public partial class YourMapBadge : CircularContainer
     {
@@ -28,10 +29,37 @@ namespace osu.Game.Screens.Select
             None,
 
             /// <summary>
-            /// An official difficulty, or a set, with a difficulty of the player's own alongside it.
+            /// An official difficulty, or a set, with a difficulty of the player's own made from it.
             /// </summary>
             HasYourMap,
+
+            /// <summary>
+            /// The player's own difficulty, made from an official one in the same set.
+            /// </summary>
+            MadeFrom,
         }
+
+        public readonly record struct Mark(BadgeKind Kind, string Text, Color4 Colour)
+        {
+            public static readonly Mark Empty = new Mark(BadgeKind.None, string.Empty, Color4.Transparent);
+        }
+
+        /// <summary>
+        /// Bright colours told apart easily, all readable with black text. Pairs in one set never share one.
+        /// </summary>
+        private static readonly Color4[] colours =
+        {
+            Color4Extensions.FromHex("ffd60a"), // yellow
+            Color4Extensions.FromHex("4cc9f0"), // sky blue
+            Color4Extensions.FromHex("ff70a6"), // pink
+            Color4Extensions.FromHex("80ed99"), // green
+            Color4Extensions.FromHex("ff9f1c"), // orange
+            Color4Extensions.FromHex("c77dff"), // purple
+            Color4Extensions.FromHex("ff595e"), // red
+            Color4Extensions.FromHex("2ec4b6"), // teal
+        };
+
+        private const int max_name_length = 18;
 
         /// <summary>
         /// Whether a difficulty is the player's own: it isn't one from the website. The game's own sample maps aren't counted.
@@ -57,9 +85,10 @@ namespace osu.Game.Screens.Select
         }
 
         /// <summary>
-        /// Every name a copy's name could have come from, taking one suffix off at a time, in case the original itself ends in one, like "Insane (2)".
+        /// Every name a copy's name could have come from, nearest first, taking one suffix off at a time,
+        /// in case the original itself ends in one, like "Insane (2)".
         /// </summary>
-        private static System.Collections.Generic.IEnumerable<string> namesOnTheWay(string difficultyName)
+        private static IEnumerable<string> namesOnTheWay(string difficultyName)
         {
             string next = copy_suffix.Replace(difficultyName, string.Empty);
 
@@ -72,30 +101,99 @@ namespace osu.Game.Screens.Select
             }
         }
 
-        public static BadgeKind KindOf(BeatmapInfo beatmap)
+        /// <summary>
+        /// The official difficulty one of the player's own was made from: the nearest name on the way that's an official difficulty
+        /// in the same set. "Easy (copy) (copy)" passes over "Easy (copy)", which is the player's too, to "Easy".
+        /// </summary>
+        public static BeatmapInfo? SourceOf(BeatmapInfo yours)
         {
-            if (IsYourOwn(beatmap) || beatmap.BeatmapSet == null)
-                return BadgeKind.None;
+            if (!IsYourOwn(yours) || yours.BeatmapSet == null)
+                return null;
 
-            return beatmap.BeatmapSet.Beatmaps.Any(b => IsYourOwn(b) && b.DifficultyName != beatmap.DifficultyName && namesOnTheWay(b.DifficultyName).Contains(beatmap.DifficultyName))
-                ? BadgeKind.HasYourMap
-                : BadgeKind.None;
+            foreach (string name in namesOnTheWay(yours.DifficultyName))
+            {
+                var source = yours.BeatmapSet.Beatmaps.FirstOrDefault(b => !IsYourOwn(b) && b.DifficultyName == name);
+
+                if (source != null)
+                    return source;
+            }
+
+            return null;
         }
 
-        public static BadgeKind KindOf(BeatmapSetInfo beatmapSet)
-            => beatmapSet.Beatmaps.Any(b => KindOf(b) == BadgeKind.HasYourMap) ? BadgeKind.HasYourMap : BadgeKind.None;
+        /// <summary>
+        /// The official difficulties in a set that have a difficulty of the player's own made from them, easiest first.
+        /// </summary>
+        private static List<BeatmapInfo> sourcesIn(BeatmapSetInfo set)
+            => set.Beatmaps.Where(IsYourOwn).Select(SourceOf).OfType<BeatmapInfo>().Distinct()
+                  .OrderBy(b => b.StarRating).ThenBy(b => b.DifficultyName).ThenBy(b => b.ID)
+                  .ToList();
+
+        /// <summary>
+        /// The colour of a source and everything made from it: the next colour along for each source in a set,
+        /// starting from a place picked by the set, so neighbouring sets don't all start yellow.
+        /// </summary>
+        private static Color4 colourOf(BeatmapInfo source, List<BeatmapInfo> sources)
+        {
+            var set = source.BeatmapSet!;
+            int start = (int)((uint)(set.OnlineID > 0 ? set.OnlineID : set.ID.GetHashCode()) % (uint)colours.Length);
+            return colours[(start + sources.IndexOf(source)) % colours.Length];
+        }
+
+        private static string shortened(string name) => name.Length <= max_name_length ? name : name[..(max_name_length - 1)].TrimEnd() + "…";
+
+        public static Mark MarkOf(BeatmapInfo beatmap)
+        {
+            if (beatmap.BeatmapSet == null)
+                return Mark.Empty;
+
+            if (IsYourOwn(beatmap))
+            {
+                var source = SourceOf(beatmap);
+
+                return source == null
+                    ? Mark.Empty
+                    : new Mark(BadgeKind.MadeFrom, $"FROM {shortened(source.DifficultyName)}", colourOf(source, sourcesIn(beatmap.BeatmapSet)));
+            }
+
+            var sources = sourcesIn(beatmap.BeatmapSet);
+
+            return sources.Contains(beatmap)
+                ? new Mark(BadgeKind.HasYourMap, "HAS YOUR MAP", colourOf(beatmap, sources))
+                : Mark.Empty;
+        }
+
+        /// <summary>
+        /// A set with any official difficulty that has one of the player's made from it, in the colour of the first such difficulty.
+        /// </summary>
+        public static Mark MarkOf(BeatmapSetInfo beatmapSet)
+        {
+            var sources = sourcesIn(beatmapSet);
+
+            return sources.Count == 0 ? Mark.Empty : new Mark(BadgeKind.HasYourMap, "HAS YOUR MAP", colourOf(sources[0], sources));
+        }
+
+        public static BadgeKind KindOf(BeatmapInfo beatmap) => MarkOf(beatmap).Kind;
+
+        public static BadgeKind KindOf(BeatmapSetInfo beatmapSet) => MarkOf(beatmapSet).Kind;
 
         private Box background = null!;
         private OsuSpriteText text = null!;
 
-        private BadgeKind kind;
+        private Mark mark = Mark.Empty;
 
-        public BadgeKind Kind
+        public BadgeKind Kind => mark.Kind;
+
+        public string Text => mark.Text;
+
+        public Color4 BadgeColour => mark.Colour;
+
+        public Mark Shown
         {
-            get => kind;
+            get => mark;
             set
             {
-                kind = value;
+                mark = value;
 
                 if (IsLoaded)
                     updateDisplay();
@@ -119,6 +217,7 @@ namespace osu.Game.Screens.Select
                 {
                     Font = OsuFont.GetFont(size: OsuFont.Style.Caption2.Size, weight: FontWeight.Bold),
                     Margin = new MarginPadding { Horizontal = 6, Vertical = 1 },
+                    Colour = Color4.Black,
                 },
             };
         }
@@ -131,19 +230,15 @@ namespace osu.Game.Screens.Select
 
         private void updateDisplay()
         {
-            switch (kind)
+            if (mark.Kind == BadgeKind.None)
             {
-                case BadgeKind.HasYourMap:
-                    background.Colour = Color4Extensions.FromHex("ffd60a");
-                    text.Colour = Color4.Black;
-                    text.Text = "HAS YOUR MAP";
-                    Alpha = 1;
-                    break;
-
-                default:
-                    Alpha = 0;
-                    break;
+                Alpha = 0;
+                return;
             }
+
+            background.Colour = mark.Colour;
+            text.Text = mark.Text;
+            Alpha = 1;
         }
     }
 }
