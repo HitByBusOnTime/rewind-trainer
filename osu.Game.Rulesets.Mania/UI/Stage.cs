@@ -210,17 +210,12 @@ namespace osu.Game.Rulesets.Mania.UI
 
         public void Add(BarLine barLine) => base.Add(barLine);
 
+        /// <summary>
+        /// Rewind Trainer: mania shows no judgement pop-up at all, misses included. Skins label hits PERFECT / GOOD / MEH,
+        /// and the player wanted none of those, nor MISS. The pool and container stay, so nothing else that looks for them breaks.
+        /// </summary>
         internal void OnNewResult(DrawableHitObject judgedObject, JudgementResult result)
         {
-            if (!judgedObject.DisplayResult || !DisplayJudgements.Value)
-                return;
-
-            // Rewind Trainer: hits show nothing in mania (skins label them PERFECT / GOOD / MEH, which the player didn't want), only misses.
-            if (result.IsHit)
-                return;
-
-            judgements.Clear(false);
-            judgements.Add(judgementPooler.Get(result.Type, j => j.Apply(result, judgedObject))!);
         }
 
         protected override void Update()

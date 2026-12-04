@@ -787,7 +787,8 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         public void TestNotesPressedTogetherCanBeTurnedOff() => pressedTogetherTest(false, true, false);
 
         [Test]
-        public void TestMissRewindsThenResumes() => createRewindTest(new ManiaModRewindOnMiss(), new Note { StartTime = 3000 }, true);
+        // Mania shows no MISS pop-up, so there is no mark to check.
+        public void TestMissRewindsThenResumes() => createRewindTest(new ManiaModRewindOnMiss(), new Note { StartTime = 3000 }, false);
 
         [Test]
         public void TestNotSSRewindsThenResumes() => createRewindTest(new ManiaModRewindOnNotSS(), new Note { StartTime = 3000 }, false);

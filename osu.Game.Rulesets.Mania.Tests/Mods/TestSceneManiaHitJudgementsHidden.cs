@@ -17,7 +17,7 @@ using osu.Game.Tests.Visual;
 namespace osu.Game.Rulesets.Mania.Tests.Mods
 {
     /// <summary>
-    /// Hits show no judgement pop-up in mania, only misses do.
+    /// Mania shows no judgement pop-up at all: not for hits, not for misses.
     /// </summary>
     public partial class TestSceneManiaHitJudgementsHidden : ModTestScene
     {
@@ -67,7 +67,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         }
 
         [Test]
-        public void TestMissesStillShow()
+        public void TestMissesShowNothing()
         {
             CreateModTest(new ModTestData
             {
@@ -79,7 +79,9 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             });
 
             watchJudgements();
-            AddUntilStep("the miss showed", () => sawMissJudgement);
+            AddUntilStep("the note was missed", () => Player.ScoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss), () => Is.EqualTo(1));
+            AddWaitStep("give a pop-up time to show", 5);
+            AddAssert("no MISS showed", () => sawMissJudgement, () => Is.False);
             AddAssert("no hit judgement showed", () => sawHitJudgement, () => Is.False);
             AddStep("stop watching", () => watcher?.Cancel());
         }
