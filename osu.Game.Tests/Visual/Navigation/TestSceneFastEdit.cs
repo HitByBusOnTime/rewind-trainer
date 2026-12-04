@@ -6,7 +6,6 @@ using System.Linq;
 using NUnit.Framework;
 using osu.Framework.Extensions;
 using osu.Framework.Testing;
-using osu.Game.Input.Bindings;
 using osu.Game.Screens.Edit;
 using osu.Game.Screens.Play;
 using osu.Game.Screens.Select;
@@ -45,7 +44,8 @@ namespace osu.Game.Tests.Visual.Navigation
             {
                 playedName = Game.Beatmap.Value.BeatmapInfo.DifficultyName;
                 songTime = player!.SongTime;
-                Game.ChildrenOfType<GlobalActionContainer>().First().TriggerPressed(GlobalAction.FastEdit);
+                // Left Alt by default.
+                InputManager.Key(Key.AltLeft);
             });
 
             AddUntilStep("the editor is open", () => Game.ScreenStack.CurrentScreen is Editor editor && editor.IsLoaded);

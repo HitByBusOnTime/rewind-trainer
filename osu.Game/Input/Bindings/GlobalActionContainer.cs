@@ -198,7 +198,7 @@ namespace osu.Game.Input.Bindings
 
         private static IEnumerable<KeyBinding> inGameKeyBindings => new[]
         {
-            new KeyBinding(InputKey.None, GlobalAction.FastEdit),
+            new KeyBinding(InputKey.LAlt, GlobalAction.FastEdit),
             new KeyBinding(InputKey.Space, GlobalAction.SkipCutscene),
             new KeyBinding(InputKey.ExtraMouseButton2, GlobalAction.SkipCutscene),
             new KeyBinding(InputKey.Tilde, GlobalAction.QuickRetry),
