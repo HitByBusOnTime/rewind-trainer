@@ -672,6 +672,117 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         [Test]
         public void TestChordLimitIs60MillisecondsByDefault() => Assert.That(new ManiaModRewindOnMiss().ChordLimitMilliseconds.Value, Is.EqualTo(60));
 
+        /// <summary>
+        /// Two notes 100 ms apart in different columns, pressed in the same frame half way between them, or each on time.
+        /// </summary>
+        private void pressedTogetherTest(bool enabled, bool together, bool expectRewind)
+        {
+            Key[] keys = new Key[2];
+            bool[] pressed = new bool[2], released = new bool[2];
+            double[] pressedAt = new double[2];
+            bool rewound = false;
+            double furthest = double.NegativeInfinity, furthestAtRewind = 0;
+            ScheduledDelegate? player = null;
+
+            CreateModTest(new ModTestData
+            {
+                // Slowed down so frames are close together in song time.
+                Mods = new Mod[] { new ManiaModRewindOnMiss { RewindOnNotesPressedTogether = { Value = enabled } }, new ManiaModHalfTime { SpeedChange = { Value = 0.5 } } },
+                Autoplay = false,
+                CreateBeatmap = () => new Beatmap
+                {
+                    // The widest hit windows, so each note pressed 50 ms off is still a hit on its own.
+                    Difficulty = new BeatmapDifficulty { OverallDifficulty = 0 },
+                    HitObjects = new List<HitObject>
+                    {
+                        new Note { StartTime = 1000, Column = 0 },
+                        new Note { StartTime = 1100, Column = 1 },
+                        new Note { StartTime = 5000, Column = 0 },
+                    },
+                },
+                // The steps below run before this is checked.
+                PassCondition = () => true,
+            });
+
+            AddStep("find the keys for the two columns", () =>
+            {
+                int columns = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).TotalColumns;
+                var bindings = new ManiaRuleset().GetDefaultKeyBindings(columns).ToList();
+                keys[0] = (Key)bindings.First(b => b.GetAction<ManiaAction>() == ManiaAction.Key1).KeyCombination.Keys.First();
+                keys[1] = (Key)bindings.First(b => b.GetAction<ManiaAction>() == ManiaAction.Key2).KeyCombination.Keys.First();
+            });
+
+            AddStep("play", () => player = Scheduler.AddDelayed(() =>
+            {
+                if (Player?.GameplayClockContainer == null || !Player.IsLoaded || rewound)
+                    return;
+
+                double t = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+
+                for (int i = 0; i < 2; i++)
+                {
+                    double pressAt = together ? 1050 : 1000 + i * 100;
+
+                    if (!pressed[i] && Player.GameplayClockContainer.IsRunning && t >= pressAt)
+                    {
+                        pressed[i] = true;
+                        pressedAt[i] = t;
+                        InputManager.PressKey(keys[i]);
+                    }
+                    else if (pressed[i] && !released[i])
+                    {
+                        released[i] = true;
+                        InputManager.ReleaseKey(keys[i]);
+                    }
+                }
+
+                furthest = Math.Max(furthest, t);
+
+                if (t < furthest - 50)
+                {
+                    rewound = true;
+                    furthestAtRewind = furthest;
+                }
+            }, 0, true));
+
+            AddUntilStep("played the notes", () => rewound || Player.DrawableRuleset.FrameStableClock.CurrentTime > 1500);
+
+            if (expectRewind)
+            {
+                AddUntilStep("rewound", () => rewound);
+                AddAssert("for the notes pressed together", () =>
+                {
+                    TestContext.Progress.WriteLine($"TOGETHER pressed {pressedAt[0]:N0}/{pressedAt[1]:N0}, rewound at {furthestAtRewind:N0}");
+                    return furthestAtRewind > 1000 && furthestAtRewind < 1300;
+                });
+            }
+            else
+            {
+                AddUntilStep("played on", () => rewound || Player.DrawableRuleset.FrameStableClock.CurrentTime > 3000);
+                AddAssert("never rewound", () =>
+                {
+                    TestContext.Progress.WriteLine($"TOGETHER pressed {pressedAt[0]:N0}/{pressedAt[1]:N0}, rewound: {rewound}");
+                    return !rewound;
+                });
+            }
+
+            AddStep("let go", () =>
+            {
+                player?.Cancel();
+                InputManager.ReleaseKey(keys[0]);
+                InputManager.ReleaseKey(keys[1]);
+            });
+        }
+
+        [Test]
+        public void TestNotesPressedTogetherRewind() => pressedTogetherTest(true, true, true);
+
+        [Test]
+        public void TestNotesPressedOnTimeAreFine() => pressedTogetherTest(true, false, false);
+
+        [Test]
+        public void TestNotesPressedTogetherCanBeTurnedOff() => pressedTogetherTest(false, true, false);
+
         [Test]
         public void TestMissRewindsThenResumes() => createRewindTest(new ManiaModRewindOnMiss(), new Note { StartTime = 3000 }, true);
 

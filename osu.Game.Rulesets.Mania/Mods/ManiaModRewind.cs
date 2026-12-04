@@ -53,6 +53,55 @@ namespace osu.Game.Rulesets.Mania.Mods
             Precision = 5,
         };
 
+        [SettingSource("Rewind on notes pressed together", "Pressing notes that aren't a chord at the same moment (within 20 ms of each other) counts as a miss.")]
+        public BindableBool RewindOnNotesPressedTogether { get; } = new BindableBool(true);
+
+        /// <summary>
+        /// Presses this close count as at the same moment: about how close the player's real chords land (half within 15 ms).
+        /// </summary>
+        private const double pressed_together_window = 20;
+
+        /// <summary>
+        /// Notes at least this far apart in the map aren't a chord.
+        /// </summary>
+        private const double not_a_chord_gap = 60;
+
+        /// <summary>
+        /// Hits of the last moments, to compare each new one with. A result is reset rather than replaced when a rewind undoes it.
+        /// </summary>
+        private readonly List<JudgementResult> recentHits = new List<JudgementResult>();
+
+        /// <summary>
+        /// Whether this hit was pressed at the same moment as another in a different column whose note isn't part of the same chord:
+        /// notes mashed together, each still close enough to be a hit on its own.
+        /// </summary>
+        protected bool PressedTogether(JudgementResult result)
+        {
+            if (!RewindOnNotesPressedTogether.Value || !result.IsHit || result.HitObject is not Note note || note is TailNote)
+                return false;
+
+            recentHits.RemoveAll(r => !r.HasResult || !r.IsHit || Math.Abs(r.TimeAbsolute - result.TimeAbsolute) > 1000);
+
+            foreach (var other in recentHits)
+            {
+                if (other == result || other.HitObject is not ManiaHitObject otherNote || otherNote.Column == note.Column)
+                    continue;
+
+                if (Math.Abs(other.TimeAbsolute - result.TimeAbsolute) <= pressed_together_window
+                    && Math.Abs(otherNote.StartTime - note.StartTime) >= not_a_chord_gap)
+                {
+                    Logger.Log($"[rewind] notes {Math.Abs(otherNote.StartTime - note.StartTime):N0} ms apart pressed {Math.Abs(other.TimeAbsolute - result.TimeAbsolute):N0} ms apart: "
+                               + $"column {otherNote.Column + 1} at {other.TimeAbsolute:N0} for {otherNote.StartTime:N0}, column {note.Column + 1} at {result.TimeAbsolute:N0} for {note.StartTime:N0}");
+                    return true;
+                }
+            }
+
+            if (!recentHits.Contains(result))
+                recentHits.Add(result);
+
+            return false;
+        }
+
         /// <summary>
         /// The latest result of each note that's part of a chord. A result is reset rather than replaced when a rewind undoes it.
         /// </summary>
