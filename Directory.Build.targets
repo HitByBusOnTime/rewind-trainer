@@ -2,4 +2,10 @@
   <!-- Replaces Sentry's target of the same name, which records the build computer's project folder inside each game file.
        This build doesn't report errors, so nothing reads it. -->
   <Target Name="WriteSentryAttributes" />
+
+  <!-- Sentry's source generator copies every build property, the project folder among them, into the program as text.
+       It's only there to spot ahead-of-time compiled builds, and this isn't one. -->
+  <PropertyGroup>
+    <SentryDisableSourceGenerator>true</SentryDisableSourceGenerator>
+  </PropertyGroup>
 </Project>
