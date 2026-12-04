@@ -4,7 +4,9 @@
 using System.Linq;
 using NUnit.Framework;
 using osu.Framework.Graphics;
+using osu.Framework.Screens;
 using osu.Framework.Testing;
+using osu.Game.Beatmaps;
 using osu.Game.Screens.Select;
 using osu.Game.Screens.Select.Filter;
 using osuTK.Input;
@@ -20,6 +22,35 @@ namespace osu.Game.Tests.Visual.SongSelect
             InputManager.MoveMouseTo(panel());
             InputManager.Click(MouseButton.Middle);
         });
+
+        [Test]
+        public void TestSongSelectReopensOnTheMapLeft()
+        {
+            ImportBeatmapForRuleset(0);
+            ImportBeatmapForRuleset(0);
+            ImportBeatmapForRuleset(0);
+
+            LoadSongSelect();
+
+            BeatmapInfo chosen = null!;
+
+            AddStep("pick the last map", () =>
+            {
+                chosen = Beatmaps.GetAllUsableBeatmapSets().OrderBy(s => s.OnlineID).Last().Beatmaps.First();
+                Beatmap.Value = Beatmaps.GetWorkingBeatmap(chosen);
+            });
+            AddUntilStep("it's selected", () => Beatmap.Value.BeatmapInfo.ID, () => Is.EqualTo(chosen.ID));
+
+            AddStep("leave song select", () => SongSelect.Exit());
+            AddStep("as if the game were opened again", () =>
+            {
+                Screens.Select.SongSelect.ForgetLastBeatmapRestored();
+                Beatmap.SetDefault();
+            });
+
+            LoadSongSelect();
+            AddUntilStep("song select is on the map left", () => Beatmap.Value.BeatmapInfo.ID, () => Is.EqualTo(chosen.ID));
+        }
 
         [Test]
         public void TestMiddleClickingAMapSearchesForIt()

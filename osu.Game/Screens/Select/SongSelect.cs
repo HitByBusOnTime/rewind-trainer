@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.IO;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -26,6 +27,7 @@ using osu.Framework.Input.Bindings;
 using osu.Framework.Input.Events;
 using osu.Framework.Input.StateChanges;
 using osu.Framework.Logging;
+using osu.Framework.Platform;
 using osu.Framework.Screens;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
@@ -146,6 +148,75 @@ namespace osu.Game.Screens.Select
 
         [Resolved]
         private BeatmapManager beatmaps { get; set; } = null!;
+
+        [Resolved]
+        private Storage storage { get; set; } = null!;
+
+        private const string last_beatmap_file = "last-beatmap.txt";
+
+        /// <summary>
+        /// The map selected last time is brought back once per launch, on the first song select.
+        /// </summary>
+        private static bool lastBeatmapRestored;
+
+        /// <summary>
+        /// For tests: behave as if the game had just been opened.
+        /// </summary>
+        internal static void ForgetLastBeatmapRestored() => lastBeatmapRestored = false;
+
+        /// <summary>
+        /// Opens song select on the map that was selected when the game was last closed, instead of wherever the menu music left it.
+        /// </summary>
+        private void restoreLastBeatmap()
+        {
+            if (lastBeatmapRestored)
+                return;
+
+            lastBeatmapRestored = true;
+
+            try
+            {
+                if (Beatmap.Disabled || !storage.Exists(last_beatmap_file))
+                    return;
+
+                string text;
+
+                using (var stream = storage.GetStream(last_beatmap_file))
+                using (var reader = new StreamReader(stream))
+                    text = reader.ReadToEnd().Trim();
+
+                if (!Guid.TryParse(text, out var id))
+                    return;
+
+                var beatmap = beatmaps.QueryBeatmap(b => b.ID == id);
+
+                if (beatmap == null || beatmap.Hidden || beatmap.BeatmapSet?.DeletePending == true)
+                    return;
+
+                Beatmap.Value = beatmaps.GetWorkingBeatmap(beatmap);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Couldn't bring back the map selected last time");
+            }
+        }
+
+        private void rememberBeatmap(WorkingBeatmap working)
+        {
+            if (Beatmap.IsDefault || working.BeatmapInfo.BeatmapSet?.Protected == true)
+                return;
+
+            try
+            {
+                using (var stream = storage.CreateFileSafely(last_beatmap_file))
+                using (var writer = new StreamWriter(stream))
+                    writer.Write(working.BeatmapInfo.ID.ToString());
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Couldn't remember the selected map");
+            }
+        }
 
         [Resolved]
         private IAPIProvider api { get; set; } = null!;
@@ -669,6 +740,8 @@ namespace osu.Game.Screens.Select
         {
             base.OnEntering(e);
 
+            restoreLastBeatmap();
+
             this.FadeIn();
             onArrivingAtScreen();
         }
@@ -746,6 +819,8 @@ namespace osu.Game.Screens.Select
         {
             if (!this.IsCurrentScreen())
                 return;
+
+            rememberBeatmap(e.NewValue);
 
             ensureGlobalBeatmapValid();
 

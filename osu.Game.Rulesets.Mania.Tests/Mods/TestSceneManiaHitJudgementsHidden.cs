@@ -11,6 +11,7 @@ using osu.Game.Rulesets.Mania.Mods;
 using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.UI;
 using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Scoring;
 using osu.Game.Tests.Visual;
 
 namespace osu.Game.Rulesets.Mania.Tests.Mods
@@ -58,6 +59,10 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             watchJudgements();
             AddUntilStep("all the notes were hit", () => Player.ScoreProcessor.JudgedHits, () => Is.EqualTo(8));
             AddAssert("no judgement showed", () => sawHitJudgement, () => Is.False);
+            AddAssert("scored as 300s, never Perfect or Good", () =>
+                Player.ScoreProcessor.Statistics.GetValueOrDefault(HitResult.Great) == 8
+                && Player.ScoreProcessor.Statistics.GetValueOrDefault(HitResult.Perfect) == 0
+                && Player.ScoreProcessor.Statistics.GetValueOrDefault(HitResult.Good) == 0);
             AddStep("stop watching", () => watcher?.Cancel());
         }
 
