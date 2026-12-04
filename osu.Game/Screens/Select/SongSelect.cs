@@ -1158,6 +1158,8 @@ namespace osu.Game.Screens.Select
 
         void ISongSelect.AddToSearch(string query) => FilterControl.AddToSearch(query);
 
+        void ISongSelect.SearchFor(string query) => FilterControl.Search(query);
+
         bool ISongSelect.CanPresentScore => true;
 
         void ISongSelect.PresentScore(ScoreInfo score, ScorePresentType presentType)

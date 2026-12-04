@@ -49,6 +49,11 @@ namespace osu.Game.Screens.Select
         void AddToSearch(string query);
 
         /// <summary>
+        /// Replace the filter text query with the provided string.
+        /// </summary>
+        void SearchFor(string query) => AddToSearch(query);
+
+        /// <summary>
         /// Gets relevant actionable items for beatmap context menus, based on the type of song select.
         /// </summary>
         IEnumerable<OsuMenuItem> GetForwardActions(BeatmapInfo beatmap);

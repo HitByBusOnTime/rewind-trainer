@@ -70,6 +70,8 @@ namespace osu.Game.Screens.Select
 
         private BeatmapInfo beatmap => ((GroupedBeatmap)Item!.Model).Beatmap;
 
+        protected override string? NameForSearch => beatmap.BeatmapSet?.Metadata.Title;
+
         public PanelBeatmap()
         {
             PanelXOffset = 60;

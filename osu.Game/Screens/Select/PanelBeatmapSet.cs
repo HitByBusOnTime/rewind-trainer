@@ -73,6 +73,8 @@ namespace osu.Game.Screens.Select
         [Resolved]
         private IBindable<RulesetInfo> ruleset { get; set; } = null!;
 
+        protected override string? NameForSearch => groupedBeatmapSet.BeatmapSet.Metadata.Title;
+
         private GroupedBeatmapSet groupedBeatmapSet
         {
             get

@@ -23,6 +23,7 @@ using osu.Game.Graphics.UserInterface;
 using osu.Game.Overlays;
 using osuTK;
 using osuTK.Graphics;
+using osuTK.Input;
 
 namespace osu.Game.Screens.Select
 {
@@ -261,6 +262,25 @@ namespace osu.Game.Screens.Select
 
             // Important to set this to null to handle reuse scenarios correctly, see `Item` implementation.
             item = null;
+        }
+
+        [Resolved(CanBeNull = true)]
+        private ISongSelect? searchTarget { get; set; }
+
+        /// <summary>
+        /// What to search for when this panel is middle-clicked, or null for nothing: a map's name, to find all of it quickly.
+        /// </summary>
+        protected virtual string? NameForSearch => null;
+
+        protected override bool OnMouseDown(MouseDownEvent e)
+        {
+            if (e.Button == MouseButton.Middle && item != null && searchTarget != null && NameForSearch is string name)
+            {
+                searchTarget.SearchFor(name);
+                return true;
+            }
+
+            return base.OnMouseDown(e);
         }
 
         protected override bool OnClick(ClickEvent e)
