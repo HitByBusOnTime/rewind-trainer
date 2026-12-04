@@ -30,7 +30,9 @@ Other things this build adds:
 
 - **Your mods are remembered.** The mods you pick, and their settings, are still selected the next time you open the game.
 - **Star folders you can jump between.** When the song list is grouped (for example by difficulty), small labels at the top of the list show the folder above, the one you're in and the one below. Click one to jump there. Shift+Left and Shift+Right do the same. Converted maps (an osu! map played in mania, say) go into folders by their stars in the mode you're playing; the first time, those are worked out in the background.
-- **Fast edit.** Give "Fast edit" a key in Settings > Input > In Game. Pressed during a song, it opens the editor on a new difficulty: an exact copy of the one you're playing (in the mode you're playing, so a convert becomes that mode's notes), with everything more than 5% of the map before that point removed, and the editor at that point.
+- **Middle-click a map** in the song list to search for its name.
+- **No Perfect or Good in mania.** A hit that would be a Perfect counts as a 300 (Great), and a Good as a 100 (Ok), like osu!.
+- **Fast edit** (Left Alt, or change it in Settings > Input > In Game). Pressed during a song, it opens the editor on a new difficulty: an exact copy of the one you're playing (in the mode you're playing, so a convert becomes that mode's notes), with everything more than 5% of the map before that point removed, and the editor at that point.
 - **Maps you've made your own version of are marked.** When you've added a difficulty of your own to a map (not from the website, like an edited copy), its official difficulties and the set show **HAS YOUR MAP**.
 
 ## Install (Windows 64-bit)
