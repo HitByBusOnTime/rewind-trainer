@@ -17,8 +17,6 @@ using osu.Framework.Logging;
 using osu.Framework.Testing;
 using osu.Framework.Timing;
 using osu.Game.Configuration;
-using osu.Game.Graphics;
-using osu.Game.Graphics.Sprites;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
@@ -380,7 +378,6 @@ namespace osu.Game.Rulesets.Mods
 
         private Box tint = null!;
         private Box flash = null!;
-        private FillFlowContainer banner = null!;
         private CircularContainer ring = null!;
 
         public RewindOverlay(DrawableRuleset<TObject> drawableRuleset, Func<JudgementResult, bool> shouldRewind, Func<TAction, bool> ignoreDuringRewind,
@@ -434,33 +431,6 @@ namespace osu.Game.Rulesets.Mods
                         RelativeSizeAxes = Axes.Both,
                         Alpha = 0,
                         AlwaysPresent = true,
-                    },
-                },
-                banner = new FillFlowContainer
-                {
-                    Anchor = Anchor.TopCentre,
-                    Origin = Anchor.TopCentre,
-                    AutoSizeAxes = Axes.Both,
-                    Direction = FillDirection.Horizontal,
-                    Spacing = new Vector2(14, 0),
-                    Y = 90,
-                    Alpha = 0,
-                    Children = new Drawable[]
-                    {
-                        new SpriteIcon
-                        {
-                            Anchor = Anchor.CentreLeft,
-                            Origin = Anchor.CentreLeft,
-                            Size = new Vector2(36),
-                            Icon = FontAwesome.Solid.Backward,
-                        },
-                        new OsuSpriteText
-                        {
-                            Anchor = Anchor.CentreLeft,
-                            Origin = Anchor.CentreLeft,
-                            Font = OsuFont.Torus.With(size: 48, weight: FontWeight.Bold),
-                            Text = "REWIND",
-                        },
                     },
                 },
                 flash = new Box
@@ -540,9 +510,6 @@ namespace osu.Game.Rulesets.Mods
             tint.ClearTransforms();
             tint.FadeTo(0.18f, 150);
 
-            banner.ClearTransforms();
-            banner.FadeIn(120).Then().FadeTo(0.35f, 250).Then().FadeTo(1, 250).Loop();
-
             ring.ClearTransforms();
             ring.FadeOut();
         }
@@ -554,9 +521,6 @@ namespace osu.Game.Rulesets.Mods
             nudged = false;
 
             settled();
-
-            banner.ClearTransforms();
-            banner.FadeOut(100);
 
             tint.FadeTo(0.08f, 200);
 
