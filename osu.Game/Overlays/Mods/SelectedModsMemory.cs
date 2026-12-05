@@ -20,7 +20,8 @@ using osu.Game.Utils;
 namespace osu.Game.Overlays.Mods
 {
     /// <summary>
-    /// Remembers the selected mods, with their settings, between launches, so they don't have to be picked again every time.
+    /// Remembers the selected mods, with their settings, for each mode on its own, and keeps them between launches.
+    /// Changing mode brings back the mods last picked in that mode, so osu! mods stay osu!'s and mania mods stay mania's.
     /// </summary>
     public partial class SelectedModsMemory : Component
     {
@@ -33,12 +34,20 @@ namespace osu.Game.Overlays.Mods
         private Bindable<RulesetInfo> ruleset { get; set; } = null!;
 
         [Resolved]
-        private RulesetStore rulesets { get; set; } = null!;
-
-        [Resolved]
         private Storage storage { get; set; } = null!;
 
         private ModSettingChangeTracker? settingTracker;
+
+        /// <summary>
+        /// The mods remembered for each mode, by the mode's short name.
+        /// </summary>
+        private Dictionary<string, List<APIMod>> memory = new Dictionary<string, List<APIMod>>();
+
+        /// <summary>
+        /// The mode the selected mods belong to. While the game changes mode they are still the old mode's mods for a moment,
+        /// and they aren't remembered until the new mode's mods are in.
+        /// </summary>
+        private string modsMode = string.Empty;
 
         protected override void LoadComplete()
         {
@@ -46,33 +55,76 @@ namespace osu.Game.Overlays.Mods
 
             try
             {
-                if (!selectedMods.Disabled && selectedMods.Value.Count == 0)
-                {
-                    var mods = Load(storage, ruleset.Value.CreateInstance(), shortName => rulesets.GetRuleset(shortName)?.CreateInstance());
-
-                    if (mods.Count > 0)
-                        selectedMods.Value = mods;
-                }
+                memory = Read(storage);
             }
             catch (Exception e)
             {
-                Logger.Error(e, "Couldn't restore the mods selected last time");
+                Logger.Error(e, "Couldn't read the mods selected last time");
             }
+
+            modsMode = ruleset.Value.ShortName;
+
+            if (!selectedMods.Disabled && selectedMods.Value.Count == 0)
+                restore();
 
             selectedMods.BindValueChanged(mods =>
             {
-                // A mod's settings change without the selection changing, so watch those too.
                 settingTracker?.Dispose();
                 settingTracker = new ModSettingChangeTracker(mods.NewValue) { SettingChanged = _ => save() };
                 save();
             }, true);
+
+            // Waits until the game has finished changing mode: it carries the old mode's mods across, and the mod menu still lists the old mode's mods
+            // for a moment, dropping any of the new mode's picked before then. The mods remembered for the new mode go in after all that.
+            ruleset.BindValueChanged(_ => Scheduler.AddOnce(followMode));
+            selectedMods.BindDisabledChanged(_ => Scheduler.AddOnce(followMode));
+        }
+
+        private void followMode()
+        {
+            if (selectedMods.Disabled || ruleset.Value.ShortName == modsMode)
+                return;
+
+            modsMode = ruleset.Value.ShortName;
+
+            // Nothing remembered for this mode yet: keep what the game carried across, and remember that.
+            if (!restore())
+                save();
+        }
+
+        /// <summary>
+        /// Selects the mods remembered for the current mode. False if there are none.
+        /// </summary>
+        private bool restore()
+        {
+            List<Mod>? mods;
+
+            try
+            {
+                mods = ModsFor(memory, ruleset.Value.CreateInstance());
+            }
+            catch (Exception e)
+            {
+                Logger.Error(e, $"Couldn't restore the mods selected in {modsMode}");
+                return false;
+            }
+
+            if (mods == null)
+                return false;
+
+            selectedMods.Value = mods;
+            return true;
         }
 
         private void save()
         {
+            if (ruleset.Value.ShortName != modsMode)
+                return;
+
             try
             {
-                Save(storage, ruleset.Value.ShortName, selectedMods.Value);
+                memory[modsMode] = selectedMods.Value.Select(m => new APIMod(m)).ToList();
+                Write(storage, memory);
             }
             catch (Exception e)
             {
@@ -80,25 +132,15 @@ namespace osu.Game.Overlays.Mods
             }
         }
 
-        public static void Save(Storage storage, string rulesetShortName, IEnumerable<Mod> mods)
-        {
-            var saved = new SavedMods { Ruleset = rulesetShortName, Mods = mods.Select(m => new APIMod(m)).ToList() };
-
-            using (var stream = storage.CreateFileSafely(FILENAME))
-            using (var writer = new StreamWriter(stream))
-                writer.Write(JsonConvert.SerializeObject(saved));
-        }
-
         /// <summary>
-        /// The saved mods, made for <paramref name="current"/>. Mods saved in another mode are brought across the way changing mode does,
-        /// and ones that aren't played by the player, like Autoplay, are left out.
+        /// The mods remembered for each mode, by the mode's short name.
         /// </summary>
-        public static List<Mod> Load(Storage storage, Ruleset current, Func<string, Ruleset?> rulesetFor)
+        public static Dictionary<string, List<APIMod>> Read(Storage storage)
         {
-            var mods = new List<Mod>();
+            var memory = new Dictionary<string, List<APIMod>>();
 
             if (!storage.Exists(FILENAME))
-                return mods;
+                return memory;
 
             string json;
 
@@ -108,18 +150,49 @@ namespace osu.Game.Overlays.Mods
 
             var saved = JsonConvert.DeserializeObject<SavedMods>(json);
 
-            if (saved?.Mods == null)
-                return mods;
+            if (saved?.Modes != null)
+            {
+                foreach (var (mode, mods) in saved.Modes)
+                {
+                    if (mods != null)
+                        memory[mode] = mods;
+                }
+            }
 
-            var savedRuleset = saved.Ruleset == current.ShortName ? current : rulesetFor(saved.Ruleset ?? string.Empty) ?? current;
+            // Earlier versions kept the mods of one mode only.
+            if (saved?.Ruleset != null && saved.Mods != null && !memory.ContainsKey(saved.Ruleset))
+                memory[saved.Ruleset] = saved.Mods;
 
-            foreach (var apiMod in saved.Mods)
+            return memory;
+        }
+
+        public static void Write(Storage storage, IReadOnlyDictionary<string, List<APIMod>> memory)
+        {
+            var saved = new SavedMods { Modes = memory.ToDictionary(m => m.Key, m => (List<APIMod>?)m.Value) };
+
+            using (var stream = storage.CreateFileSafely(FILENAME))
+            using (var writer = new StreamWriter(stream))
+                writer.Write(JsonConvert.SerializeObject(saved));
+        }
+
+        /// <summary>
+        /// The mods remembered for <paramref name="ruleset"/>, or null if nothing was remembered for that mode.
+        /// Ones that aren't played by the player, like Autoplay, are left out.
+        /// </summary>
+        public static List<Mod>? ModsFor(IReadOnlyDictionary<string, List<APIMod>> memory, Ruleset ruleset)
+        {
+            if (!memory.TryGetValue(ruleset.ShortName, out var saved))
+                return null;
+
+            var mods = new List<Mod>();
+
+            foreach (var apiMod in saved)
             {
                 Mod mod;
 
                 try
                 {
-                    mod = apiMod.ToMod(savedRuleset);
+                    mod = apiMod.ToMod(ruleset);
                 }
                 catch (Exception e)
                 {
@@ -129,17 +202,6 @@ namespace osu.Game.Overlays.Mods
 
                 if (mod is UnknownMod || !mod.UserPlayable)
                     continue;
-
-                if (savedRuleset.ShortName != current.ShortName)
-                {
-                    var converted = current.CreateModFromAcronym(mod.Acronym);
-
-                    if (converted == null)
-                        continue;
-
-                    converted.CopyCommonSettingsFrom(mod);
-                    mod = converted;
-                }
 
                 mods.Add(mod);
             }
@@ -158,10 +220,22 @@ namespace osu.Game.Overlays.Mods
 
         private class SavedMods
         {
-            [JsonProperty("ruleset")]
+            /// <summary>
+            /// The mods of each mode, by the mode's short name.
+            /// </summary>
+            [JsonProperty("modes", NullValueHandling = NullValueHandling.Ignore)]
+            public Dictionary<string, List<APIMod>?>? Modes { get; set; }
+
+            /// <summary>
+            /// The mode earlier versions saved mods for.
+            /// </summary>
+            [JsonProperty("ruleset", NullValueHandling = NullValueHandling.Ignore)]
             public string? Ruleset { get; set; }
 
-            [JsonProperty("mods")]
+            /// <summary>
+            /// The mods earlier versions saved.
+            /// </summary>
+            [JsonProperty("mods", NullValueHandling = NullValueHandling.Ignore)]
             public List<APIMod>? Mods { get; set; }
         }
     }
