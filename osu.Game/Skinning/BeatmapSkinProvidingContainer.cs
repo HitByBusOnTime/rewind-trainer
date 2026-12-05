@@ -4,7 +4,6 @@
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Game.Audio;
-using osu.Game.Storyboards;
 
 namespace osu.Game.Skinning
 {
@@ -25,7 +24,9 @@ namespace osu.Game.Skinning
 
         protected override bool AllowTextureLookup(string componentName) => BeatmapSkins.Value;
 
-        protected override bool AllowSampleLookup(ISampleInfo sampleInfo) => sampleInfo is StoryboardSampleInfo || BeatmapHitsounds.Value;
+        // Rewind Trainer: with beatmap hitsounds off, the map's storyboard sounds are off too, so no map sound plays over the skin's.
+        // A storyboard sound named like a hitsound (soft-hitclap) then plays the skin's own.
+        protected override bool AllowSampleLookup(ISampleInfo sampleInfo) => BeatmapHitsounds.Value;
 
         private readonly ISkin skin;
         private readonly ISkin? classicFallback;

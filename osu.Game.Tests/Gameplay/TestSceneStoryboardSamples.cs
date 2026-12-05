@@ -5,6 +5,7 @@
 
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -123,7 +124,7 @@ namespace osu.Game.Tests.Gameplay
         }
 
         [Test]
-        public void TestSamplePlaybackWithBeatmapHitsoundsOff()
+        public void TestNoMapSampleWithBeatmapHitsoundsOff()
         {
             GameplayClockContainer gameplayContainer = null;
             DrawableStoryboardSample sample = null;
@@ -135,6 +136,9 @@ namespace osu.Game.Tests.Gameplay
                 Beatmap.Value = new TestCustomSkinWorkingBeatmap(new OsuRuleset().RulesetInfo, this);
 
                 var beatmapSkinSourceContainer = new BeatmapSkinProvidingContainer(Beatmap.Value.Skin);
+
+                // As gameplay does.
+                config.BindWith(OsuSetting.BeatmapHitsounds, beatmapSkinSourceContainer.BeatmapHitsounds);
 
                 Add(gameplayContainer = new MasterGameplayClockContainer(Beatmap.Value, 0)
                 {
@@ -149,8 +153,9 @@ namespace osu.Game.Tests.Gameplay
 
             AddStep("reset clock", () => gameplayContainer.Reset(startClock: true));
 
-            AddUntilStep("sample played", () => sample.IsPlayed);
-            AddUntilStep("sample has lifetime end", () => sample.LifetimeEnd < double.MaxValue);
+            // Rewind Trainer: the map's own storyboard sound isn't used when beatmap hitsounds are off, so it can't play over the skin's sounds.
+            AddUntilStep("past the sound's time", () => gameplayContainer.CurrentTime, () => Is.GreaterThan(500));
+            AddAssert("the map's sound wasn't loaded", () => sample.ChildrenOfType<PoolableSkinnableSample>().All(s => s.Sample == null));
 
             AddStep("restore default", () => config.GetBindable<bool>(OsuSetting.BeatmapHitsounds).SetDefault());
         }

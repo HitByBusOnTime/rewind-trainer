@@ -75,9 +75,12 @@ namespace osu.Game.Tests.Skins
         }
 
         [Test]
-        public void TestStoryboardSoundLookupBypassesHitsoundDisable()
+        public void TestStoryboardSoundLookupFollowsHitsoundDisable()
         {
+            // Rewind Trainer: with beatmap hitsounds off, the map's storyboard sounds are off too, so they can't play over the skin's sounds.
             AddStep("Set beatmap hitsounds to disables", () => beatmapSkinProvider.BeatmapHitsounds.Value = false);
+            AddAssert("Check storyboard sound lookup fails", () => beatmapSkinProvider.GetSample(new StoryboardSampleInfo(StoryboardElementSource.Beatmap, "test", 0, 1)), () => Is.Null);
+            AddStep("Set beatmap hitsounds to enabled", () => beatmapSkinProvider.BeatmapHitsounds.Value = true);
             AddAssert("Check storyboard sound lookup succeeds", () => beatmapSkinProvider.GetSample(new StoryboardSampleInfo(StoryboardElementSource.Beatmap, "test", 0, 1)), () => Is.Not.Null);
         }
 
