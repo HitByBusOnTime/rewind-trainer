@@ -33,6 +33,7 @@ Other things this build adds:
 - **Middle-click a map** in the song list to search for its name.
 - **Song select reopens on the map you left** when you open the game again.
 - **No Perfect or Good in mania.** A hit that would be a Perfect counts as a 300 (Great), and a Good as a 100 (Ok), like osu!. No judgement pops up at all, not even MISS.
+- **No judgement pop-ups in osu! and taiko either.** No 300 / 100 / 50 / miss over the circles, and no GREAT / GOOD / MISS in taiko (the drum still flashes when you hit). Scoring is the same as ever. Catch never shows them.
 - **Fast edit** (Left Alt, or change it in Settings > Input > In Game). Pressed during a song, it opens the editor on a new difficulty: an exact copy of the one you're playing (in the mode you're playing, so a convert becomes that mode's notes), with everything more than 2% of the map before that point removed, and the editor at that point. Leaving the editor takes you back to the song list with your new difficulty selected.
 - **Maps you've made your own version of are marked.** The difficulty you made an edit of (like "Easy" for "Easy (fast edit)" or "Easy (copy)") shows **HAS YOUR MAP**, and your edit shows **FROM Easy** in the same colour. Each pair gets its own colour, so you can match them even when they're in different star folders. An edit renamed to something else can't be traced back, so it isn't marked.
 
