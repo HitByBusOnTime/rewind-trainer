@@ -28,7 +28,7 @@ There's also **Column Colours (CC)** for osu!mania, in the Fun column of the mod
 
 Other things this build adds:
 
-- **Your mods are remembered.** The mods you pick, and their settings, are still selected the next time you open the game.
+- **Your mods are remembered, for each mode on its own.** osu!, taiko, catch and mania each keep the mods you picked there, with their settings: switch to mania and your mania mods come back, switch to osu! and your osu! mods do. They are still selected the next time you open the game.
 - **Star folders you can jump between.** When the song list is grouped (for example by difficulty), small labels at the top of the list show the folder above, the one you're in and the one below. Click one to jump there. Shift+Left and Shift+Right do the same. Converted maps (an osu! map played in mania, say) go into folders by their stars in the mode you're playing; the first time, those are worked out in the background.
 - **Middle-click a map** in the song list to search for its name.
 - **Song select reopens on the map you left** when you open the game again.
