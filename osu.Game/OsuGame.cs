@@ -1616,12 +1616,34 @@ namespace osu.Game
                 return;
             }
 
+            // From song select when play started there, so leaving the editor goes back to it with the edited difficulty selected,
+            // not to the main menu.
             PerformFromScreen(screen =>
             {
                 Ruleset.Value = practice.BeatmapInfo.Ruleset;
-                Beatmap.Value = practice;
+
+                if (screen is SoloSongSelect songSelect)
+                {
+                    // The way song select opens the editor itself. Just setting the beatmap here lost out to the selection
+                    // song select still had pending from before play, and the editor opened on the map played instead.
+                    songSelect.Edit(practice.BeatmapInfo);
+
+                    if (Beatmap.Value.BeatmapInfo.Equals(practice.BeatmapInfo))
+                        return;
+
+                    Logger.Log("Song select wouldn't open the fast edit copy; opening it from the main menu");
+                    PerformFromScreen(menu => openEditor(menu, practice), new[] { typeof(MainMenu) });
+                    return;
+                }
+
+                openEditor(screen, practice);
+            }, new[] { typeof(SoloSongSelect), typeof(MainMenu) });
+
+            void openEditor(IScreen screen, WorkingBeatmap working)
+            {
+                Beatmap.Value = working;
                 screen.Push(new EditorLoader());
-            }, new[] { typeof(MainMenu) });
+            }
         }
 
         public bool OnPressed(KeyBindingPressEvent<GlobalAction> e)

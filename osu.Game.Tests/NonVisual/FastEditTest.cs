@@ -45,8 +45,12 @@ namespace osu.Game.Tests.NonVisual
 
             var copy = FastEdit.MakePracticeCopy(working, new OsuRuleset().RulesetInfo, 6000, new[] { "Insane" });
 
-            // 5% of 10 s is 0.5 s, so everything from 5.5 s on is kept and everything before it removed.
+            // 2% of 10 s is 0.2 s, so everything from 5.8 s on is kept and everything before it removed.
             Assert.That(copy.HitObjects.Select(h => h.StartTime), Is.EqualTo(new double[] { 6000, 7000, 8000, 9000, 10000 }));
+
+            // From 6.4 s, the run-up starts at 6.2 s, so the object at 6 s goes too (5% would have kept it).
+            var later = FastEdit.MakePracticeCopy(working, new OsuRuleset().RulesetInfo, 6400, new[] { "Insane" });
+            Assert.That(later.HitObjects.Select(h => h.StartTime), Is.EqualTo(new double[] { 7000, 8000, 9000, 10000 }));
             Assert.That(copy.BeatmapInfo.DifficultyName, Is.EqualTo("Insane (fast edit)"));
             Assert.That(copy.BeatmapInfo.EditorTimestamp, Is.EqualTo(6000), "the editor opens where play was");
             Assert.That(copy.BeatmapInfo.Ruleset.ShortName, Is.EqualTo("osu"));

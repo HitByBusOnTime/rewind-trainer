@@ -24,7 +24,7 @@ namespace osu.Game.Screens.Edit
         /// <summary>
         /// How much of the map before the current point is kept, as a share of its whole length, so there's a run-up to edit from.
         /// </summary>
-        public const double KEEP_BEFORE = 0.05;
+        public const double KEEP_BEFORE = 0.02;
 
         /// <summary>
         /// The new difficulty, not yet added to the map: everything from <see cref="KEEP_BEFORE"/> of the map before
