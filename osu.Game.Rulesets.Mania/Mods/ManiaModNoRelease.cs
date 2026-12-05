@@ -13,7 +13,6 @@ using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.Objects.Drawables;
 using osu.Game.Rulesets.Mania.UI;
 using osu.Game.Rulesets.Mods;
-using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.UI;
 
 namespace osu.Game.Rulesets.Mania.Mods
@@ -63,9 +62,11 @@ namespace osu.Game.Rulesets.Mania.Mods
         {
             protected override void CheckForResult(bool userTriggered, double timeOffset)
             {
-                // apply perfect once the tail is reached
+                // apply the best result once the tail is reached.
+                // Rewind Trainer: that's Great, as mania has no Perfect here. Applying Perfect threw, which left the hold note
+                // half-judged: it judged itself as soon as it came on screen again and missed every earlier note in its column.
                 if (HoldNote.IsHolding.Value && timeOffset >= 0)
-                    ApplyResult(GetCappedResult(HitResult.Perfect));
+                    ApplyResult(GetCappedResult(Result.Judgement.MaxResult));
                 else
                     base.CheckForResult(userTriggered, timeOffset);
             }

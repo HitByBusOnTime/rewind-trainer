@@ -66,8 +66,8 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
-            assertTailJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
+            assertTailJudgement(HitResult.Great);
             assertNoteJudgement(HitResult.IgnoreHit);
         }
 
@@ -84,8 +84,8 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_after_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
-            assertTailJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
+            assertTailJudgement(HitResult.Great);
             assertNoteJudgement(HitResult.IgnoreHit);
         }
 
@@ -138,8 +138,8 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_after_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
-            assertTailJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
+            assertTailJudgement(HitResult.Great);
         }
 
         /// <summary>
@@ -157,8 +157,8 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
-            assertTailJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
+            assertTailJudgement(HitResult.Great);
         }
 
         /// <summary>
@@ -175,7 +175,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_after_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
             assertTailJudgement(HitResult.Miss);
         }
 
@@ -194,7 +194,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
             assertComboAtJudgement(0, 1);
             assertTailJudgement(HitResult.Meh);
             assertComboAtJudgement(1, 0);
@@ -216,7 +216,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_after_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
             assertTailJudgement(HitResult.Meh);
         }
 
@@ -235,7 +235,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_tail),
             });
 
-            assertHeadJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Great);
             assertTailJudgement(HitResult.Meh);
         }
 
@@ -308,7 +308,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             }, beatmap);
 
             assertHeadJudgement(HitResult.Ok);
-            assertTailJudgement(HitResult.Perfect);
+            assertTailJudgement(HitResult.Great);
         }
 
         /// <summary>
@@ -354,8 +354,8 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 new ManiaReplayFrame(time_head + duration + 10),
             }, beatmap);
 
-            assertHeadJudgement(HitResult.Good);
-            assertTailJudgement(HitResult.Perfect);
+            assertHeadJudgement(HitResult.Ok);
+            assertTailJudgement(HitResult.Great);
 
             assertHitObjectJudgement(note, HitResult.Miss);
         }
@@ -403,7 +403,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             assertHeadJudgement(HitResult.Miss);
             assertTailJudgement(HitResult.Miss);
 
-            assertHitObjectJudgement(note, HitResult.Good);
+            assertHitObjectJudgement(note, HitResult.Ok);
         }
 
         /// <summary>
