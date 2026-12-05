@@ -465,6 +465,11 @@ namespace osu.Game
 
             // Brings back the mods picked last time, and keeps saving them.
             Add(new SelectedModsMemory());
+
+            // Each mode keeps its own selected map too.
+            var beatmapMemory = new SelectedBeatmapMemory();
+            dependencies.Cache(beatmapMemory);
+            Add(beatmapMemory);
             configUserActivity.BindValueChanged(_ => updateWindowTitle());
 
             applySafeAreaConsiderations = LocalConfig.GetBindable<bool>(OsuSetting.SafeAreaConsiderations);

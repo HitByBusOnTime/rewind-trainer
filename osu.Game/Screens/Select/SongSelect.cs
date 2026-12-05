@@ -228,6 +228,9 @@ namespace osu.Game.Screens.Select
         private DifficultyRecommender? difficultyRecommender { get; set; }
 
         [Resolved]
+        private SelectedBeatmapMemory? beatmapMemory { get; set; }
+
+        [Resolved]
         private IDialogOverlay? dialogOverlay { get; set; }
 
         [Resolved]
@@ -681,6 +684,20 @@ namespace osu.Game.Screens.Select
             {
                 carousel.CurrentBeatmap = currentBeatmap.BeatmapInfo;
                 return true;
+            }
+
+            // Rewind Trainer: with no map selected yet (or only the intro's), bring back the map last selected in this mode.
+            if (Beatmap.IsDefault || currentBeatmap.BeatmapSetInfo?.Protected == true)
+            {
+                var remembered = beatmapMemory?.RememberedFor(Ruleset.Value);
+
+                if (remembered != null && checkBeatmapValidForSelection(remembered))
+                {
+                    carousel.CurrentBeatmap = remembered;
+                    debounceQueueSelection(remembered);
+                    performDebounceSelection();
+                    return true;
+                }
             }
 
             // If there was no beatmap selected, pick a random one.
