@@ -295,6 +295,11 @@ namespace osu.Game.Rulesets.Taiko.UI
 
         #endregion
 
+        /// <summary>
+        /// Whether GREAT / GOOD / MISS pop up. Off in Rewind Trainer; tests turn it on to check marks are tidied after a rewind.
+        /// </summary>
+        public bool ShowJudgements { get; set; }
+
         internal void OnNewResult(DrawableHitObject judgedObject, JudgementResult result)
         {
             if (!DisplayJudgements.Value)
@@ -322,12 +327,16 @@ namespace osu.Game.Rulesets.Taiko.UI
                     if (!result.Type.IsScorable())
                         break;
 
-                    var judgement = judgementPooler.Get(result.Type, j => j.Apply(result, judgedObject));
+                    // Rewind Trainer: no GREAT / GOOD / MISS pops up. Scoring is unchanged, and the hit explosion on the drum stays.
+                    if (ShowJudgements)
+                    {
+                        var judgement = judgementPooler.Get(result.Type, j => j.Apply(result, judgedObject));
 
-                    if (judgement == null)
-                        return;
+                        if (judgement == null)
+                            return;
 
-                    judgementContainer.Add(judgement);
+                        judgementContainer.Add(judgement);
+                    }
 
                     var type = (judgedObject.HitObject as Hit)?.Type ?? HitType.Centre;
                     addExplosion(judgedObject, result.Type, type);

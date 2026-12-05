@@ -17,6 +17,7 @@ using osu.Game.Rulesets.Scoring;
 using osu.Game.Tests.Visual;
 using osu.Game.Rulesets.Taiko.Mods;
 using osu.Game.Rulesets.Taiko.Objects;
+using osu.Game.Rulesets.Taiko.UI;
 using osuTK.Input;
 
 namespace osu.Game.Rulesets.Taiko.Tests.Mods
@@ -44,6 +45,10 @@ namespace osu.Game.Rulesets.Taiko.Tests.Mods
 
             AddUntilStep("missed", () =>
             {
+                // Pop-ups are off in play; turn them on to check an undone miss's mark is cleared.
+                if (checkMarks)
+                    ((TaikoPlayfield)Player.DrawableRuleset.Playfield).ShowJudgements = true;
+
                 if (checkMarks && Player.DrawableRuleset.Playfield.ChildrenOfType<DrawableJudgement>().Any(j => j.JudgedHitObject != null))
                     sawMark = true;
 

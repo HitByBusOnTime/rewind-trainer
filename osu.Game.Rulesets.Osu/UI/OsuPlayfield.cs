@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
@@ -56,6 +56,9 @@ namespace osu.Game.Rulesets.Osu.UI
         {
             Anchor = Anchor.Centre;
             Origin = Anchor.Centre;
+
+            // Rewind Trainer: no 300 / 100 / 50 / miss pops up over the circles. Scoring is unchanged; only the pop-up is gone.
+            DisplayJudgements.Value = false;
 
             InternalChildren = new Drawable[]
             {

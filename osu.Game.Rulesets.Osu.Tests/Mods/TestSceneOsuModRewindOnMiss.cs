@@ -341,6 +341,9 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                 },
                 PassCondition = () =>
                 {
+                    // Pop-ups are off in play; turn them on to check an undone miss's mark is cleared.
+                    Player.DrawableRuleset.Playfield.DisplayJudgements.Value = true;
+
                     double t = Player.GameplayClockContainer.CurrentTime;
                     int marks = Player.ChildrenOfType<DrawableOsuJudgement>().Count(j => j.JudgedHitObject != null);
 
