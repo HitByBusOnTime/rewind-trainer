@@ -4,6 +4,8 @@
 
 Unzip it and double-click `Rewind Trainer.exe`. **Don't use "Source code" or the green "Code" button.** Those are only the code, with no game in them.
 
+The first time, Windows may say "Windows protected your PC": click **More info**, then **Run anyway**. It warns about every downloaded program that isn't signed with a paid certificate. Updates installed from inside the game don't get the warning.
+
 ---
 
 
@@ -49,8 +51,8 @@ Your data is kept in `%APPDATA%\rewind-trainer`. The first-time copy only reads 
 
 ## What this build leaves out
 
-- **No online features.** It has no login, leaderboards, multiplayer, beatmap downloads, error reporting or updates, and it doesn't connect to the osu! servers. Scores are only saved on your computer. Parts of the interface still show these features, but they don't work.
-- **No new versions automatically.** Download new versions from Releases yourself.
+- **No online features.** It has no login, leaderboards, multiplayer, beatmap downloads, error reporting or osu! updates, and it doesn't connect to the osu! servers. It only asks GitHub whether a new Rewind Trainer is out. Scores are only saved on your computer. Parts of the interface still show these features, but they don't work.
+- **New versions update themselves.** From v1.15 on, `Rewind Trainer.exe` checks for a new version when you start it and offers to install it. Your settings, maps, skins and scores stay. Say no and it won't ask about that version again.
 - **Different fonts.** Everything uses Inter, because the original Torus and Venera fonts need a commercial licence to distribute. The packaged build has them removed.
 
 Some interface text and game resources still mention osu!.
