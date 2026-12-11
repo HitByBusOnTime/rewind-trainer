@@ -648,7 +648,20 @@ namespace osu.Game.Beatmaps
         /// Rewind Trainer: how long a map's song is, as the editor counts it, in milliseconds, or null if it can't be read.
         /// Waits for the song to open, so call it off the update thread.
         /// </summary>
-        public double? ReadTrackLength(BeatmapInfo beatmapInfo) => workingBeatmapCache.ReadTrackLength(beatmapInfo);
+        public double? ReadTrackLength(BeatmapInfo beatmapInfo)
+        {
+            // Song select's maps come without their set's files (see `RealmObjectExtensions.beatmap_set_mapper`), so the song
+            // file can't be found from them: fetch the map again, as GetWorkingBeatmap does.
+            if (beatmapInfo.IsManaged)
+                beatmapInfo = beatmapInfo.Detach();
+            else if (beatmapInfo.BeatmapSet?.Files.Count == 0)
+            {
+                Guid id = beatmapInfo.ID;
+                beatmapInfo = Realm.Run(r => r.Find<BeatmapInfo>(id)?.Detach()) ?? beatmapInfo;
+            }
+
+            return workingBeatmapCache.ReadTrackLength(beatmapInfo);
+        }
 
         /// <summary>
         /// Retrieve a <see cref="WorkingBeatmap"/> instance for the provided <see cref="BeatmapInfo"/>

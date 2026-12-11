@@ -34,7 +34,8 @@ namespace osu.Game.Tests.Visual.SongSelect
 
             // The full test map: the quick one has no song file.
             var set = manager.Import(new ImportTask(TestResources.GetTestBeatmapForImport())).GetResultSafely()!;
-            imported = set.PerformRead(s => s.Beatmaps.First().Detach());
+            // Detached the way song select's list gets its maps: the set comes without its files.
+            imported = set.PerformRead(s => s.Detach()).Beatmaps.First();
         }
 
         [Test]
@@ -44,6 +45,7 @@ namespace osu.Game.Tests.Visual.SongSelect
             Task<double?> read = null!;
             Track track = null!;
 
+            AddAssert("set came without its files, as in song select", () => imported.BeatmapSet!.Files.Count == 0);
             AddStep("read it in the background", () =>
             {
                 beatmap = imported;
