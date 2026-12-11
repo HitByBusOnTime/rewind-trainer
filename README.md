@@ -1,10 +1,16 @@
 # Rewind Trainer
 
-## ⬇️ [Click here to download the game](https://github.com/HitByBusOnTime/rewind-trainer/releases/latest/download/RewindTrainer-win-x64.zip)
+## ⬇️ Install it with no Windows warning
 
-Unzip it and double-click `Rewind Trainer.exe`. **Don't use "Source code" or the green "Code" button.** Those are only the code, with no game in them.
+Open **PowerShell** (press the Windows key, type `powershell`, press Enter), paste this line and press Enter. It downloads the game into your user folder, puts a **Rewind Trainer** shortcut on your desktop and starts it, **with no "Windows protected your PC" warning**. Run it again any time to reinstall.
 
-The first time, Windows may say "Windows protected your PC": click **More info**, then **Run anyway**. It warns about every downloaded program that isn't signed with a paid certificate. Updates installed from inside the game don't get the warning.
+```powershell
+$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $d="$env:LOCALAPPDATA\Rewind Trainer"; $z="$env:TEMP\RewindTrainer.zip"; 'Downloading Rewind Trainer (170 MB), this takes a minute...'; Invoke-WebRequest 'https://github.com/HitByBusOnTime/rewind-trainer/releases/latest/download/RewindTrainer-win-x64.zip' -OutFile $z -UseBasicParsing; Expand-Archive $z $d -Force; Remove-Item $z; $l=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Rewind Trainer.lnk'); $l.TargetPath="$d\Rewind Trainer.exe"; $l.WorkingDirectory=$d; $l.Save(); 'Done: Rewind Trainer is on your desktop.'; Start-Process "$d\Rewind Trainer.exe"
+```
+
+**Or** [download the zip](https://github.com/HitByBusOnTime/rewind-trainer/releases/latest/download/RewindTrainer-win-x64.zip) yourself, unzip it and double-click `Rewind Trainer.exe`. Then Windows says "Windows protected your PC" the first time: click **More info**, then **Run anyway**. It does that for every program downloaded in a browser that isn't signed with a paid certificate. **Don't use "Source code" or the green "Code" button.** Those are only the code, with no game in them.
+
+Either way, later versions install themselves from inside the game, with no warning.
 
 ---
 
@@ -47,8 +53,8 @@ Other things this build adds:
 
 ## Install (Windows 64-bit)
 
-1. Download the game with the link at the top of this page and unzip it anywhere.
-2. Open the folder and double-click `Rewind Trainer.exe`. Windows may warn you because the program isn't signed. Leave the `game` folder next to it.
+1. Paste the PowerShell line at the top of this page into PowerShell: it installs the game and starts it with no warning. Or download the zip with the link there and unzip it anywhere.
+2. From the zip, double-click `Rewind Trainer.exe`. Windows warns you the first time because the program isn't signed. Leave the `game` folder next to it.
 3. If you have osu!(lazer) on this computer, your settings, key bindings, skins, beatmaps and scores are copied across the first time you open it. Close osu! first. To add more later, drag `.osz` beatmap files and `.osk` skin files onto the window.
 
 Your data is kept in `%APPDATA%\rewind-trainer`. The first-time copy only reads your osu! folder and never changes it, your login isn't copied, and nothing leaves your computer. Beatmaps and skins are linked rather than duplicated, so they take almost no extra disk space. After that the two are separate: changes in one don't appear in the other.
