@@ -125,14 +125,19 @@ namespace osu.Game.Screens.Select
                         var scoreMultiplierCalculator = ruleset.CreateScoreMultiplierCalculator(new ScoreMultiplierContext(score.BeatmapInfo!.Difficulty));
                         double multiplier = scoreMultiplierCalculator.CalculateFor(value.Mods);
 
-                        var generalStatistics = new[]
+                        var generalStatistics = new List<Drawable>
                         {
                             new StatisticRow(BeatmapsetsStrings.ShowScoreboardHeadersCombo, value.MaxCombo.ToLocalisableString(@"0\x")),
                             new StatisticRow(BeatmapsetsStrings.ShowScoreboardHeadersAccuracy, value.Accuracy.FormatAccuracy()),
                             new PerformanceStatisticRow(BeatmapsetsStrings.ShowScoreboardHeaderspp.ToUpper(), score),
-                            Empty().With(d => d.Height = 20),
-                            new StatisticRow(ModSelectOverlayStrings.ScoreMultiplier, ModUtils.FormatScoreMultiplier(multiplier)),
                         };
+
+                        // Rewind Trainer: how many times the play rewound, for plays made with a rewind mod.
+                        if (ModRewind.RewindsIn(value) is int rewinds)
+                            generalStatistics.Add(new StatisticRow("Rewinds", rewinds.ToLocalisableString("N0")));
+
+                        generalStatistics.Add(Empty().With(d => d.Height = 20));
+                        generalStatistics.Add(new StatisticRow(ModSelectOverlayStrings.ScoreMultiplier, ModUtils.FormatScoreMultiplier(multiplier)));
 
                         statistics.ChildrenEnumerable = judgementsStatistics
                                                         .Append(Empty().With(d => d.Height = 20))

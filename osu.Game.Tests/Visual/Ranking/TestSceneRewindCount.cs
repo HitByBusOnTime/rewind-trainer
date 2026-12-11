@@ -70,6 +70,35 @@ namespace osu.Game.Tests.Visual.Ranking
         }
 
         [Test]
+        public void TestScoreTooltip()
+        {
+            showTooltip(rewound(12));
+            AddUntilStep("says rewinds", () => says("rewinds"));
+            AddAssert("says how many", () => says("12"));
+        }
+
+        [Test]
+        public void TestNoTooltipRowWithoutARewindMod()
+        {
+            showTooltip(played(new OsuModHidden()));
+            AddUntilStep("shows the accuracy", () => says("accuracy"));
+            AddAssert("no rewinds", () => !says("rewinds"));
+        }
+
+        private void showTooltip(ScoreInfo score) => AddStep("show a score's tooltip", () =>
+        {
+            var tooltip = new BeatmapLeaderboardScore.LeaderboardScoreTooltip(colourProvider)
+            {
+                Anchor = Anchor.Centre,
+                Origin = Anchor.Centre,
+            };
+
+            Child = tooltip;
+            tooltip.SetContent(score);
+            tooltip.Show();
+        });
+
+        [Test]
         public void TestLeaderboardRow()
         {
             BeatmapLeaderboardScore row = null!;
