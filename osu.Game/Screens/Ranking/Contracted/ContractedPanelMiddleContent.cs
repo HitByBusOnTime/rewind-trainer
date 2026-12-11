@@ -132,6 +132,8 @@ namespace osu.Game.Screens.Ranking.Contracted
                                             {
                                                 createStatistic(BeatmapsetsStrings.ShowScoreboardHeadersCombo, $"x{score.MaxCombo}"),
                                                 createStatistic(BeatmapsetsStrings.ShowScoreboardHeadersAccuracy, $"{score.Accuracy.FormatAccuracy()}"),
+                                                // Rewind Trainer: how many times the play rewound.
+                                                ModRewind.RewindsIn(score) is int rewinds ? createStatistic("Rewinds", $"{rewinds}") : Empty(),
                                             }
                                         },
                                         new FillFlowContainer

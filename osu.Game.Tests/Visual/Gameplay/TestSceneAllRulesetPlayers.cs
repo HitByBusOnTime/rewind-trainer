@@ -31,6 +31,9 @@ namespace osu.Game.Tests.Visual.Gameplay
         {
             Dependencies.Cache(Config = new OsuConfigManager(LocalStorage));
             Config.GetBindable<double>(OsuSetting.DimLevel).Value = 1.0;
+
+            // Rewind Trainer: these tests seek into breaks and expect to stay there.
+            Config.SetValue(OsuSetting.AutoSkip, false);
         }
 
         [Test]

@@ -50,6 +50,9 @@ namespace osu.Game.Tests.Visual
         {
             Dependencies.Cache(LocalConfig = new OsuConfigManager(LocalStorage));
             LocalConfig.GetBindable<double>(OsuSetting.DimLevel).Value = 1.0;
+
+            // Rewind Trainer: tests made for the original game expect to wait through intros and breaks. Tests of skipping turn it on.
+            LocalConfig.SetValue(OsuSetting.AutoSkip, false);
         }
 
         [SetUpSteps]

@@ -1,0 +1,117 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System.Collections.Generic;
+using System.Linq;
+using NUnit.Framework;
+using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.Timing;
+using osu.Game.Configuration;
+using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Osu.Mods;
+using osu.Game.Rulesets.Osu.Objects;
+using osu.Game.Rulesets.Scoring;
+using osuTK;
+
+namespace osu.Game.Rulesets.Osu.Tests.Mods
+{
+    /// <summary>
+    /// Rewind Trainer skips the waiting before the first object and in breaks by itself.
+    /// Test clocks run much faster than real time, so these count the skips rather than time them.
+    /// </summary>
+    public partial class TestSceneAutoSkip : OsuModTestScene
+    {
+        private void autoSkip(bool on) => AddStep($"auto-skip {(on ? "on" : "off")}", () => LocalConfig.SetValue(OsuSetting.AutoSkip, on));
+
+        private static Beatmap longIntro() => new Beatmap
+        {
+            HitObjects = new List<HitObject> { new HitCircle { StartTime = 15000, Position = new Vector2(256, 192) } },
+        };
+
+        private static Beatmap longBreak() => new Beatmap
+        {
+            HitObjects = new List<HitObject>
+            {
+                new HitCircle { StartTime = 1000, Position = new Vector2(256, 192) },
+                new HitCircle { StartTime = 20000, Position = new Vector2(256, 192) },
+            },
+            Breaks = { new BreakPeriod(1500, 18800) },
+        };
+
+        private bool allHit() => Player.ScoreProcessor.HitEvents.All(e => e.Result.IsHit());
+
+        [Test]
+        public void TestLongIntroIsSkipped()
+        {
+            autoSkip(true);
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new OsuModRewindOnMiss(),
+                Autoplay = true,
+                CreateBeatmap = longIntro,
+                PassCondition = () => Player.ScoreProcessor.JudgedHits >= 1 && Player.WaitsSkipped == 1 && allHit(),
+            });
+        }
+
+        [Test]
+        public void TestLongBreakIsSkipped()
+        {
+            autoSkip(true);
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new OsuModRewindOnMiss(),
+                Autoplay = true,
+                CreateBeatmap = longBreak,
+                // Skipped only once, and the circle after it still comes in time to be hit.
+                PassCondition = () => Player.ScoreProcessor.JudgedHits >= 2 && Player.WaitsSkipped == 1 && allHit(),
+            });
+        }
+
+        [Test]
+        public void TestNothingIsSkippedWhenTurnedOff()
+        {
+            autoSkip(false);
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new OsuModRewindOnMiss(),
+                Autoplay = true,
+                CreateBeatmap = longBreak,
+                PassCondition = () => Player.ScoreProcessor.JudgedHits >= 2 && Player.WaitsSkipped == 0,
+            });
+        }
+
+        [Test]
+        public void TestRewindsStillWork()
+        {
+            bool sawMiss = false, sawRewind = false;
+
+            autoSkip(true);
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new OsuModRewindOnMiss(),
+                Autoplay = false, // no input at all -> the circle is missed
+                CreateBeatmap = () => new Beatmap
+                {
+                    HitObjects = new List<HitObject> { new HitCircle { StartTime = 8000, Position = new Vector2(256, 192) } },
+                },
+                PassCondition = () =>
+                {
+                    double t = Player.GameplayClockContainer.CurrentTime;
+
+                    if (!sawMiss && t > 8000)
+                        sawMiss = true;
+
+                    // missed at 8000 -> rewinds to 7500, which isn't skipped again
+                    if (sawMiss && t < 7600)
+                        sawRewind = true;
+
+                    return sawRewind && t > 7800 && Player.WaitsSkipped == 1 && !Player.GameplayState.HasFailed;
+                },
+            });
+        }
+    }
+}

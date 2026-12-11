@@ -15,6 +15,7 @@ using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.Sprites;
 using osu.Game.Graphics.UserInterface;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Scoring;
 using osu.Game.Screens.Play.HUD;
@@ -77,6 +78,10 @@ namespace osu.Game.Screens.Ranking.Expanded
                 new ComboStatistic(score.MaxCombo, score.GetMaximumAchievableCombo()),
                 new PerformanceStatistic(score),
             };
+
+            // Rewind Trainer: how many times the play rewound.
+            if (ModRewind.RewindsIn(score) is int rewinds)
+                topStatistics.Add(new CounterStatistic("Rewinds", rewinds));
 
             var bottomStatistics = new List<HitResultStatistic>();
 

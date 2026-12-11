@@ -178,6 +178,9 @@ namespace osu.Game.Tests.Visual
                 LocalConfig.SetValue(OsuSetting.IntroSequence, IntroSequence.Circles);
                 LocalConfig.SetValue(OsuSetting.ShowFirstRunSetup, false);
 
+                // Rewind Trainer: tests made for the original game expect to wait through intros and breaks.
+                LocalConfig.SetValue(OsuSetting.AutoSkip, false);
+
                 API.Login("Rhythm Champion", "osu!");
                 ((DummyAPIAccess)API).AuthenticateSecondFactor("abcdefgh");
 

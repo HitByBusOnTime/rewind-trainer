@@ -485,6 +485,74 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         }
 
         [Test]
+        public void TestCircleHitBeforeTheLandingIsNotShownAgain()
+        {
+            bool sawMiss = false;
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new OsuModRewindOnMiss(),
+                Autoplay = false,
+                CreateBeatmap = () => new Beatmap
+                {
+                    HitObjects = new List<HitObject>
+                    {
+                        // Hit; a hit circle stays on screen for a while after it is hit.
+                        new HitCircle { StartTime = 2000, Position = new Vector2(100, 192) },
+                        // Missed, which rewinds to between the two, while the first would still be on screen.
+                        new HitCircle { StartTime = 2700, Position = new Vector2(400, 192) },
+                    },
+                },
+                // The steps below run before this is checked.
+                PassCondition = () => true,
+            });
+
+            AddStep("aim at the first circle", () => InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(new Vector2(100, 192))));
+
+            // Test steps only run every so often, too coarse to hit a circle on time, so check every frame instead.
+            ScheduledDelegate? hitter = null;
+            bool pressed = false;
+
+            AddStep("hit it when it's due", () => hitter = Scheduler.AddDelayed(() =>
+            {
+                // A failed step leaves this running into the next test, after its player has gone.
+                if (Player?.GameplayClockContainer == null || !Player.IsLoaded)
+                    return;
+
+                double t = Player.GameplayClockContainer.CurrentTime;
+
+                if (pressed || !Player.GameplayClockContainer.IsRunning || t < 1990 || t > 2040)
+                    return;
+
+                pressed = true;
+                InputManager.PressKey(Key.Z);
+                InputManager.ReleaseKey(Key.Z);
+            }, 0, true));
+
+            AddUntilStep("the first circle was hit", () => Player.ScoreProcessor.HitEvents.Any(e => e.HitObject.StartTime == 2000 && e.Result.IsHit()));
+            AddStep("stop", () => hitter?.Cancel());
+
+            // Test clocks run fast, so the first press can come too late and rewind once already.
+            int rewindsBefore = 0;
+            AddStep("count rewinds so far", () => rewindsBefore = Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds);
+
+            AddUntilStep("the second missed, and rewound most of the way", () =>
+            {
+                double t = Player.GameplayClockContainer.CurrentTime;
+
+                if (t > 2800)
+                    sawMiss = true;
+
+                return sawMiss && t < 2400;
+            });
+
+            AddAssert("the hit circle isn't on screen", () => Player.DrawableRuleset.Playfield.HitObjectContainer.AliveObjects.All(h => h.HitObject.StartTime != 2000));
+            AddAssert("its hit still counts", () => Player.ScoreProcessor.HitEvents.Any(e => e.HitObject.StartTime == 2000 && e.Result.IsHit()));
+            AddAssert("the rewind was counted", () => Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds > rewindsBefore);
+            AddUntilStep("the missed circle is back", () => Player.DrawableRuleset.Playfield.HitObjectContainer.AliveObjects.Any(h => h.HitObject.StartTime == 2700));
+        }
+
+        [Test]
         public void TestMissRewindsThenResumes()
         {
             bool sawMiss = false, sawRewind = false;

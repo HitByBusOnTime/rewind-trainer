@@ -40,6 +40,16 @@ namespace osu.Game.Overlays.Settings.Sections.Gameplay
                     Caption = GameplaySettingsStrings.StarFountains,
                     Current = config.GetBindable<bool>(OsuSetting.StarFountains)
                 }),
+                // Rewind Trainer
+                new SettingsItemV2(new FormCheckBox
+                {
+                    Caption = "Skip intros, breaks and outros by itself",
+                    HintText = "No waiting before the first note, in breaks or for the end of the song.",
+                    Current = config.GetBindable<bool>(OsuSetting.AutoSkip)
+                })
+                {
+                    Keywords = new[] { "skip", "break", "intro", "outro", "auto" },
+                },
             };
         }
     }

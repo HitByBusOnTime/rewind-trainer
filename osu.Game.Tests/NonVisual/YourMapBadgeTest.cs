@@ -109,5 +109,32 @@ namespace osu.Game.Tests.NonVisual
 
             Assert.That(YourMapBadge.KindOf(easy), Is.EqualTo(YourMapBadge.BadgeKind.None));
         }
+
+        [TestCase(1000, 1000, 10000, 0)]
+        [TestCase(5000, 1000, 10000, 40)]
+        [TestCase(5049, 1000, 10000, 40)]
+        [TestCase(11000, 1000, 10000, 100)]
+        [TestCase(500, 1000, 10000, 0)]
+        public void TestStartPercent(double yours, double source, double length, int expected)
+            => Assert.That(YourMapBadge.StartPercent(yours, source, length), Is.EqualTo(expected));
+
+        [Test]
+        public void TestNoLengthNoPercent() => Assert.That(YourMapBadge.StartPercent(5000, 1000, 0), Is.Null);
+
+        [Test]
+        public void TestACopyOfACopyIsMeasuredAgainstTheOriginal()
+        {
+            var set = new BeatmapSetInfo { OnlineID = 5 };
+            var insane = add(set, "Insane", 10);
+            add(set, "Insane (fast edit)", -1);
+            add(set, "Insane (fast edit) (2)", -1);
+            var copyOfCopy = add(set, "Insane (fast edit) (2) (fast edit)", -1);
+
+            var mark = YourMapBadge.MarkOf(copyOfCopy);
+
+            Assert.That(mark.Source, Is.SameAs(insane));
+            Assert.That(mark.Yours, Is.SameAs(copyOfCopy));
+            Assert.That(mark.Text, Is.EqualTo("FROM Insane"));
+        }
     }
 }

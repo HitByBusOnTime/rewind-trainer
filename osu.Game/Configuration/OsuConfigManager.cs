@@ -130,6 +130,7 @@ namespace osu.Game.Configuration
             SetDefault(OsuSetting.BeatmapSkins, true);
             SetDefault(OsuSetting.BeatmapColours, true);
             SetDefault(OsuSetting.BeatmapHitsounds, true);
+            SetDefault(OsuSetting.AutoSkip, true);
 
             SetDefault(OsuSetting.CursorRotation, true);
 
@@ -485,5 +486,10 @@ namespace osu.Game.Configuration
         /// Blocks private messages, multiplayer room invites, and duel requests from people not on the user's friends list.
         /// </summary>
         PMFriendsOnly,
+
+        /// <summary>
+        /// Rewind Trainer: skip the waiting before the first object, in breaks and after the last one by itself.
+        /// </summary>
+        AutoSkip,
     }
 }

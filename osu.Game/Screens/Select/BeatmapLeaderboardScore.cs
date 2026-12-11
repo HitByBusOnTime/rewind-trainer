@@ -113,6 +113,11 @@ namespace osu.Game.Screens.Select
         private Box totalScoreBackground = null!;
 
         private FillFlowContainer statisticsContainer = null!;
+
+        /// <summary>
+        /// Rewind Trainer: how many times the play rewound. Only in a wide row; stacked under the others it wouldn't fit.
+        /// </summary>
+        private Drawable rewindsLabel = null!;
         private Container highlightGradient = null!;
         private Container rankLabelStandalone = null!;
         private Container rankLabelOverlay = null!;
@@ -328,6 +333,10 @@ namespace osu.Game.Screens.Select
                                                             Score.MaxCombo == Score.GetMaximumAchievableCombo(), 60),
                                                         new ScoreComponentLabel(BeatmapsetsStrings.ShowScoreboardHeadersAccuracy.ToUpper(), Score.DisplayAccuracy, Score.Accuracy == 1,
                                                             55),
+                                                        // Rewind Trainer: how many times the play rewound.
+                                                        rewindsLabel = ModRewind.RewindsIn(Score) is int rewinds
+                                                            ? new ScoreComponentLabel("REWINDS", $"{rewinds}", rewinds == 0, 55)
+                                                            : Empty(),
                                                     },
                                                     Alpha = 0,
                                                 }
@@ -574,6 +583,8 @@ namespace osu.Game.Screens.Select
                 rankLabelStandalone.FadeIn(duration, Easing.OutQuint).ResizeWidthTo(rank_label_width, duration, Easing.OutQuint);
             else
                 rankLabelStandalone.FadeOut(duration, Easing.OutQuint).ResizeWidthTo(0, duration, Easing.OutQuint);
+
+            rewindsLabel.FadeTo(mode >= DisplayMode.Regular ? 1 : 0, duration, Easing.OutQuint);
 
             if (mode >= DisplayMode.Regular)
             {

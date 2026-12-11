@@ -23,6 +23,7 @@ using osu.Framework.Platform;
 using osu.Framework.Testing;
 using osu.Framework.Timing;
 using osu.Game.Beatmaps;
+using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.Graphics;
 using osu.Game.Online.API;
@@ -581,6 +582,14 @@ namespace osu.Game.Tests.Visual
             protected override void InitialiseFonts()
             {
                 // skip fonts load as it's not required for testing purposes.
+            }
+
+            protected override void LoadComplete()
+            {
+                base.LoadComplete();
+
+                // Rewind Trainer: tests made for the original game expect to wait through intros and breaks.
+                LocalConfig.SetValue(OsuSetting.AutoSkip, false);
             }
 
             public void RunTestBlocking(TestScene test) => runner.RunTestBlocking(test);

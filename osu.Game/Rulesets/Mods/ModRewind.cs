@@ -17,10 +17,12 @@ using osu.Framework.Logging;
 using osu.Framework.Testing;
 using osu.Framework.Timing;
 using osu.Game.Configuration;
+using osu.Game.Online.API;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.UI;
+using osu.Game.Scoring;
 using osu.Game.Screens.Play;
 using osuTK;
 using osuTK.Graphics;
@@ -91,6 +93,53 @@ namespace osu.Game.Rulesets.Mods
 
         // Misses are undone by the rewind, so the run never fails.
         public bool PerformFail() => false;
+
+        /// <summary>
+        /// How many times this play rewound. Saved with the score (see <see cref="SETTINGS_KEY"/>) and shown on the results and leaderboard.
+        /// </summary>
+        public int Rewinds { get; internal set; }
+
+        /// <summary>
+        /// The key the rewind count is saved under, among this mod's settings in the score. It isn't a setting, so loading the mod ignores it.
+        /// </summary>
+        public const string SETTINGS_KEY = "rewinds";
+
+        /// <summary>
+        /// The mods to save with a score, with the rewind count among the rewind mod's settings.
+        /// </summary>
+        public static APIMod[] WithRewindCounts(IEnumerable<Mod> mods)
+            => mods.Select(m =>
+            {
+                var apiMod = new APIMod(m);
+
+                if (m is ModRewind rewind)
+                    apiMod.Settings[SETTINGS_KEY] = rewind.Rewinds;
+
+                return apiMod;
+            }).ToArray();
+
+        /// <summary>
+        /// How many times a saved play rewound, or null if it wasn't played with a rewind mod (or before rewinds were counted).
+        /// </summary>
+        public static int? RewindsIn(ScoreInfo score)
+        {
+            foreach (var mod in score.APIMods)
+            {
+                if (mod.Settings.TryGetValue(SETTINGS_KEY, out object? value))
+                {
+                    try
+                    {
+                        return Convert.ToInt32(value);
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            return null;
+        }
 
         public bool RestartOnFail => false;
 
@@ -298,7 +347,7 @@ namespace osu.Game.Rulesets.Mods
             var overlay = new RewindOverlay<TObject, TAction>(drawableRuleset, ShouldRewind,
                 a => IgnoreDuringRewind(a), () => LetPressThrough(drawableRuleset), () => OnRewindSettled(drawableRuleset),
                 RewindSeconds.Value * 1000, AnimationSeconds.Value * 1000, HoldSeconds.Value * 1000,
-                a => LaneOf(a, drawableRuleset), LaneOf, CountStrayPresses, CountHeldKeys, NormalNoteHoldLimit);
+                a => LaneOf(a, drawableRuleset), LaneOf, CountStrayPresses, CountHeldKeys, NormalNoteHoldLimit, () => Rewinds++);
 
             drawableRuleset.Overlays.Add(overlay);
             drawableRuleset.NewResult += overlay.OnNewResult;
@@ -371,6 +420,7 @@ namespace osu.Game.Rulesets.Mods
         private GameplayClockContainer gameplayClock { get; set; } = null!;
 
         private Phase phase = Phase.Idle;
+        private readonly Action rewound;
         private readonly List<double> landings = new List<double>();
         private double fromTime;
         private double toTime;
@@ -383,8 +433,9 @@ namespace osu.Game.Rulesets.Mods
         public RewindOverlay(DrawableRuleset<TObject> drawableRuleset, Func<JudgementResult, bool> shouldRewind, Func<TAction, bool> ignoreDuringRewind,
                              Func<bool> letPressThrough, Action settled, double rewindBy, double animationLength, double holdLength,
                              Func<TAction, int?> laneOfAction, Func<HitObject, int?> laneOfObject, bool countStrayPresses, bool countHeldKeys,
-                             double normalNoteHoldLimit)
+                             double normalNoteHoldLimit, Action rewound)
         {
+            this.rewound = rewound;
             this.drawableRuleset = drawableRuleset;
             this.shouldRewind = shouldRewind;
             this.ignoreDuringRewind = ignoreDuringRewind;
@@ -472,6 +523,8 @@ namespace osu.Game.Rulesets.Mods
 
             landings.Add(toTime);
             Logger.Log($"[rewind] {fromTime:N0} -> {toTime:N0}: {reason}");
+            rewound();
+            hideDone(toTime);
             beginRewind();
         }
 
@@ -488,6 +541,21 @@ namespace osu.Game.Rulesets.Mods
 
             return time >= first - 500 && time <= last + 500
                    && !drawableRuleset.Beatmap.Breaks.Any(b => time >= b.StartTime && time <= b.EndTime);
+        }
+
+        /// <summary>
+        /// Objects already done before where a rewind lands would show again on the way back and while it holds there,
+        /// frozen as they were hit or missed, some with their approach circles, though they can't be pressed.
+        /// They end where it lands instead. One that a later rewind goes back before gets its whole lifetime again,
+        /// because coming back sets it afresh.
+        /// </summary>
+        private void hideDone(double landing)
+        {
+            foreach (var entry in drawableRuleset.Playfield.TopLevelEntries)
+            {
+                if (entry.AllJudged && entry.Result!.TimeAbsolute <= landing && entry.LifetimeEnd > landing)
+                    entry.LifetimeEnd = landing;
+            }
         }
 
         /// <summary>

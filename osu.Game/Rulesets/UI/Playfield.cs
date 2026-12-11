@@ -86,6 +86,11 @@ namespace osu.Game.Rulesets.UI
         private readonly List<Playfield> nestedPlayfields = new List<Playfield>();
 
         /// <summary>
+        /// Rewind Trainer: every object's entry (not the nested ones), here and in nested playfields, alive or not.
+        /// </summary>
+        internal IEnumerable<HitObjectLifetimeEntry> TopLevelEntries => entryManager.TopLevelEntries.Concat(nestedPlayfields.SelectMany(p => p.TopLevelEntries));
+
+        /// <summary>
         /// Whether this <see cref="Playfield"/> is nested in another <see cref="Playfield"/>.
         /// </summary>
         public bool IsNested { get; private set; }

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 
 namespace osu.Game.Rulesets.Objects.Pooling
 {
@@ -16,6 +17,11 @@ namespace osu.Game.Rulesets.Objects.Pooling
         /// All entries, including entries of the nested hit objects.
         /// </summary>
         public IEnumerable<HitObjectLifetimeEntry> AllEntries => entryMap.Values;
+
+        /// <summary>
+        /// Rewind Trainer: the entries that aren't nested in another.
+        /// </summary>
+        public IEnumerable<HitObjectLifetimeEntry> TopLevelEntries => entryMap.Values.Where(e => !parentMap.ContainsKey(e));
 
         /// <summary>
         /// Invoked when a new <see cref="HitObjectLifetimeEntry"/> is added to this <see cref="HitObjectEntryManager"/>..

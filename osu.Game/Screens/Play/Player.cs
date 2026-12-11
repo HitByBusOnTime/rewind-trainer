@@ -93,6 +93,11 @@ namespace osu.Game.Screens.Play
         private readonly Bindable<bool> samplePlaybackDisabled = new Bindable<bool>();
 
         /// <summary>
+        /// Rewind Trainer: skip the waiting before the first object, in breaks and after the last one by itself.
+        /// </summary>
+        private Bindable<bool> autoSkip = new Bindable<bool>();
+
+        /// <summary>
         /// Whether gameplay should pause when the game window focus is lost.
         /// </summary>
         protected virtual bool PauseOnFocusLost => true;
@@ -231,6 +236,8 @@ namespace osu.Game.Screens.Play
         [BackgroundDependencyLoader(true)]
         private void load(OsuConfigManager config, OsuGameBase game, CancellationToken cancellationToken)
         {
+            autoSkip = config.GetBindable<bool>(OsuSetting.AutoSkip);
+
             var gameplayMods = Mods.Value.Select(m => m.DeepClone()).ToArray();
 
             if (gameplayMods.Any(m => m is UnknownMod))
@@ -845,7 +852,7 @@ namespace osu.Game.Screens.Play
 
             // If the current beatmap has a storyboard, this method will be called again on storyboard completion.
             // Alternatively, the user may press the outro skip button, forcing immediate display of the results screen.
-            if (storyboardStillRunning)
+            if (storyboardStillRunning && !autoSkip.Value)
             {
                 skipOutroOverlay.Show();
                 return;
@@ -923,6 +930,10 @@ namespace osu.Game.Screens.Play
             bool canShowResults = Configuration.ShowResults && ScoreProcessor.HasCompleted.Value && GameplayState.HasPassed;
             if (!canShowResults && !forceImport)
                 return Task.FromResult<ScoreInfo>(null);
+
+            // Rewind Trainer: the rewind count goes with the score, among the rewind mod's saved settings.
+            if (Score.ScoreInfo.Mods.OfType<ModRewind>().Any())
+                Score.ScoreInfo.APIMods = ModRewind.WithRewindCounts(Score.ScoreInfo.Mods);
 
             // Clone score before beginning any async processing.
             // - Must be run synchronously as the score may potentially be mutated in the background.
@@ -1185,6 +1196,68 @@ namespace osu.Game.Screens.Play
 
             if (Configuration.AutomaticallySkipIntro)
                 SkipIntroOverlay.SkipWhenReady();
+        }
+
+        protected override void Update()
+        {
+            base.Update();
+            skipWaiting();
+        }
+
+        /// <summary>
+        /// The least waiting worth skipping.
+        /// </summary>
+        private const double least_skippable_wait = 250;
+
+        /// <summary>
+        /// Rewind Trainer: how many times this play has skipped waiting by itself.
+        /// </summary>
+        public int WaitsSkipped { get; private set; }
+
+        /// <summary>
+        /// Rewind Trainer: skips the waiting before the first object and in breaks, as soon as there is some.
+        /// Only while time runs normally, so never while paused or while a rewind holds the clock.
+        /// Like the skip button, it stops a second before play, so the next object still comes in as usual.
+        /// </summary>
+        private void skipWaiting()
+        {
+            if (!autoSkip.Value || !Configuration.AllowSkipping || DrawableRuleset?.AllowGameplayOverlays != true || !LoadedBeatmapSuccessfully)
+                return;
+
+            if (!GameplayClockContainer.IsRunning || GameplayClockContainer.IsPaused.Value || GameplayState.HasFailed || GameplayState.HasPassed)
+                return;
+
+            double now = GameplayClockContainer.CurrentTime;
+            double? target = null;
+
+            double introEnd = DrawableRuleset.GameplayStartTime - MasterGameplayClockContainer.MINIMUM_SKIP_TIME;
+
+            if (now < introEnd - least_skippable_wait)
+                target = introEnd;
+            else
+            {
+                foreach (var breakPeriod in GameplayState.Beatmap.Breaks)
+                {
+                    double breakEnd = breakPeriod.EndTime - MasterGameplayClockContainer.MINIMUM_SKIP_TIME;
+
+                    if (now >= breakPeriod.StartTime && now < breakEnd - least_skippable_wait)
+                    {
+                        target = breakEnd;
+                        break;
+                    }
+                }
+            }
+
+            if (target == null)
+                return;
+
+            Logger.Log($"[auto-skip] {now:N0} -> {target.Value:N0}");
+            WaitsSkipped++;
+
+            // As with the skip button, sounds that are playing stop rather than carry on over the jump.
+            samplePlaybackDisabled.Value = true;
+            GameplayClockContainer.Seek(target.Value);
+            updateSampleDisabledState();
         }
 
         public override void OnSuspending(ScreenTransitionEvent e)
