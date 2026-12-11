@@ -120,6 +120,29 @@ namespace osu.Game.Rulesets.Osu.Objects.Drawables
         }
 
         /// <summary>
+        /// Rewind Trainer: go back to a time without input running backwards, as a rewind does.
+        /// Spins completed from then on are dropped (also ones spun while the rewind held still at that time) and the spin
+        /// in progress starts over. Before this, the last report's time stayed, so new spins before it were taken as going
+        /// backwards and didn't count: the count stood still however much the spinner was spun.
+        /// </summary>
+        public void RewindTo(double time)
+        {
+            // Spun only before that time: nothing to forget.
+            if (lastReportTime < time)
+                return;
+
+            while (completedSpins.TryPeek(out var segment) && segment.CompletionTime >= time)
+            {
+                completedSpins.Pop();
+                totalAccumulatedRotationAtLastCompletion -= segment.Direction * 360;
+            }
+
+            totalAccumulatedRotation = totalAccumulatedRotationAtLastCompletion;
+            currentSpinMaxRotation = 0;
+            lastReportTime = time;
+        }
+
+        /// <summary>
         /// Represents a single completed spin.
         /// </summary>
         private class CompletedSpin

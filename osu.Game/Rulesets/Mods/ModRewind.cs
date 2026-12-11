@@ -559,6 +559,16 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
+        /// What was done after the landing has to be done again: a spinner kept its spins, so it showed and scored the same count
+        /// however much it was spun after the rewind. Again on resuming, in case anything was spun while it held.
+        /// </summary>
+        private void forgetLaterInput()
+        {
+            foreach (var entry in drawableRuleset.Playfield.TopLevelEntries)
+                entry.Result?.RewindTo(toTime);
+        }
+
+        /// <summary>
         /// An undone result's mark would otherwise wait to play when time reaches it again, even if the object is hit this time.
         /// </summary>
         public void OnRevertResult(JudgementResult result)
@@ -588,6 +598,7 @@ namespace osu.Game.Rulesets.Mods
             elapsed = 0;
             nudged = false;
 
+            forgetLaterInput();
             settled();
 
             tint.FadeTo(0.08f, 200);
@@ -601,6 +612,7 @@ namespace osu.Game.Rulesets.Mods
         {
             phase = Phase.Idle;
 
+            forgetLaterInput();
             settled();
             gameplayClock.ReleaseClock();
 

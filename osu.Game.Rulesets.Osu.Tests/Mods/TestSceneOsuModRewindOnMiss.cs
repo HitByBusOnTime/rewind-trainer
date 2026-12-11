@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -14,6 +15,7 @@ using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Types;
+using osu.Game.Rulesets.Osu.Judgements;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Rulesets.Osu.Objects.Drawables;
@@ -550,6 +552,65 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("its hit still counts", () => Player.ScoreProcessor.HitEvents.Any(e => e.HitObject.StartTime == 2000 && e.Result.IsHit()));
             AddAssert("the rewind was counted", () => Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds > rewindsBefore);
             AddUntilStep("the missed circle is back", () => Player.DrawableRuleset.Playfield.HitObjectContainer.AliveObjects.Any(h => h.HitObject.StartTime == 2700));
+        }
+
+        /// <summary>
+        /// A spinner kept its spins through a rewind: it showed and scored the same count straight away, and spinning
+        /// it again didn't count until time passed where it was last spun.
+        /// </summary>
+        [Test]
+        public void TestSpinnerStartsAgainAfterARewind()
+        {
+            OsuSpinnerJudgementResult? spinnerResult = null;
+            ScheduledDelegate? spinning = null;
+            float angle = 0;
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new OsuModRewindOnMiss(),
+                Autoplay = false,
+                CreateBeatmap = () => new Beatmap
+                {
+                    HitObjects = new List<HitObject>
+                    {
+                        new Spinner { StartTime = 1000, EndTime = 4000, Position = new Vector2(256, 192) },
+                        // Never pressed, so missed: the rewind would land inside the spinner, so it goes back to its start.
+                        new HitCircle { StartTime = 4300, Position = new Vector2(450, 300) },
+                    },
+                },
+                // The steps below run before this is checked.
+                PassCondition = () => true,
+            });
+
+            AddStep("hold a button and keep circling", () =>
+            {
+                InputManager.PressKey(Key.Z);
+                spinning = Scheduler.AddDelayed(() =>
+                {
+                    // A failed step leaves this running into the next test, after its player has gone.
+                    if (Player?.GameplayClockContainer == null || !Player.IsLoaded)
+                        return;
+
+                    angle += 0.5f;
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(new Vector2(256 + 80 * MathF.Cos(angle), 192 + 80 * MathF.Sin(angle))));
+                    spinnerResult ??= Player.DrawableRuleset.Playfield.AllHitObjects.OfType<DrawableSpinner>().FirstOrDefault()?.Result;
+                }, 0, true);
+            });
+
+            AddUntilStep("spun twice", () => spinnerResult?.TotalRotation >= 720);
+
+            AddUntilStep("rewound to the spinner, with its spins gone", () =>
+                Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds > 0
+                && Player.GameplayClockContainer.CurrentTime <= 1000
+                && spinnerResult!.TotalRotation == 0);
+
+            AddUntilStep("spinning again counts", () => spinnerResult!.TotalRotation >= 720);
+
+            AddStep("stop", () =>
+            {
+                spinning?.Cancel();
+                InputManager.ReleaseKey(Key.Z);
+            });
         }
 
         [Test]

@@ -37,6 +37,20 @@ namespace osu.Game.Rulesets.Osu.Judgements
         /// </summary>
         public double? TimeCompleted;
 
+        /// <summary>
+        /// Rewind Trainer: spins after the time a rewind went back to no longer count, and spinning again counts at once.
+        /// </summary>
+        public override void RewindTo(double time)
+        {
+            History.RewindTo(time);
+
+            if (TimeStarted > time)
+                TimeStarted = null;
+
+            if (TimeCompleted > time)
+                TimeCompleted = null;
+        }
+
         public OsuSpinnerJudgementResult(HitObject hitObject, Judgement judgement)
             : base(hitObject, judgement)
         {

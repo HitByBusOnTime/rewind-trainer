@@ -131,5 +131,68 @@ namespace osu.Game.Rulesets.Osu.Tests
             history.ReportDelta(1000, -20);
             Assert.That(history.TotalRotation, Is.EqualTo(40));
         }
+    
+
+        // Rewind Trainer: a rewind goes back in time with no input running backwards.
+
+        private void spin(double from, double to)
+        {
+            // A quarter turn every 100 ms: a full spin every 400 ms.
+            for (double t = from; t <= to; t += 100)
+                history.ReportDelta(t, 90);
+        }
+
+        [Test]
+        public void TestRewindToDropsLaterSpins()
+        {
+            spin(100, 1000);
+            history.RewindTo(500);
+
+            // The spin completed at 400 stays, the one at 800 and the half spin after it go.
+            Assert.That(history.TotalRotation, Is.EqualTo(360));
+        }
+
+        [Test]
+        public void TestSpinsCountAgainAfterRewindTo()
+        {
+            spin(100, 1000);
+            history.RewindTo(500);
+
+            spin(600, 900);
+            Assert.That(history.TotalRotation, Is.EqualTo(720));
+        }
+
+        [Test]
+        public void TestRewindToBeforeTheFirstSpinStartsAtZero()
+        {
+            spin(1000, 2000);
+            history.RewindTo(500);
+            Assert.That(history.TotalRotation, Is.Zero);
+
+            spin(600, 900);
+            Assert.That(history.TotalRotation, Is.EqualTo(360));
+        }
+
+        [Test]
+        public void TestSpinsWhileHeldAtTheLandingAreDropped()
+        {
+            spin(100, 1000);
+            history.RewindTo(500);
+
+            // Time stands still while a rewind holds, so these spins all carry the landing time.
+            for (int i = 0; i < 8; i++)
+                history.ReportDelta(500, 90);
+
+            history.RewindTo(500);
+            Assert.That(history.TotalRotation, Is.EqualTo(360));
+        }
+
+        [Test]
+        public void TestSpinnerDoneBeforeTheLandingIsKept()
+        {
+            spin(100, 1000);
+            history.RewindTo(5000);
+            Assert.That(history.TotalRotation, Is.EqualTo(900));
+        }
     }
 }

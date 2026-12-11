@@ -122,6 +122,15 @@ namespace osu.Game.Rulesets.Judgements
             RawTime = null;
         }
 
+        /// <summary>
+        /// Rewind Trainer: forget what the player did after a time a rewind went back to.
+        /// Only needed for state beyond the result itself, like a spinner's spins, which the game takes back only when
+        /// a replay feeds it input running backwards.
+        /// </summary>
+        public virtual void RewindTo(double time)
+        {
+        }
+
         public override string ToString() => $"{Type} ({Judgement})";
     }
 }
