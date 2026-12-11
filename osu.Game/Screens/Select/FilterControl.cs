@@ -435,6 +435,12 @@ namespace osu.Game.Screens.Select
 
                 public override bool HandleLeftRightArrows => false;
 
+                [Resolved]
+                private OsuConfigManager config { get; set; } = null!;
+
+                // Rewind Trainer: when searches are kept, Esc leaves song select rather than clearing the search first.
+                protected override bool ClearTextOnBackKey => !config.Get<bool>(OsuSetting.RememberSearchPerMode);
+
                 public override bool OnPressed(KeyBindingPressEvent<GlobalAction> e)
                 {
                     if (e.Action == GlobalAction.Back && ScopedBeatmapSet.Value != null)

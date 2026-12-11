@@ -1,14 +1,17 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System.Linq;
 using NUnit.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Testing;
 using osu.Game.Configuration;
+using osu.Game.Graphics.UserInterface;
 using osu.Game.Rulesets;
 using osu.Game.Screens.Select;
+using osuTK.Input;
 
 namespace osu.Game.Tests.Visual.SongSelect
 {
@@ -102,6 +105,26 @@ namespace osu.Game.Tests.Visual.SongSelect
             AddAssert("nothing is searched", () => searched() == string.Empty);
             AddStep("search galaxy", () => filterControl.Search("galaxy"));
             AddAssert("saved again", () => FilterControl.SavedSearchFor(config.Get<string>(OsuSetting.SongSelectSearches), Ruleset.Value) == "galaxy");
+        }
+
+        [Test]
+        public void TestEscapeKeepsTheSearch()
+        {
+            AddStep("search galaxy", () => filterControl.Search("galaxy"));
+            AddUntilStep("search box has focus", () => filterControl.ChildrenOfType<FocusedTextBox>().Single().HasFocus);
+            AddStep("press Esc", () => InputManager.Key(Key.Escape));
+            AddAssert("still galaxy", () => searched() == "galaxy");
+        }
+
+        [Test]
+        public void TestEscapeClearsTheSearchWhenTurnedOff()
+        {
+            AddStep("turn it off", () => config.SetValue(OsuSetting.RememberSearchPerMode, false));
+            openSongSelect();
+            AddStep("search galaxy", () => filterControl.Search("galaxy"));
+            AddUntilStep("search box has focus", () => filterControl.ChildrenOfType<FocusedTextBox>().Single().HasFocus);
+            AddStep("press Esc", () => InputManager.Key(Key.Escape));
+            AddAssert("cleared, as in the original game", () => searched() == string.Empty);
         }
 
         private string searched() => filterControl.CreateCriteria().SearchText;
