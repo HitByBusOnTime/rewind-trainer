@@ -7,6 +7,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using JetBrains.Annotations;
 using osu.Framework.Audio;
 using osu.Framework.Audio.Track;
@@ -90,6 +91,45 @@ namespace osu.Game.Beatmaps
         }
 
         public event Action<WorkingBeatmap> OnInvalidated;
+
+        /// <summary>
+        /// Rewind Trainer: how long a map's song is, as the editor counts it, in milliseconds, or null if it can't be read.
+        /// The song is opened on its own for this, so music already playing from it isn't touched.
+        /// Waits for the song to open, so call it off the update thread.
+        /// </summary>
+        public double? ReadTrackLength([CanBeNull] BeatmapInfo beatmapInfo)
+        {
+            string audioFile = beatmapInfo?.Metadata?.AudioFile;
+
+            if (string.IsNullOrEmpty(audioFile) || audioFile == virtual_track_filename || beatmapInfo.BeatmapSet == null)
+                return null;
+
+            Track track = null;
+
+            try
+            {
+                track = trackStore.Get(beatmapInfo.BeatmapSet.GetPathForFile(audioFile));
+
+                if (track == null)
+                    return null;
+
+                var waited = Stopwatch.StartNew();
+
+                while (!track.IsLoaded && waited.ElapsedMilliseconds < 5000)
+                    Thread.Sleep(20);
+
+                return track.IsLoaded && track.Length > 0 ? track.Length : null;
+            }
+            catch (Exception e)
+            {
+                Logger.Log($"Couldn't read the song length of {beatmapInfo}: {e.Message}");
+                return null;
+            }
+            finally
+            {
+                track?.Dispose();
+            }
+        }
 
         public virtual WorkingBeatmap GetWorkingBeatmap([CanBeNull] BeatmapInfo beatmapInfo)
         {

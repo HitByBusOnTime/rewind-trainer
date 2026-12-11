@@ -645,6 +645,12 @@ namespace osu.Game.Beatmaps
         #region Implementation of IWorkingBeatmapCache
 
         /// <summary>
+        /// Rewind Trainer: how long a map's song is, as the editor counts it, in milliseconds, or null if it can't be read.
+        /// Waits for the song to open, so call it off the update thread.
+        /// </summary>
+        public double? ReadTrackLength(BeatmapInfo beatmapInfo) => workingBeatmapCache.ReadTrackLength(beatmapInfo);
+
+        /// <summary>
         /// Retrieve a <see cref="WorkingBeatmap"/> instance for the provided <see cref="BeatmapInfo"/>
         /// </summary>
         /// <param name="beatmapInfo">The beatmap to lookup.</param>

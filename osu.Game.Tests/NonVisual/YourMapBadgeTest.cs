@@ -110,16 +110,22 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(YourMapBadge.KindOf(easy), Is.EqualTo(YourMapBadge.BadgeKind.None));
         }
 
-        [TestCase(1000, 1000, 10000, 0)]
-        [TestCase(5000, 1000, 10000, 40)]
-        [TestCase(5049, 1000, 10000, 40)]
-        [TestCase(11000, 1000, 10000, 100)]
-        [TestCase(500, 1000, 10000, 0)]
-        public void TestStartPercent(double yours, double source, double length, int expected)
-            => Assert.That(YourMapBadge.StartPercent(yours, source, length), Is.EqualTo(expected));
+        [TestCase(0, 10000, 0)]
+        [TestCase(4000, 10000, 40)]
+        [TestCase(4099, 10000, 40)]
+        [TestCase(12000, 10000, 100)]
+        public void TestStartPercent(double yours, double songLength, int expected)
+            => Assert.That(YourMapBadge.StartPercent(yours, songLength), Is.EqualTo(expected));
+
+        /// <summary>
+        /// The user's Galaxy Collapse edit, starting at 5:25.818 in a song of about 6:46: the editor says 80% there.
+        /// Counted against the original's notes (0:00.013 to about 5:54) it said 92%, which the editor puts at 6:13, past the last note.
+        /// </summary>
+        [Test]
+        public void TestCountsLikeTheEditor() => Assert.That(YourMapBadge.StartPercent(325818, 406000), Is.EqualTo(80));
 
         [Test]
-        public void TestNoLengthNoPercent() => Assert.That(YourMapBadge.StartPercent(5000, 1000, 0), Is.Null);
+        public void TestNoLengthNoPercent() => Assert.That(YourMapBadge.StartPercent(5000, 0), Is.Null);
 
         [Test]
         public void TestACopyOfACopyIsMeasuredAgainstTheOriginal()

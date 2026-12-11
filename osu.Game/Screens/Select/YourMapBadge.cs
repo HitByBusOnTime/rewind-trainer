@@ -25,8 +25,8 @@ namespace osu.Game.Screens.Select
     /// added to the same set and named after one, like "Easy (fast edit)" or "Easy (copy)", says "FROM Easy", and "Easy" says
     /// "HAS YOUR MAP", both in the same colour. Each pair gets its own colour, so the two can be matched when they sit in different
     /// star folders. One renamed to something else ("practic") doesn't say what it came from, so it's marked nothing.
-    /// A "FROM" badge also says how far into the original the player's difficulty starts, like "FROM Easy · 40%",
-    /// once both files have been read.
+    /// A "FROM" badge also says how far into the song the player's difficulty starts, like "FROM Easy · 40%",
+    /// counted the way the editor counts, so the original opened in the editor at 40% is where it starts.
     /// </summary>
     public partial class YourMapBadge : CircularContainer
     {
@@ -194,21 +194,30 @@ namespace osu.Game.Screens.Select
         }
 
         /// <summary>
-        /// How far into the original a difficulty made from it starts, as a whole percentage of the original's play time:
-        /// 0 at its first object, 100 at the end of its last.
+        /// Where a difficulty made from another starts, as the percentage the editor shows at its first object:
+        /// that time out of the whole song, rounded down. (Out of the original's notes instead, it said 92% for a start
+        /// that the editor shows at 80%, because the song goes on long after the last note.)
         /// </summary>
-        public static int? StartPercent(double yoursStart, double sourceStart, double sourceLength)
+        public static int? StartPercent(double yoursStart, double songLength)
         {
-            if (sourceLength <= 0)
+            if (songLength <= 0)
                 return null;
 
-            return (int)Math.Clamp(Math.Round((yoursStart - sourceStart) / sourceLength * 100), 0, 100);
+            return (int)Math.Clamp(Math.Floor(yoursStart / songLength * 100), 0, 100);
         }
 
         /// <summary>
         /// When each version of a difficulty has its first object, read from its file once.
         /// </summary>
         private static readonly ConcurrentDictionary<string, Task<double?>> first_object_times = new ConcurrentDictionary<string, Task<double?>>();
+
+        /// <summary>
+        /// How long each song is, read once.
+        /// </summary>
+        private static readonly ConcurrentDictionary<string, Task<double?>> song_lengths = new ConcurrentDictionary<string, Task<double?>>();
+
+        private static Task<double?> songLength(BeatmapManager beatmaps, BeatmapInfo beatmap)
+            => song_lengths.GetOrAdd($"{beatmap.BeatmapSet?.ID}/{beatmap.Metadata.AudioFile}", _ => Task.Run(() => beatmaps.ReadTrackLength(beatmap)));
 
         private static Task<double?> firstObjectTime(BeatmapManager beatmaps, BeatmapInfo beatmap)
             => first_object_times.GetOrAdd($"{beatmap.ID}:{beatmap.MD5Hash}", _ => Task.Run(() =>
@@ -304,7 +313,7 @@ namespace osu.Game.Screens.Select
                 return;
 
             var source = shown.Source;
-            var starts = Task.WhenAll(firstObjectTime(beatmaps, shown.Yours), firstObjectTime(beatmaps, source));
+            var starts = Task.WhenAll(firstObjectTime(beatmaps, shown.Yours), songLength(beatmaps, source));
 
             // Already read (scrolling back to it, say): straight away, so it doesn't flicker.
             if (starts.IsCompletedSuccessfully)
@@ -321,10 +330,10 @@ namespace osu.Game.Screens.Select
 
             void show(double?[] found)
             {
-                if (mark != shown || found[0] is not double yoursStart || found[1] is not double sourceStart)
+                if (mark != shown || found[0] is not double yoursStart || found[1] is not double length)
                     return;
 
-                if (StartPercent(yoursStart, sourceStart, source.Length) is int percent)
+                if (StartPercent(yoursStart, length) is int percent)
                     text.Text = $"{shown.Text} · {percent}%";
             }
         }
