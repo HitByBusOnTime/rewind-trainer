@@ -588,8 +588,10 @@ namespace osu.Game.Tests.Visual
             {
                 base.LoadComplete();
 
-                // Rewind Trainer: tests made for the original game expect to wait through intros and breaks.
+                // Rewind Trainer: tests made for the original game expect to wait through intros and breaks,
+                // and one search for all modes that starts empty.
                 LocalConfig.SetValue(OsuSetting.AutoSkip, false);
+                LocalConfig.SetValue(OsuSetting.RememberSearchPerMode, false);
             }
 
             public void RunTestBlocking(TestScene test) => runner.RunTestBlocking(test);

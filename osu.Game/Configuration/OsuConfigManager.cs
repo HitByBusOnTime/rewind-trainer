@@ -131,6 +131,8 @@ namespace osu.Game.Configuration
             SetDefault(OsuSetting.BeatmapColours, true);
             SetDefault(OsuSetting.BeatmapHitsounds, true);
             SetDefault(OsuSetting.AutoSkip, true);
+            SetDefault(OsuSetting.SongSelectSearches, string.Empty);
+            SetDefault(OsuSetting.RememberSearchPerMode, true);
 
             SetDefault(OsuSetting.CursorRotation, true);
 
@@ -491,5 +493,15 @@ namespace osu.Game.Configuration
         /// Rewind Trainer: skip the waiting before the first object, in breaks and after the last one by itself.
         /// </summary>
         AutoSkip,
+
+        /// <summary>
+        /// Rewind Trainer: what was last searched in song select, for each mode.
+        /// </summary>
+        SongSelectSearches,
+
+        /// <summary>
+        /// Rewind Trainer: keep a search for each mode in song select, also when the game is closed.
+        /// </summary>
+        RememberSearchPerMode,
     }
 }

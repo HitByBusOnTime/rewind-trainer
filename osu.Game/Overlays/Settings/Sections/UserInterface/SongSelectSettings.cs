@@ -29,6 +29,15 @@ namespace osu.Game.Overlays.Settings.Sections.UserInterface
                 {
                     Keywords = new[] { "converts", "converted" }
                 },
+                new SettingsItemV2(new FormCheckBox
+                {
+                    Caption = "Keep each mode's search",
+                    HintText = "What you searched stays when you come back, and osu!, taiko, catch and mania each keep their own.",
+                    Current = config.GetBindable<bool>(OsuSetting.RememberSearchPerMode),
+                })
+                {
+                    Keywords = new[] { "search", "filter", "remember", "mode", "ruleset" }
+                },
                 new SettingsItemV2(new FormEnumDropdown<RandomSelectAlgorithm>
                 {
                     Caption = UserInterfaceStrings.RandomSelectionAlgorithm,

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using Newtonsoft.Json;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Extensions;
@@ -228,6 +229,15 @@ namespace osu.Game.Screens.Select
             config.BindWith(OsuSetting.SongSelectSortingMode, sortDropdown.Current);
             config.BindWith(OsuSetting.SongSelectCollectionFilter, configCollectionFilter);
 
+            // Rewind Trainer: each mode keeps its own search, also when the game is closed.
+            if (config.Get<bool>(OsuSetting.RememberSearchPerMode))
+            {
+                searchTextBox.Current.Value = SavedSearchFor(config.Get<string>(OsuSetting.SongSelectSearches), ruleset.Value);
+                searchTextBox.Current.BindValueChanged(e =>
+                    config.SetValue(OsuSetting.SongSelectSearches, WithSearch(config.Get<string>(OsuSetting.SongSelectSearches), ruleset.Value, e.NewValue)));
+                ruleset.BindValueChanged(e => searchTextBox.Current.Value = SavedSearchFor(config.Get<string>(OsuSetting.SongSelectSearches), e.NewValue));
+            }
+
             ruleset.BindValueChanged(_ => updateCriteria());
             mods.BindValueChanged(m =>
             {
@@ -336,6 +346,41 @@ namespace osu.Game.Screens.Select
 
             currentCriteria = CreateCriteria();
             CriteriaChanged?.Invoke(currentCriteria);
+        }
+
+        /// <summary>
+        /// Rewind Trainer: the search last made in a mode, from the saved searches of all modes.
+        /// </summary>
+        public static string SavedSearchFor(string saved, RulesetInfo mode) => readSearches(saved).GetValueOrDefault(mode.ShortName, string.Empty);
+
+        /// <summary>
+        /// Rewind Trainer: the saved searches of all modes, with a mode's search changed. An empty search is forgotten.
+        /// </summary>
+        public static string WithSearch(string saved, RulesetInfo mode, string search)
+        {
+            var searches = readSearches(saved);
+
+            if (string.IsNullOrEmpty(search))
+                searches.Remove(mode.ShortName);
+            else
+                searches[mode.ShortName] = search;
+
+            return searches.Count == 0 ? string.Empty : JsonConvert.SerializeObject(searches);
+        }
+
+        private static Dictionary<string, string> readSearches(string saved)
+        {
+            if (string.IsNullOrEmpty(saved))
+                return new Dictionary<string, string>();
+
+            try
+            {
+                return JsonConvert.DeserializeObject<Dictionary<string, string>>(saved) ?? new Dictionary<string, string>();
+            }
+            catch (JsonException)
+            {
+                return new Dictionary<string, string>();
+            }
         }
 
         /// <summary>
