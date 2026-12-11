@@ -22,7 +22,9 @@ They work in all four modes: osu!, osu!taiko, osu!catch and osu!mania. In each m
 - **Rewind on Miss (RW):** a miss rewinds to half a second before it.
 - **Rewind on Not SS (RS):** a 100, a 50, a miss or anything else that would cost an SS rewinds to half a second before it.
 
-A rewind plays backwards, pauses briefly so you can place your cursor, then resumes with a flash. It never lands inside a slider, spinner, hold note or drumroll, and the next object always gets some warning, so a rewind can go back further than half a second. In a non-stop stream it uses the biggest gap it can find, which can be short. You can't fail with these mods on.
+A rewind plays backwards, pauses briefly so you can place your cursor, then resumes with a flash. It never lands inside a slider, spinner, hold note or drumroll, and the next object always gets some warning, so a rewind can go back further than half a second. In a non-stop stream it uses the biggest gap it can find, which can be short. Circles you already hit or missed before where it lands don't show up again. You can't fail with these mods on.
+
+The number of rewinds is saved with each score and shows on the results screen and in the song list's scores (REWINDS).
 
 The rewind distance, animation length and pause can be changed in each mod's settings.
 
@@ -32,6 +34,7 @@ Other things this build adds:
 
 - **Your mods are remembered, for each mode on its own.** osu!, taiko, catch and mania each keep the mods you picked there, with their settings: switch to mania and your mania mods come back, switch to osu! and your osu! mods do. They are still selected the next time you open the game.
 - **Your map is remembered, for each mode on its own.** Each mode keeps the map you last selected there: switch to mania and your mania map comes back, switch to osu! and your osu! map does. After a restart the song list opens on it instead of a random map.
+- **No waiting.** Long intros and breaks are skipped by themselves, stopping a second before the next note like the Skip button does, and the results come up right after the last note even if the map's storyboard goes on. Turn it off with "Skip intros, breaks and outros by itself" in Settings, Gameplay.
 - **Maps can't play over your skin's sounds.** With "Beatmap hitsounds" off (Settings, Gameplay, Beatmap), a map's storyboard sounds are off too, in every mode, so only your skin's hitsounds play.
 - **Star folders you can jump between.** When the song list is grouped (for example by difficulty), small labels at the top of the list show the folder above, the one you're in and the one below. Click one to jump there. Shift+Left and Shift+Right do the same. Converted maps (an osu! map played in mania, say) go into folders by their stars in the mode you're playing; the first time, those are worked out in the background.
 - **Middle-click a map** in the song list to search for its name.
@@ -39,7 +42,7 @@ Other things this build adds:
 - **No Perfect or Good in mania.** A hit that would be a Perfect counts as a 300 (Great), and a Good as a 100 (Ok), like osu!. No judgement pops up at all, not even MISS.
 - **No judgement pop-ups in osu! and taiko either.** No 300 / 100 / 50 / miss over the circles, and no GREAT / GOOD / MISS in taiko (the drum still flashes when you hit). Scoring is the same as ever. Catch never shows them.
 - **Fast edit** (Left Alt, or change it in Settings > Input > In Game). Pressed during a song, it opens the editor on a new difficulty: an exact copy of the one you're playing (in the mode you're playing, so a convert becomes that mode's notes), with everything more than 2% of the map before that point removed, and the editor at that point. Leaving the editor takes you back to the song list with your new difficulty selected.
-- **Maps you've made your own version of are marked.** The difficulty you made an edit of (like "Easy" for "Easy (fast edit)" or "Easy (copy)") shows **HAS YOUR MAP**, and your edit shows **FROM Easy** in the same colour. Each pair gets its own colour, so you can match them even when they're in different star folders. An edit renamed to something else can't be traced back, so it isn't marked.
+- **Maps you've made your own version of are marked.** The difficulty you made an edit of (like "Easy" for "Easy (fast edit)" or "Easy (copy)") shows **HAS YOUR MAP**, and your edit shows **FROM Easy** in the same colour, with how far into Easy it starts, like **FROM Easy · 40%** (an edit of an edit still counts from Easy). Each pair gets its own colour, so you can match them even when they're in different star folders. An edit renamed to something else can't be traced back, so it isn't marked.
 
 ## Install (Windows 64-bit)
 
