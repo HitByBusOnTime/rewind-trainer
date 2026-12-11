@@ -4,6 +4,7 @@
 #nullable disable
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -20,6 +21,7 @@ using osu.Framework.Screens;
 using osu.Framework.Threading;
 using osu.Game.Audio;
 using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.Timing;
 using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.Extensions;
@@ -29,6 +31,7 @@ using osu.Game.Online.API;
 using osu.Game.Overlays;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.UI;
 using osu.Game.Rulesets.UI.Scrolling;
@@ -1236,11 +1239,14 @@ namespace osu.Game.Screens.Play
                 target = introEnd;
             else
             {
+                // Only once everything before the break has been judged, so nothing is judged in the jump.
+                double played = Math.Min(now, DrawableRuleset.FrameStableClock.CurrentTime);
+
                 foreach (var breakPeriod in GameplayState.Beatmap.Breaks)
                 {
                     double breakEnd = breakPeriod.EndTime - MasterGameplayClockContainer.MINIMUM_SKIP_TIME;
 
-                    if (now >= breakPeriod.StartTime && now < breakEnd - least_skippable_wait)
+                    if (now < breakEnd - least_skippable_wait && played >= breakPeriod.StartTime && played >= lastJudgementBefore(breakPeriod))
                     {
                         target = breakEnd;
                         break;
@@ -1254,10 +1260,40 @@ namespace osu.Game.Screens.Play
             Logger.Log($"[auto-skip] {now:N0} -> {target.Value:N0}");
             WaitsSkipped++;
 
+            // Gameplay's own clock takes a jump of more than half a second for a glitch in the audio and, in release builds,
+            // refuses it: the picture froze at the break while the song played on. So it may jump for one frame,
+            // as when the game sets where play starts.
+            if (frameStablePlaybackResetDelegate?.Cancelled == false && !frameStablePlaybackResetDelegate.Completed)
+                frameStablePlaybackResetDelegate.RunTask();
+
+            bool wasFrameStable = DrawableRuleset.FrameStablePlayback;
+            DrawableRuleset.FrameStablePlayback = false;
+
             // As with the skip button, sounds that are playing stop rather than carry on over the jump.
             samplePlaybackDisabled.Value = true;
             GameplayClockContainer.Seek(target.Value);
             updateSampleDisabledState();
+
+            frameStablePlaybackResetDelegate = ScheduleAfterChildren(() => DrawableRuleset.FrameStablePlayback = wasFrameStable);
+        }
+
+        private readonly Dictionary<BreakPeriod, double> lastJudgements = new Dictionary<BreakPeriod, double>();
+
+        /// <summary>
+        /// The latest an object before a break can still be judged.
+        /// </summary>
+        private double lastJudgementBefore(BreakPeriod breakPeriod)
+        {
+            if (!lastJudgements.TryGetValue(breakPeriod, out double last))
+            {
+                lastJudgements[breakPeriod] = last = GameplayState.Beatmap.HitObjects
+                                                                 .Where(h => h.StartTime < breakPeriod.StartTime)
+                                                                 .Select(h => h.GetEndTime() + h.MaximumJudgementOffset)
+                                                                 .DefaultIfEmpty(double.MinValue)
+                                                                 .Max();
+            }
+
+            return last;
         }
 
         public override void OnSuspending(ScreenTransitionEvent e)

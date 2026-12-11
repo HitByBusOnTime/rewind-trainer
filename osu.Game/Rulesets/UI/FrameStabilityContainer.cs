@@ -66,6 +66,12 @@ namespace osu.Game.Rulesets.UI
         [Resolved]
         private OsuGame? game { get; set; }
 
+        /// <summary>
+        /// Rewind Trainer: tests set this to get what release builds do with a jump in time of more than half a second
+        /// (refuse it as a glitch in the audio, and stop), which tests otherwise let through. Auto-skip once froze on that.
+        /// </summary>
+        public static bool StrictClockJumpsInTests { get; set; }
+
         private readonly Stopwatch stopwatch = new Stopwatch();
 
         /// <summary>
@@ -158,7 +164,7 @@ namespace osu.Game.Rulesets.UI
             }
 
             // TODO: replace IsDebugBuild with a framework flag which asserts we are in a test scene, interactively or otherwise.
-            bool allowReferenceClockSeeks = hasReplayAttached || DebugUtils.IsNUnitRunning || DebugUtils.IsDebugBuild || !FrameStablePlayback;
+            bool allowReferenceClockSeeks = hasReplayAttached || !FrameStablePlayback || (!StrictClockJumpsInTests && (DebugUtils.IsNUnitRunning || DebugUtils.IsDebugBuild));
 
             // This is a hotfix for ongoing bass issues we are trying to resolve (see https://www.un4seen.com/forum/?topic=20482.msg145474#msg145474)
             //
@@ -166,7 +172,9 @@ namespace osu.Game.Rulesets.UI
             // A difference of more than 500 ms seems like a sane number we should never exceed.
             //
             // Double-checking against the parent clock ensures we don't accidentally freeze time when the game stutters due to a long running frame.
-            if (!allowReferenceClockSeeks && Math.Abs(proposedTime - referenceClock.CurrentTime) > 500 && game?.Clock.ElapsedFrameTime <= 500)
+            bool shortFrame = game != null ? game.Clock.ElapsedFrameTime <= 500 : StrictClockJumpsInTests;
+
+            if (!allowReferenceClockSeeks && Math.Abs(proposedTime - referenceClock.CurrentTime) > 500 && shortFrame)
             {
                 if (invalidBassTimeLogCount < 10)
                 {

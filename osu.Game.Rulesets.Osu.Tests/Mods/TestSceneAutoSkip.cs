@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using osu.Framework.Testing;
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.Timing;
 using osu.Game.Configuration;
@@ -11,6 +12,7 @@ using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Rulesets.Scoring;
+using osu.Game.Rulesets.UI;
 using osuTK;
 
 namespace osu.Game.Rulesets.Osu.Tests.Mods
@@ -39,6 +41,33 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         };
 
         private bool allHit() => Player.ScoreProcessor.HitEvents.All(e => e.Result.IsHit());
+
+        [SetUpSteps]
+        public void SetUpLenientClock() => AddStep("clock jumps as in tests", () => FrameStabilityContainer.StrictClockJumpsInTests = false);
+
+        [OneTimeTearDown]
+        public void TearDownStrictClock() => FrameStabilityContainer.StrictClockJumpsInTests = false;
+
+        /// <summary>
+        /// Release builds refuse a jump in time of more than half a second, which tests let through. The first auto-skip
+        /// of a break was refused there: the song played on while gameplay stayed frozen at the start of the break.
+        /// No autoplay, because a replay is always allowed to jump.
+        /// </summary>
+        [Test]
+        public void TestBreakSkipDoesNotFreezeInReleaseBuilds()
+        {
+            autoSkip(true);
+            AddStep("refuse big jumps, as release builds do", () => FrameStabilityContainer.StrictClockJumpsInTests = true);
+
+            // No mod: the scene can't fail anyway, and a rewind mod would keep rewinding to the missed first circle.
+            CreateModTest(new ModTestData
+            {
+                Autoplay = false,
+                CreateBeatmap = longBreak,
+                // Gameplay itself, not just the song, gets to the end of the break.
+                PassCondition = () => Player.WaitsSkipped == 1 && Player.DrawableRuleset.FrameStableClock.CurrentTime > 17500,
+            });
+        }
 
         [Test]
         public void TestLongIntroIsSkipped()
