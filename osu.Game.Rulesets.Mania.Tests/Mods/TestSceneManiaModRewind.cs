@@ -427,7 +427,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         /// <summary>
         /// Presses for the first object and lets go at <paramref name="releaseAt"/>, then reports whether play rewound before 3.5 s.
         /// </summary>
-        private void heldKeyTest(bool rewindOnHeldKeys, HitObject first, double releaseAt, bool expectRewind, double notBefore = 300, double notAfter = 700)
+        private void heldKeyTest(bool rewindOnHeldKeys, HitObject first, double releaseAt, bool expectRewind, double notBefore = 300, double notAfter = 700, double speed = 1)
         {
             Key key = Key.Unknown;
             bool pressed = false, released = false, rewound = false;
@@ -443,6 +443,9 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 // The steps below run before this is checked.
                 PassCondition = () => true,
             });
+
+            // Only what the mod goes by: the music stays slow, for the frames.
+            AddStep($"as if played at {speed:P0}", () => Player.GameplayState.Mods.OfType<ModRewind>().Single().Speed.Value = speed);
 
             AddStep("find the key for the first column", () =>
             {
@@ -517,6 +520,13 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         // Released before the 0.3 s limit, about as long as the player's longer taps.
         [Test]
         public void TestANormalHoldIsFine() => heldKeyTest(true, new Note { StartTime = 1000 }, 1220, false);
+
+        // At twice the speed the same hold takes up twice as much of the song.
+        [Test]
+        public void TestHoldLimitIsInRealTime() => heldKeyTest(true, new Note { StartTime = 1000 }, 1480, false, speed: 2);
+
+        [Test]
+        public void TestHoldingTooLongWhenFastRewinds() => heldKeyTest(true, new Note { StartTime = 1000 }, 3000, true, 550, 750, 2);
 
         // A quick tap is fine.
         [Test]

@@ -160,6 +160,8 @@ namespace osu.Game.Rulesets.Taiko
                         new TaikoModSimplifiedRhythm(),
                         new TaikoModRewindOnMiss(),
                         new TaikoModRewindOnNotSS(),
+                        new TaikoModRewindOverloadOnMiss(),
+                        new TaikoModRewindOverloadOnNotSS(),
                     };
 
                 case ModType.DifficultyIncrease:

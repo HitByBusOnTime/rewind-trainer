@@ -139,6 +139,8 @@ namespace osu.Game.Rulesets.Catch
                         new MultiMod(new CatchModHalfTime(), new CatchModDaycore()),
                         new CatchModRewindOnMiss(),
                         new CatchModRewindOnNotSS(),
+                        new CatchModRewindOverloadOnMiss(),
+                        new CatchModRewindOverloadOnNotSS(),
                     };
 
                 case ModType.DifficultyIncrease:

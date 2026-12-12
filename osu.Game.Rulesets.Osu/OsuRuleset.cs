@@ -188,6 +188,8 @@ namespace osu.Game.Rulesets.Osu
                         new MultiMod(new OsuModHalfTime(), new OsuModDaycore()),
                         new OsuModRewindOnMiss(),
                         new OsuModRewindOnNotSS(),
+                        new OsuModRewindOverloadOnMiss(),
+                        new OsuModRewindOverloadOnNotSS(),
                     };
 
                 case ModType.DifficultyIncrease:

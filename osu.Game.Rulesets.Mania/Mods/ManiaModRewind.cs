@@ -87,8 +87,8 @@ namespace osu.Game.Rulesets.Mania.Mods
                 if (other == result || other.HitObject is not ManiaHitObject otherNote || otherNote.Column == note.Column)
                     continue;
 
-                if (Math.Abs(other.TimeAbsolute - result.TimeAbsolute) <= pressed_together_window
-                    && Math.Abs(otherNote.StartTime - note.StartTime) >= not_a_chord_gap)
+                if (Math.Abs(other.TimeAbsolute - result.TimeAbsolute) <= pressed_together_window * RealTime
+                    && Math.Abs(otherNote.StartTime - note.StartTime) >= not_a_chord_gap * RealTime)
                 {
                     Logger.Log($"[rewind] notes {Math.Abs(otherNote.StartTime - note.StartTime):N0} ms apart pressed {Math.Abs(other.TimeAbsolute - result.TimeAbsolute):N0} ms apart: "
                                + $"column {otherNote.Column + 1} at {other.TimeAbsolute:N0} for {otherNote.StartTime:N0}, column {note.Column + 1} at {result.TimeAbsolute:N0} for {note.StartTime:N0}");
@@ -140,7 +140,7 @@ namespace osu.Game.Rulesets.Mania.Mods
                 last = Math.Max(last, memberResult.TimeAbsolute);
             }
 
-            double limit = ChordLimitMilliseconds.Value * (release ? TailNote.RELEASE_WINDOW_LENIENCE : 1);
+            double limit = ChordLimitMilliseconds.Value * (release ? TailNote.RELEASE_WINDOW_LENIENCE : 1) * RealTime;
 
             if (last - first <= limit)
                 return false;

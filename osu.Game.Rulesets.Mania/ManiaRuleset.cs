@@ -249,6 +249,8 @@ namespace osu.Game.Rulesets.Mania
                         new ManiaModNoRelease(),
                         new ManiaModRewindOnMiss(),
                         new ManiaModRewindOnNotSS(),
+                        new ManiaModRewindOverloadOnMiss(),
+                        new ManiaModRewindOverloadOnNotSS(),
                     };
 
                 case ModType.DifficultyIncrease:
