@@ -18,7 +18,7 @@ namespace osu.Game.Rulesets.Taiko.Tests.Mods
         protected override Ruleset CreatePlayerRuleset() => new TaikoRuleset();
 
         /// <summary>
-        /// Rewind Overload has no top speed, so the game itself has to keep up: every kind of object, hit by autoplay.
+        /// The top speed is whatever the player can keep up, so the game itself has to keep up: every kind of object, hit by autoplay.
         /// </summary>
         [TestCase(1.5)]
         [TestCase(2)]

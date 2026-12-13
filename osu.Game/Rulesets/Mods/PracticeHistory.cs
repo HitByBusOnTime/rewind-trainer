@@ -17,18 +17,18 @@ namespace osu.Game.Rulesets.Mods
     public static class PracticeHistory
     {
         /// <summary>
-        /// How fast the player could play a map the last time they did (see <see cref="MeasuredMapSpeed.Estimate"/>), or null if that isn't known.
+        /// How fast the player could play a map the last time they did (see <see cref="MeasuredMapSpeed.Estimate"/> and <see cref="MeasuredMapSpeed.KeptUp"/>), or null for what isn't known.
         /// </summary>
         /// <param name="storage">Where the record is.</param>
         /// <param name="map">The hash of the map.</param>
         /// <param name="ruleset">The short name of the ruleset.</param>
         /// <param name="mods">The mods of the next play. Only plays with the same ones count: without a miss is easier than without anything short of perfect.</param>
-        public static double? LastMapSpeed(Storage storage, string map, string ruleset, IEnumerable<Mod> mods)
+        public static (double? estimate, double? keptUp) LastMapSpeed(Storage storage, string map, string ruleset, IEnumerable<Mod> mods)
         {
             try
             {
                 if (!storage.Exists(PracticeLog.FILENAME))
-                    return null;
+                    return (null, null);
 
                 var lines = new List<string>();
 
@@ -48,15 +48,16 @@ namespace osu.Game.Rulesets.Mods
             catch (Exception e)
             {
                 Logger.Log($"Couldn't read earlier practice: {e.Message}");
-                return null;
+                return (null, null);
             }
         }
 
-        public static double? LastMapSpeed(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods)
+        public static (double? estimate, double? keptUp) LastMapSpeed(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods)
         {
             string[] wantedMods = mods.Order().ToArray();
             var plays = new Dictionary<string, JObject>();
-            double? mapSpeed = null;
+            double? estimate = null;
+            double? keptUp = null;
 
             foreach (string text in lines)
             {
@@ -85,10 +86,13 @@ namespace osu.Game.Rulesets.Mods
                         plays[id] = line;
                 }
                 else if (plays.TryGetValue(id, out var play) && gotFar(play, line))
-                    mapSpeed = (double?)line["mapSpeed"] ?? mapSpeed;
+                {
+                    estimate = (double?)line["mapSpeed"] ?? estimate;
+                    keptUp = (double?)line["topSpeed"] ?? keptUp;
+                }
             }
 
-            return mapSpeed;
+            return (estimate, keptUp);
         }
 
         /// <summary>

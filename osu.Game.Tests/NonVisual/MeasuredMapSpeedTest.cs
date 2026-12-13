@@ -36,7 +36,7 @@ namespace osu.Game.Tests.NonVisual
 
                 if (random.NextDouble() < 1 - Math.Exp(-missesPerNote))
                 {
-                    speed.Missed();
+                    speed.Missed(objects[i].StartTime);
                     Assert.That(speed.Speed, Is.LessThanOrEqualTo(before), "a miss never speeds up");
                     misses++;
                     continue;
@@ -56,7 +56,14 @@ namespace osu.Game.Tests.NonVisual
         public void TestStartsAtNormalSpeed()
         {
             Assert.That(new MeasuredMapSpeed(notes(10), between_misses).Speed, Is.EqualTo(1));
-            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 1.8).Speed, Is.EqualTo(1));
+            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 0.7).Speed, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void TestStartsAtTheSpeedOfTheLastPlay()
+        {
+            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 1.8).Speed, Is.EqualTo(1.8));
+            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 0.7, 1.35).Speed, Is.EqualTo(1.35), "what was kept up says more than how it ended");
         }
 
         [TestCase(1.2, 0.12)]
@@ -69,9 +76,97 @@ namespace osu.Game.Tests.NonVisual
         {
             var (average, misses, jump) = play(real, 800, steepness: steepness);
 
-            Assert.That(average, Is.EqualTo(real).Within(real * 0.08));
+            // A little under it, as the top speed is one they kept up.
+            Assert.That(average, Is.InRange(real * 0.8, real * 1.08));
             Assert.That(misses, Is.GreaterThan(5));
             Assert.That(jump, Is.LessThan(1.021), "the music doesn't lurch");
+        }
+
+        private static MeasuredMapSpeed hit(MeasuredMapSpeed speed, int from, int count)
+        {
+            for (int i = from; i < from + count; i++)
+                speed.Hit(1000 + i * 200);
+
+            return speed;
+        }
+
+        [Test]
+        public void TestStopsAtTheSpeedKeptUp()
+        {
+            var speed = hit(new MeasuredMapSpeed(notes(1000), between_misses), 0, 60);
+            double kept = speed.KeptUp!.Value;
+
+            Assert.That(kept, Is.InRange(1.1, speed.Speed));
+            Assert.That(speed.AtTopSpeed, Is.False);
+
+            speed.Missed(1000 + 60 * 200);
+            hit(speed, 60, 5);
+            speed.Missed(1000 + 65 * 200);
+
+            // However long it goes well after that.
+            hit(speed, 65, 900);
+            Assert.That(speed.Speed, Is.EqualTo(kept).Within(0.0051));
+            Assert.That(speed.AtTopSpeed, Is.True);
+            Assert.That(speed.KeptUp, Is.EqualTo(kept).Within(0.0051));
+        }
+
+        [Test]
+        public void TestOneMissOrTheSameNoteAgainDoesntSetTheTopSpeed()
+        {
+            var speed = hit(new MeasuredMapSpeed(notes(1000), between_misses), 0, 60);
+            double kept = speed.KeptUp!.Value;
+
+            for (int i = 0; i < 3; i++)
+                speed.Missed(1000 + 60 * 200);
+
+            hit(speed, 60, 300);
+            Assert.That(speed.Speed, Is.GreaterThan(kept + 0.1));
+        }
+
+        [Test]
+        public void TestNotKeptUpForLongEnough()
+        {
+            var speed = new MeasuredMapSpeed(notes(1000), between_misses);
+
+            for (int i = 0; i < 5; i++)
+            {
+                hit(speed, i * 20, 20);
+                speed.Missed(1000 + (i + 1) * 20 * 200);
+            }
+
+            Assert.That(speed.KeptUp, Is.Null);
+            Assert.That(speed.AtTopSpeed, Is.False);
+        }
+
+        [Test]
+        public void TestNextPlayCanBeatTheTopSpeedByALittle()
+        {
+            var speed = new MeasuredMapSpeed(notes(1000), between_misses, 0.9, 1.3);
+            Assert.That(speed.Speed, Is.EqualTo(1.3));
+            Assert.That(speed.KeptUp, Is.EqualTo(1.3));
+
+            hit(speed, 0, 500);
+            Assert.That(speed.Speed, Is.EqualTo(1.43));
+            Assert.That(speed.AtTopSpeed, Is.True);
+            Assert.That(speed.KeptUp, Is.EqualTo(1.43).Within(0.001));
+        }
+
+        [Test]
+        public void TestWorseDayLowersTheTopSpeed()
+        {
+            var speed = new MeasuredMapSpeed(notes(1000), between_misses, 1.8, 1.8);
+
+            // Too fast today.
+            for (int i = 0; i < 12; i++)
+                speed.Missed(1000 + i * 200);
+
+            hit(speed, 12, 35);
+            speed.Missed(1000 + 47 * 200);
+            speed.Missed(1000 + 48 * 200);
+
+            Assert.That(speed.KeptUp, Is.LessThan(1.6));
+            hit(speed, 49, 300);
+            Assert.That(speed.Speed, Is.EqualTo(speed.KeptUp).Within(0.0051));
         }
 
         [Test]
@@ -86,7 +181,7 @@ namespace osu.Game.Tests.NonVisual
             var speed = new MeasuredMapSpeed(notes(50), between_misses);
 
             for (int i = 0; i < 40; i++)
-                speed.Missed();
+                speed.Missed(1000 + i * 200);
 
             Assert.That(speed.Speed, Is.EqualTo(1));
             Assert.That(speed.Estimate, Is.LessThan(0.8));
@@ -168,7 +263,7 @@ namespace osu.Game.Tests.NonVisual
 
             var single = new MeasuredMapSpeed(notes(1), between_misses);
             single.Hit(1000);
-            single.Missed();
+            single.Missed(1000);
 
             Assert.That(single.Speed, Is.EqualTo(1).Within(0.01));
         }

@@ -499,6 +499,7 @@ namespace osu.Game.Rulesets.Mods
         private readonly int? notesBetweenMisses;
 
         private MeasuredMapSpeed? mapSpeed;
+        private bool atTopSpeed;
         private readonly HashSet<HitObject> topLevelObjects;
 
         private double currentSpeed => stuckSpots?.Repeating == true ? stuckSpots.Speed : mapSpeed?.Speed ?? 1;
@@ -601,8 +602,8 @@ namespace osu.Game.Rulesets.Mods
             if (notesBetweenMisses == null || storage == null || drawableRuleset.HasReplayLoaded.Value)
                 return;
 
-            double? earlier = PracticeHistory.LastMapSpeed(storage, drawableRuleset.Beatmap.BeatmapInfo.MD5Hash, drawableRuleset.Ruleset.ShortName, drawableRuleset.Mods);
-            mapSpeed = new MeasuredMapSpeed(drawableRuleset.Objects, notesBetweenMisses.Value, earlier);
+            var earlier = PracticeHistory.LastMapSpeed(storage, drawableRuleset.Beatmap.BeatmapInfo.MD5Hash, drawableRuleset.Ruleset.ShortName, drawableRuleset.Mods);
+            mapSpeed = new MeasuredMapSpeed(drawableRuleset.Objects, notesBetweenMisses.Value, earlier.estimate, earlier.keptUp);
         }
 
         /// <summary>
@@ -610,10 +611,14 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private void updateSpeed()
         {
-            if (stuckSpots == null || speed.Value == currentSpeed)
+            bool isAtTop = mapSpeed?.AtTopSpeed == true;
+
+            if (stuckSpots == null || (speed.Value == currentSpeed && atTopSpeed == isAtTop))
                 return;
 
+            bool changed = speed.Value != currentSpeed;
             speed.Value = currentSpeed;
+            atTopSpeed = isAtTop;
 
             if (stuckSpots.Repeating || mapSpeed == null)
             {
@@ -621,8 +626,10 @@ namespace osu.Game.Rulesets.Mods
                 return;
             }
 
-            practiceLog?.SpeedChanged(drawableRuleset.FrameStableClock.CurrentTime, speed.Value);
-            mapSpeedText.Text = $"{Math.Round(speed.Value * 100)}%";
+            if (changed)
+                practiceLog?.SpeedChanged(drawableRuleset.FrameStableClock.CurrentTime, speed.Value);
+
+            mapSpeedText.Text = $"{Math.Round(speed.Value * 100)}%" + (isAtTop ? " (your top speed)" : string.Empty);
             mapSpeedText.FadeTo(speed.Value > 1 ? 0.5f : 0, 100);
         }
 
@@ -632,7 +639,15 @@ namespace osu.Game.Rulesets.Mods
 
             if (!drawableRuleset.HasReplayLoaded.Value && storage != null)
             {
-                practiceLog ??= new PracticeLog(storage, drawableRuleset.Beatmap, drawableRuleset.Ruleset, drawableRuleset.Mods, mapSpeed != null);
+                if (practiceLog == null)
+                {
+                    practiceLog = new PracticeLog(storage, drawableRuleset.Beatmap, drawableRuleset.Ruleset, drawableRuleset.Mods, mapSpeed != null);
+
+                    // The map may have started faster than normal.
+                    if (speed.Value > 1)
+                        practiceLog.SpeedChanged(drawableRuleset.Objects.Min(o => o.StartTime), speed.Value);
+                }
+
                 firstTry = practiceLog.Tried(result, speed.Value);
             }
 
@@ -668,7 +683,7 @@ namespace osu.Game.Rulesets.Mods
             bool wasRepeating = stuckSpots?.Repeating == true;
 
             if (!wasRepeating)
-                mapSpeed?.Missed();
+                mapSpeed?.Missed(missedTime);
 
             // Missing something at 130% doesn't make it a spot to slow down. The map goes slower first, and only what's missed at normal speed counts.
             double? target = speed.Value > 1 ? null : stuckSpots?.Missed(missedTime);
@@ -937,7 +952,7 @@ namespace osu.Game.Rulesets.Mods
 
                 // Leaving the results comes much later, or never if the game is closed there.
                 if (practiceLog?.AllTried == true && stuckSpots?.Repeating != true && drawableRuleset.Playfield.TopLevelEntries.All(e => e.AllJudged))
-                    practiceLog.End(true, mapSpeed?.Estimate);
+                    practiceLog.End(true, mapSpeed?.Estimate, mapSpeed?.KeptUp);
 
                 return;
             }
@@ -989,7 +1004,7 @@ namespace osu.Game.Rulesets.Mods
         protected override void Dispose(bool isDisposing)
         {
             // Leaving in the middle of a rewind isn't finishing the map, even if its last object has been tried.
-            practiceLog?.End(phase == Phase.Idle && practiceLog.AllTried, mapSpeed?.Estimate);
+            practiceLog?.End(phase == Phase.Idle && practiceLog.AllTried, mapSpeed?.Estimate, mapSpeed?.KeptUp);
             base.Dispose(isDisposing);
         }
     }

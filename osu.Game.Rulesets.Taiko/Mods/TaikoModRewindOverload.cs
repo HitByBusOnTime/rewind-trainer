@@ -28,7 +28,7 @@ namespace osu.Game.Rulesets.Taiko.Mods
         [SettingSource("Clean passes at full speed", "How many times in a row to play the spot at full speed without a miss before the map goes on.")]
         public override BindableInt CleanPasses => base.CleanPasses;
 
-        [SettingSource("Speed up easy parts", "Works out how fast you can play the map from how many notes you hit between misses, and plays it at that speed. There's no top speed.")]
+        [SettingSource("Speed up easy parts", "Works out how fast you can play the map from how many notes you hit between misses, and plays it at that speed, up to the fastest you've kept up without a miss. The next play of the map starts at that speed.")]
         public override BindableBool SpeedUpEasyParts => base.SpeedUpEasyParts;
 
         [SettingSource("Notes between misses", "How hard speeding up pushes you: to the speed where you'd miss about once in this many notes. Fewer is harder.")]

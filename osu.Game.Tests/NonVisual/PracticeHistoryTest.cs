@@ -25,7 +25,7 @@ namespace osu.Game.Tests.NonVisual
             lines.Add($"{{\"t\":\"end\",\"id\":\"{id}\",\"reached\":{reached},\"finished\":{(reached >= 100 ? "true" : "false")},\"mapSpeed\":{mapSpeed?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}}}");
         }
 
-        private double? read(params string[] otherMods) => PracticeHistory.LastMapSpeed(lines, "a", "osu", otherMods.Append("RO"));
+        private double? read(params string[] otherMods) => PracticeHistory.LastMapSpeed(lines, "a", "osu", otherMods.Append("RO")).estimate;
 
         [Test]
         public void TestLatestPlayCounts()
@@ -36,6 +36,20 @@ namespace osu.Game.Tests.NonVisual
             play(true, mapSpeed: 1.4);
             play(false);
             Assert.That(read(), Is.EqualTo(1.4));
+        }
+
+        [Test]
+        public void TestSpeedKeptUp()
+        {
+            (double? estimate, double? keptUp) last() => PracticeHistory.LastMapSpeed(lines, "a", "osu", new[] { "RO" });
+
+            // From before it was recorded.
+            play(true, mapSpeed: 1.3);
+            Assert.That(last(), Is.EqualTo(((double?)1.3, (double?)null)));
+
+            play(true, mapSpeed: 1.1);
+            lines[^1] = lines[^1].Replace("\"mapSpeed\"", "\"topSpeed\":1.25,\"mapSpeed\"");
+            Assert.That(last(), Is.EqualTo(((double?)1.1, (double?)1.25)));
         }
 
         [Test]
@@ -62,7 +76,7 @@ namespace osu.Game.Tests.NonVisual
             play(true, mapSpeed: 1.4);
             play(true, mapSpeed: 0.9, mod: "OS");
             Assert.That(read(), Is.EqualTo(1.4));
-            Assert.That(PracticeHistory.LastMapSpeed(lines, "a", "osu", new[] { "OS" }), Is.EqualTo(0.9));
+            Assert.That(PracticeHistory.LastMapSpeed(lines, "a", "osu", new[] { "OS" }).estimate, Is.EqualTo(0.9));
         }
 
         [Test]

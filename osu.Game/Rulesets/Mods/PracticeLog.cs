@@ -231,14 +231,15 @@ namespace osu.Game.Rulesets.Mods
 
         /// <param name="finished">Whether the map was played to its end.</param>
         /// <param name="mapSpeed">The <see cref="MeasuredMapSpeed.Estimate"/>, if easy parts were sped up.</param>
-        public void End(bool finished, double? mapSpeed = null)
+        /// <param name="topSpeed">The <see cref="MeasuredMapSpeed.KeptUp"/>, if easy parts were sped up.</param>
+        public void End(bool finished, double? mapSpeed = null, double? topSpeed = null)
         {
             if (ended)
                 return;
 
             ended = true;
 
-            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, mapSpeed = percent(mapSpeed), parts = parts.Select(p => describe(p.Key, p.Value)) });
+            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), parts = parts.Select(p => describe(p.Key, p.Value)) });
         }
 
         private object describe(int index, Part part)

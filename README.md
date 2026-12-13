@@ -23,7 +23,7 @@ They work in all four modes: osu!, osu!taiko, osu!catch and osu!mania. In each m
 - **Rewind on Not SS (RS):** a 100, a 50, a miss or anything else that would cost an SS rewinds to half a second before it.
 - **Rewind Overload on Miss (RO)** and **Rewind Overload on Not SS (OS):** the same two, but they also keep the map as hard as you can handle:
   - **Stuck spots slow down.** Five rewinds at the same spot and it repeats slower, at a speed worked out from how far you get in it. Every clean pass goes faster, and after two clean passes in a row at full speed the map goes on.
-  - **Easy maps speed up.** Each play starts at normal speed and goes faster for as long as you keep hitting, until you'd miss about once in 30 notes. There's no top speed. A miss slows it down again, and the pitch of the song stays the same. The speed shows at the top of the screen.
+  - **Easy maps speed up.** The first play of a map starts at normal speed and goes faster for as long as you keep hitting, until you'd miss about once in 30 notes. It stops at your top speed: the fastest you've kept up for 30 notes in a row. The next time you play the map it starts at that speed, and can go up to 10% over it so you can beat it. A miss slows it down again, and the pitch of the song stays the same. The speed shows at the top of the screen.
 
   Everything about this can be changed in the mod's settings: how many rewinds, how many clean passes, how hard speeding up pushes you, or no speeding up at all. Whether it teaches you faster than the normal rewind isn't known yet.
 

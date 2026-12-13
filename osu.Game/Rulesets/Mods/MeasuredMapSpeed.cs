@@ -10,8 +10,8 @@ namespace osu.Game.Rulesets.Mods
 {
     /// <summary>
     /// Works out how fast the player can play the map they're playing: the speed at which they'd miss about once in a chosen number of notes,
-    /// from how many notes they hit between misses and how fast. The map then plays at that speed, never below normal speed and with no top speed.
-    /// What's too hard at normal speed is for <see cref="StuckSpots"/>.
+    /// from how many notes they hit between misses and how fast. The map then plays at that speed, never below normal speed
+    /// and never above the fastest speed they've shown they can keep up. What's too hard at normal speed is for <see cref="StuckSpots"/>.
     /// </summary>
     /// <remarks>
     /// Works like <see cref="MeasuredSpeed"/>, for the map as it goes on instead of one spot: keeps how likely each possible speed is, and updates that
@@ -51,6 +51,16 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private const double most_faster_per_note = 0.01;
 
+        /// <summary>
+        /// How far the map may go over what the player kept up in an earlier play, so they can get faster from one play to the next.
+        /// </summary>
+        private const double most_over_earlier = 1.1;
+
+        /// <summary>
+        /// How many notes have to be missed, after keeping up a speed, before that's the top speed. A single miss may be bad luck.
+        /// </summary>
+        private const int misses_at_top = 2;
+
         private readonly int notesBetweenMisses;
         private readonly Dictionary<double, double> weights = new Dictionary<double, double>();
 
@@ -58,12 +68,32 @@ namespace osu.Game.Rulesets.Mods
         private double exactSpeed = 1;
         private double furthest = double.NegativeInfinity;
 
+        private readonly Queue<(double speed, double weight)> run = new Queue<(double speed, double weight)>();
+        private double furthestMissed = double.NegativeInfinity;
+        private int missesSinceKept;
+
+        /// <summary>
+        /// The speed which the map doesn't go over, or null while there's nothing to tell it from.
+        /// </summary>
+        private double? limit;
+
         /// <param name="objects">The beatmap's top-level objects.</param>
         /// <param name="notesBetweenMisses">How many notes there should be between misses, on average.</param>
-        /// <param name="earlierEstimate">The <see cref="Estimate"/> at the end of the last play, if there was one. The map still starts at normal speed.</param>
-        public MeasuredMapSpeed(IEnumerable<HitObject> objects, int notesBetweenMisses, double? earlierEstimate = null)
+        /// <param name="earlierEstimate">The <see cref="Estimate"/> at the end of the last play, if there was one.</param>
+        /// <param name="earlierKeptUp">The <see cref="KeptUp"/> of the last play, if there was one. The map starts at this speed, or at the estimate if it isn't known.</param>
+        public MeasuredMapSpeed(IEnumerable<HitObject> objects, int notesBetweenMisses, double? earlierEstimate = null, double? earlierKeptUp = null)
         {
             this.notesBetweenMisses = notesBetweenMisses;
+
+            // The estimate is of where the last play ended, which may have been an easy or a hard part.
+            earlierEstimate = earlierKeptUp ?? earlierEstimate;
+            KeptUp = earlierKeptUp;
+
+            if (earlierKeptUp != null)
+                limit = limitAt(earlierKeptUp.Value * most_over_earlier);
+
+            // What the player could do last time doesn't have to be worked up to again.
+            exactSpeed = limitAt(Math.Min(earlierEstimate ?? 1, highest));
 
             double expected = Math.Log(Math.Clamp(earlierEstimate ?? 1, lowest, highest));
             double spread = earlierEstimate == null ? expected_spread : known_spread;
@@ -95,6 +125,19 @@ namespace osu.Game.Rulesets.Mods
         public double Estimate => Math.Exp(likelihood.Select((l, i) => l * logSpeedAt(i)).Sum());
 
         /// <summary>
+        /// The fastest speed the player has kept up: the average over the chosen number of notes hit in a row. The last play's until there's one in this play,
+        /// or null if there's none at all. Nobody keeps getting faster forever, so from the second note missed after it, the map doesn't go over this any more.
+        /// </summary>
+        public double? KeptUp { get; private set; }
+
+        /// <summary>
+        /// Whether the map plays as fast as it may.
+        /// </summary>
+        public bool AtTopSpeed => Speed >= limit;
+
+        private bool keptUpInThisPlay;
+
+        /// <summary>
         /// Call for each note hit, with its time. Notes hit together count as one, and ones already hit before a rewind don't count again.
         /// </summary>
         public void Hit(double time)
@@ -105,19 +148,55 @@ namespace osu.Game.Rulesets.Mods
             furthest = time;
 
             double weight = weights.GetValueOrDefault(time, 1);
+            keepUp(Speed, weight);
             update(misses => Math.Exp(-weight * misses), spread_per_note);
 
             exactSpeed = Math.Min(Math.Max(exactSpeed, Estimate), exactSpeed * (1 + most_faster_per_note));
+            exactSpeed = Math.Min(exactSpeed, limit ?? highest);
         }
 
         /// <summary>
-        /// Call for each miss.
+        /// Call for each miss, with the time of what was missed.
         /// </summary>
-        public void Missed()
+        public void Missed(double time)
         {
             update(misses => 1 - Math.Exp(-misses), spread_per_miss);
+            run.Clear();
+
+            // Missing the same note again, or one hit before, says nothing new about the map.
+            if (time > Math.Max(furthest, furthestMissed))
+            {
+                furthestMissed = time;
+
+                if (keptUpInThisPlay && ++missesSinceKept == misses_at_top)
+                    limit = limitAt(KeptUp!.Value);
+            }
 
             exactSpeed = Math.Min(exactSpeed, Math.Max(1, Estimate));
+            exactSpeed = Math.Min(exactSpeed, limit ?? highest);
+        }
+
+        /// <summary>
+        /// In whole percents, like <see cref="Speed"/>.
+        /// </summary>
+        private static double limitAt(double speed) => Math.Max(1, Math.Round(speed, 2));
+
+        private void keepUp(double speed, double weight)
+        {
+            run.Enqueue((speed, weight));
+
+            while (run.Sum(n => n.weight) - run.Peek().weight >= notesBetweenMisses)
+                run.Dequeue();
+
+            double notes = run.Sum(n => n.weight);
+
+            if (notes < notesBetweenMisses)
+                return;
+
+            double average = run.Sum(n => n.speed * n.weight) / notes;
+
+            KeptUp = keptUpInThisPlay ? Math.Max(KeptUp!.Value, average) : average;
+            keptUpInThisPlay = true;
         }
 
         public static double? MedianInterval(IReadOnlyList<double> starts)

@@ -9,6 +9,7 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Audio;
 using osu.Framework.Bindables;
+using osu.Framework.Graphics.Sprites;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
@@ -209,10 +210,43 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("every circle was tried once", () => lines.Last()["parts"]!.Sum(b => (int)b["tried"]!), () => Is.EqualTo(60));
             AddAssert("with the first misses", () => lines.Last()["parts"]!.Sum(b => (int)b["missed"]!), () => Is.EqualTo((int)lines.Last()["firstMisses"]!));
             AddAssert("says how fast the player is", () => (double)lines.Last()["mapSpeed"]!, () => Is.GreaterThan(1.1));
+            AddAssert("says what they kept up", () => (double)lines.Last()["topSpeed"]!, () => Is.InRange(1.05, speeds.Max()));
         }
 
         /// <summary>
-        /// There's no top speed, so the game itself has to keep up: every kind of object, hit by autoplay.
+        /// However well it goes, the map stops getting faster a little over what the player kept up the last time.
+        /// </summary>
+        [Test]
+        public void TestStopsAtTheTopSpeed()
+        {
+            List<JObject> lines = null!;
+
+            AddStep("kept up 105% last time", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+
+                using (var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Create))
+                using (var writer = new StreamWriter(stream))
+                {
+                    writer.Write("{\"t\":\"play\",\"v\":4,\"id\":\"earlier\",\"ruleset\":\"osu\",\"mod\":\"RO\",\"mods\":[{\"acronym\":\"NF\"},{\"acronym\":\"RO\"}],\"map\":\"\",\"start\":0,\"end\":100,\"speedsUp\":true}\n"
+                                 + "{\"t\":\"end\",\"id\":\"earlier\",\"reached\":100,\"finished\":true,\"mapSpeed\":1.9,\"topSpeed\":1.05}\n");
+                }
+            });
+            AddStep("hit everything", () => hitting = true);
+
+            createPlay(new OsuModRewindOverloadOnMiss(), Enumerable.Range(0, 60).Select(i => 1000d + i * 300).ToArray());
+
+            AddUntilStep("recording", () => (lines = readRecord())?.Count(l => (string?)l["t"] == "speed") > 1);
+            AddAssert("started at that speed", () => lines.Where(l => (string?)l["t"] == "speed").Select(l => ((double)l["at"]!, (double)l["speed"]!)).First(), () => Is.EqualTo((1000d, 1.05)));
+            AddUntilStep("as fast as it may", () => speeds.LastOrDefault(), () => Is.EqualTo(1.16).Within(0.001));
+            AddUntilStep("says so", () => Player.ChildrenOfType<SpriteText>().Any(t => t.Text.ToString() == "116% (your top speed)" && t.Alpha > 0));
+            AddUntilStep("a good while later", () => Player.GameplayClockContainer.CurrentTime > 14000);
+            AddAssert("without a rewind", () => mod.Rewinds, () => Is.Zero);
+            AddAssert("never faster", () => speeds.Max(), () => Is.EqualTo(1.16).Within(0.001));
+        }
+
+        /// <summary>
+        /// The top speed is whatever the player can keep up, so the game itself has to keep up: every kind of object, hit by autoplay.
         /// </summary>
         [TestCase(1.5)]
         [TestCase(2)]
