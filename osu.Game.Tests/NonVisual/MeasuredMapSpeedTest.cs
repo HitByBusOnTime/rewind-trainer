@@ -43,8 +43,7 @@ namespace osu.Game.Tests.NonVisual
                 }
 
                 speed.Hit(objects[i].StartTime);
-                Assert.That(speed.Speed, Is.GreaterThanOrEqualTo(before), "a hit never slows down");
-                jump = Math.Max(jump, speed.Speed / before);
+                jump = Math.Max(jump, Math.Max(speed.Speed / before, before / speed.Speed));
                 speeds.Add(speed.Speed);
                 i++;
             }
@@ -56,16 +55,22 @@ namespace osu.Game.Tests.NonVisual
         public void TestStartsAtNormalSpeed()
         {
             Assert.That(new MeasuredMapSpeed(notes(10), between_misses).Speed, Is.EqualTo(1));
-            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 0.7).Speed, Is.EqualTo(1));
         }
 
         [Test]
         public void TestStartsAtTheSpeedOfTheLastPlay()
         {
             Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 1.8).Speed, Is.EqualTo(1.8));
-            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 0.7, 1.35).Speed, Is.EqualTo(1.35), "what was kept up says more than how it ended");
+            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 0.7).Speed, Is.EqualTo(0.7), "also slower than normal");
+            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 0.7, 1.35).Speed, Is.EqualTo(0.7), "one easy part doesn't make the map easy");
+            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 1.9, 1.35).Speed, Is.EqualTo(1.35), "never faster than was kept up");
+            Assert.That(new MeasuredMapSpeed(notes(10), between_misses, 0.2).Speed, Is.EqualTo(0.5));
         }
 
+        [TestCase(0.6, 0.12)]
+        [TestCase(0.8, 0.12)]
+        [TestCase(0.8, 0.08)]
+        [TestCase(1, 0.12)]
         [TestCase(1.2, 0.12)]
         [TestCase(1.5, 0.12)]
         [TestCase(1.5, 0.08)]
@@ -103,11 +108,33 @@ namespace osu.Game.Tests.NonVisual
             hit(speed, 60, 10);
             speed.Missed(1000 + 70 * 200);
 
-            // However long it goes well after that.
-            hit(speed, 70, 900);
+            hit(speed, 70, 85);
             Assert.That(speed.Speed, Is.EqualTo(kept).Within(0.0051));
             Assert.That(speed.AtTopSpeed, Is.True);
             Assert.That(speed.KeptUp, Is.EqualTo(kept).Within(0.0051));
+        }
+
+        /// <summary>
+        /// The top speed may come from a part that was harder than the rest, so ninety notes in a row at it raise it a little. A miss starts that over.
+        /// </summary>
+        [Test]
+        public void TestLongRunRaisesTheTopSpeedALittle()
+        {
+            var speed = hit(new MeasuredMapSpeed(notes(1000), between_misses), 0, 60);
+            speed.Missed(1000 + 60 * 200);
+            hit(speed, 60, 10);
+            speed.Missed(1000 + 70 * 200);
+            hit(speed, 70, 50);
+
+            double top = speed.Speed;
+            Assert.That(speed.AtTopSpeed, Is.True);
+
+            speed.Missed(1000 + 120 * 200);
+            hit(speed, 120, 85);
+            Assert.That(speed.Speed, Is.LessThanOrEqualTo(top));
+
+            hit(speed, 205, 60);
+            Assert.That(speed.Speed, Is.EqualTo(top * 1.05).Within(0.011));
         }
 
         [Test]
@@ -142,7 +169,7 @@ namespace osu.Game.Tests.NonVisual
             speed.Missed(1000 + 42 * 200);
             Assert.That(speed.Speed, Is.GreaterThanOrEqualTo(after));
 
-            speed.Learnt(1.4);
+            speed.Learnt(1.4, 5);
             Assert.That(speed.Speed, Is.EqualTo(1.4));
         }
 
@@ -164,11 +191,11 @@ namespace osu.Game.Tests.NonVisual
         [Test]
         public void TestNextPlayCanBeatTheTopSpeedByALittle()
         {
-            var speed = new MeasuredMapSpeed(notes(1000), between_misses, 0.9, 1.3);
-            Assert.That(speed.Speed, Is.EqualTo(1.3));
+            var speed = new MeasuredMapSpeed(notes(1000), between_misses, 1.25, 1.3);
+            Assert.That(speed.Speed, Is.EqualTo(1.25));
             Assert.That(speed.KeptUp, Is.EqualTo(1.3));
 
-            hit(speed, 0, 500);
+            hit(speed, 0, 90);
             Assert.That(speed.Speed, Is.EqualTo(1.43));
             Assert.That(speed.AtTopSpeed, Is.True);
             Assert.That(speed.KeptUp, Is.EqualTo(1.43).Within(0.001));
@@ -192,22 +219,96 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(speed.Speed, Is.EqualTo(speed.KeptUp).Within(0.0051));
         }
 
+        /// <summary>
+        /// Normal speed is nothing special: everything goes the same from 70% as from 140%.
+        /// </summary>
         [Test]
-        public void TestHardMapStaysAtNormalSpeed()
+        public void TestSameAtEverySpeed()
         {
-            Assert.That(play(0.8, 300).average, Is.EqualTo(1).Within(0.01));
+            List<double> speeds(double start)
+            {
+                var speed = new MeasuredMapSpeed(notes(1000), between_misses, start, start);
+                var all = new List<double>();
+
+                for (int i = 0; i < 300; i++)
+                {
+                    if (i % 45 == 44)
+                        speed.Missed(1000 + i * 200);
+
+                    speed.Timed(1000 + i * 200, i % 7 * 5 + (i % 50 > 40 ? i % 2 * 60 : 0));
+                    speed.Hit(1000 + i * 200);
+                    all.Add(speed.Speed / start);
+                }
+
+                return all;
+            }
+
+            Assert.That(speeds(0.7), Is.EqualTo(speeds(1.4)).Within(0.02));
+            Assert.That(speeds(1), Is.EqualTo(speeds(1.4)).Within(0.02));
         }
 
         [Test]
-        public void TestNeverBelowNormalSpeed()
+        public void TestSlowsDownALittleAtATimeButNeverUnderHalfSpeed()
         {
             var speed = new MeasuredMapSpeed(notes(500), between_misses);
 
             for (int i = 0; i < 40; i++)
+            {
+                double before = speed.Speed;
                 speed.Missed(1000 + i * 2000);
+                Assert.That(speed.Speed, Is.InRange(before * 0.94, before));
+            }
 
-            Assert.That(speed.Speed, Is.EqualTo(1));
-            Assert.That(speed.Estimate, Is.LessThan(0.8));
+            Assert.That(speed.Speed, Is.EqualTo(0.5));
+        }
+
+        /// <summary>
+        /// Timing gets less steady before notes are missed, so that's enough to slow down.
+        /// </summary>
+        [Test]
+        public void TestShakyTimingSlowsDownWithoutAMiss()
+        {
+            var steady = new MeasuredMapSpeed(notes(500), between_misses, 1, 1);
+            var shaky = new MeasuredMapSpeed(notes(500), between_misses, 1, 1);
+            var random = new Random(3);
+
+            for (int i = 0; i < 100; i++)
+            {
+                double time = 1000 + i * 200;
+                double offset = (random.NextDouble() + random.NextDouble() + random.NextDouble() - 1.5) * 30;
+
+                steady.Timed(time, offset);
+                shaky.Timed(time, i < 70 ? offset : offset * 3);
+                steady.Hit(time);
+                shaky.Hit(time);
+
+                if (i == 69)
+                    Assert.That(shaky.Speed, Is.EqualTo(steady.Speed));
+            }
+
+            Assert.That(shaky.Estimate, Is.LessThan(steady.Estimate * 0.9));
+            Assert.That(shaky.Speed, Is.LessThan(steady.Speed));
+        }
+
+        [Test]
+        public void TestChordIsTimedOnce()
+        {
+            var single = new MeasuredMapSpeed(notes(500), between_misses);
+            var chord = new MeasuredMapSpeed(notes(500), between_misses);
+
+            for (int i = 0; i < 60; i++)
+            {
+                double offset = i > 40 && i % 3 == 0 ? 80 : i % 5 * 4;
+                single.Timed(1000 + i * 200, offset);
+
+                for (int n = 0; n < 4; n++)
+                    chord.Timed(1000 + i * 200, offset);
+
+                // The end of a long note isn't the start of anything.
+                chord.Timed(1000 + i * 200 + 50, 150);
+            }
+
+            Assert.That(chord.Estimate, Is.EqualTo(single.Estimate));
         }
 
         [Test]

@@ -22,16 +22,18 @@ They work in all four modes: osu!, osu!taiko, osu!catch and osu!mania. In each m
 - **Rewind on Miss (RW):** a miss rewinds to half a second before it.
 - **Rewind on Not SS (RS):** a 100, a 50, a miss or anything else that would cost an SS rewinds to half a second before it.
 - **Rewind Overload on Miss (RO)** and **Rewind Overload on Not SS (OS):** the same two, but they also keep the map as hard as you can handle:
-  - **Stuck spots slow down.** Five rewinds at the same spot and it repeats slower, at a speed worked out from how far you get in it. Every clean pass goes faster, and after two clean passes in a row at full speed the map goes on. Full speed is your own: if you keep up 140% on a map, the spot goes back up to 140%.
-  - **Easy maps speed up.** The first play of a map starts at normal speed and goes faster for as long as you keep hitting, until you'd miss about once in 30 notes. It stops at your top speed: the fastest you've kept up for 30 notes in a row. The next time you play the map it starts at that speed, and can go up to 10% over it so you can beat it. A miss slows it down again, and the pitch of the song stays the same. The speed shows at the top of the screen.
+  - **Stuck spots slow down.** Five rewinds at the same spot and it repeats slower, at a speed worked out from how far you get in it. Every clean pass goes faster, and after two clean passes in a row at full speed the map goes on. Full speed is the speed the map plays at for you, whether that's 80% or 140%.
+  - **The map follows your speed, faster or slower than normal.** The first play of a map starts at normal speed. It goes up a little with every note you hit, and down when you miss or your timing gets shaky, to where you'd miss about once in 30 notes. It works the same above and below 100%. It won't go over your top speed, the fastest you've kept up for 30 notes in a row, unless you go on at that for long without a miss. The next time you play the map it starts at your speed, which can be below 100%. The pitch of the song stays the same, and the speed shows in the ring after a rewind.
 
-  Everything about this can be changed in the mod's settings: how many rewinds, how many clean passes, how hard speeding up pushes you, or no speeding up at all. Whether it teaches you faster than the normal rewind isn't known yet.
+  Everything about this can be changed in the mod's settings: how many rewinds, how many clean passes, how hard the speed pushes you, or always playing at normal speed. Whether it teaches you faster than the normal rewind isn't known yet.
 
 A rewind plays backwards, pauses briefly so you can place your cursor, then resumes with a flash. It never lands inside a slider, spinner, hold note or drumroll, and the next object always gets some warning, so a rewind can go back further than half a second. In a non-stop stream it uses the biggest gap it can find, which can be short. Circles you already hit or missed before where it lands don't show up again. You can't fail with these mods on.
 
 The number of rewinds is saved with each score and shows on the results screen and in the song list's scores (REWINDS).
 
 The rewind distance, animation length and pause can be changed in each mod's settings.
+
+**Overlap Colours (OC)** for osu!, in the Fun column, gives circles that overlap different colours, along with their shrinking rings, so you can see which ring belongs to which circle. The colours are always the same ones, whatever your skin or the map's skin says: blue when nothing overlaps, then yellow, pink, green, purple and white.
 
 There's also **Column Colours (CC)** for osu!mania, in the Fun column of the mod menu. Every key gets its own colour, the same at any key count and with any skin or map skin: A red, S orange, D yellow, F green, Space white, J cyan, K blue, L purple, ; pink (by the game's default keys). With classic-style skins, notes are drawn as plain bars of that colour.
 

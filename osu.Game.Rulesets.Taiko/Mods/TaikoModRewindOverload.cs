@@ -28,10 +28,10 @@ namespace osu.Game.Rulesets.Taiko.Mods
         [SettingSource("Clean passes at full speed", "How many times in a row to play the spot at full speed without a miss before the map goes on.")]
         public override BindableInt CleanPasses => base.CleanPasses;
 
-        [SettingSource("Speed up easy parts", "Works out how fast you can play the map from how many notes you hit between misses, and plays it at that speed, up to the fastest you've kept up without a miss. The next play of the map starts at that speed.")]
+        [SettingSource("Follow your speed", "Plays the map as fast as you can handle, slower or faster than normal. Goes up as you hit notes and down when you miss or your timing gets shaky, up to the fastest you've kept up. The next play of the map starts at your speed.")]
         public override BindableBool SpeedUpEasyParts => base.SpeedUpEasyParts;
 
-        [SettingSource("Notes between misses", "How hard speeding up pushes you: to the speed where you'd miss about once in this many notes. Fewer is harder.")]
+        [SettingSource("Notes between misses", "How hard the map's speed pushes you: to where you'd miss about once in this many notes. Fewer is harder.")]
         public override BindableInt NotesBetweenMisses => base.NotesBetweenMisses;
 
         public void ApplyToTrack(IAdjustableAudioComponent track) => track.AddAdjustment(AdjustableProperty.Tempo, Speed);

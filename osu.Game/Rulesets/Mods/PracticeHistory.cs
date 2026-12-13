@@ -17,13 +17,13 @@ namespace osu.Game.Rulesets.Mods
     public static class PracticeHistory
     {
         /// <summary>
-        /// How fast the player could play a map the last time they did (see <see cref="MeasuredMapSpeed.Estimate"/> and <see cref="MeasuredMapSpeed.KeptUp"/>), or null for what isn't known.
+        /// How fast the player could play a map the last time they did (see <see cref="MeasuredMapSpeed.UsualSpeed"/> and <see cref="MeasuredMapSpeed.KeptUp"/>), or null for what isn't known.
         /// </summary>
         /// <param name="storage">Where the record is.</param>
         /// <param name="map">The hash of the map.</param>
         /// <param name="ruleset">The short name of the ruleset.</param>
         /// <param name="mods">The mods of the next play. Only plays with the same ones count: without a miss is easier than without anything short of perfect.</param>
-        public static (double? estimate, double? keptUp) LastMapSpeed(Storage storage, string map, string ruleset, IEnumerable<Mod> mods)
+        public static (double? usual, double? keptUp) LastMapSpeed(Storage storage, string map, string ruleset, IEnumerable<Mod> mods)
         {
             try
             {
@@ -52,11 +52,11 @@ namespace osu.Game.Rulesets.Mods
             }
         }
 
-        public static (double? estimate, double? keptUp) LastMapSpeed(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods)
+        public static (double? usual, double? keptUp) LastMapSpeed(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods)
         {
             string[] wantedMods = mods.Order().ToArray();
             var plays = new Dictionary<string, JObject>();
-            double? estimate = null;
+            double? usual = null;
             double? keptUp = null;
 
             foreach (string text in lines)
@@ -87,12 +87,13 @@ namespace osu.Game.Rulesets.Mods
                 }
                 else if (plays.TryGetValue(id, out var play) && gotFar(play, line))
                 {
-                    estimate = (double?)line["mapSpeed"] ?? estimate;
+                    // Records from before the usual speed was kept only have the estimate at the end.
+                    usual = (double?)line["usualSpeed"] ?? (double?)line["mapSpeed"] ?? usual;
                     keptUp = (double?)line["topSpeed"] ?? keptUp;
                 }
             }
 
-            return (estimate, keptUp);
+            return (usual, keptUp);
         }
 
         /// <summary>

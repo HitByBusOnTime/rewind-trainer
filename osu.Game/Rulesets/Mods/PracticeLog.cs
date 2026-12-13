@@ -105,7 +105,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 4,
+                v = 5,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -132,7 +132,10 @@ namespace osu.Game.Rulesets.Mods
         /// Call for every result, hit or missed.
         /// </summary>
         /// <returns>Whether this was the first try at the object in this play.</returns>
-        public bool Tried(JudgementResult result, double speed)
+        /// <param name="result">The result.</param>
+        /// <param name="speed">The speed it was played at.</param>
+        /// <param name="repeating">Whether a spot is being repeated.</param>
+        public bool Tried(JudgementResult result, double speed, bool repeating)
         {
             var hitObject = result.HitObject;
 
@@ -142,7 +145,7 @@ namespace osu.Game.Rulesets.Mods
                 return false;
 
             // What's first tried while a spot is slowed down is too easy to say anything.
-            if (speed >= 1)
+            if (!repeating)
             {
                 firstTries++;
 
@@ -173,7 +176,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="speed">The speed it was played at.</param>
         /// <param name="first">Whether it was the first try in this play.</param>
         /// <param name="halfClean">The estimated speed of <see cref="StuckSpots.HalfCleanSpeed"/>, if a spot is being repeated.</param>
-        public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean)
+        /// <param name="repeating">Whether a spot was already being repeated.</param>
+        public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean, bool repeating)
         {
             // Raw facts only. What they say about how much time the player needs is worked out from this file afterwards, so that can change without changing the game.
             int hit = starts.Count(s => s >= tryFrom && s < missed);
@@ -182,13 +186,13 @@ namespace osu.Game.Rulesets.Mods
 
             rewinds++;
 
-            if (first && speed >= 1)
+            if (first && !repeating)
             {
                 firstMisses++;
                 partAt(missed).Missed++;
             }
 
-            write(new { t = "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean) });
+            write(new { t = "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating });
         }
 
         /// <summary>
@@ -233,14 +237,15 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="finished">Whether the map was played to its end.</param>
         /// <param name="mapSpeed">The <see cref="MeasuredMapSpeed.Estimate"/>, if easy parts were sped up.</param>
         /// <param name="topSpeed">The <see cref="MeasuredMapSpeed.KeptUp"/>, if easy parts were sped up.</param>
-        public void End(bool finished, double? mapSpeed = null, double? topSpeed = null)
+        /// <param name="usualSpeed">The <see cref="MeasuredMapSpeed.UsualSpeed"/>, if easy parts were sped up.</param>
+        public void End(bool finished, double? mapSpeed = null, double? topSpeed = null, double? usualSpeed = null)
         {
             if (ended)
                 return;
 
             ended = true;
 
-            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), parts = parts.Select(p => describe(p.Key, p.Value)) });
+            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), usualSpeed = percent(usualSpeed), parts = parts.Select(p => describe(p.Key, p.Value)) });
         }
 
         private object describe(int index, Part part)

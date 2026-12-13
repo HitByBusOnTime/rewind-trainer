@@ -10,6 +10,7 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Audio;
 using osu.Framework.Bindables;
+using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
@@ -194,7 +195,6 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddUntilStep("rewound", () => mod.Rewinds, () => Is.GreaterThanOrEqualTo(1));
             AddStep("hit everything again", () => missing = false);
             AddUntilStep("slower", () => speeds[^1], () => Is.LessThan(fastest));
-            AddAssert("but not below normal speed", () => speeds.Min(), () => Is.GreaterThanOrEqualTo(1));
 
             // A step may only take ten seconds.
             AddUntilStep("halfway", () => Player.GameplayClockContainer.CurrentTime > 14000);
@@ -213,6 +213,12 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("says how fast the player is", () => (double)lines.Last()["mapSpeed"]!, () => Is.GreaterThan(1.1));
             AddAssert("says what they kept up", () => (double)lines.Last()["topSpeed"]!, () => Is.InRange(1.05, speeds.Max()));
         }
+
+        /// <summary>
+        /// What the mod itself shows, as the song progress is in percents too.
+        /// </summary>
+        private string speedOnScreen => string.Join(", ", Player.ChildrenOfType<CompositeDrawable>().Where(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal))
+                                                                .SelectMany(d => d.ChildrenOfType<SpriteText>()).Where(t => t.IsPresent).Select(t => t.Text.ToString()));
 
         private void writeEarlierPlay(double speed)
         {
@@ -239,14 +245,15 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 3 } }, 1500, stuck_at, 6000);
 
             AddUntilStep("rewound three times", () => mod.Rewinds, () => Is.GreaterThanOrEqualTo(3));
-            AddUntilStep("slower than that", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.InRange(0.5, 1.25));
+            AddUntilStep("the ring says the speed", () => speedOnScreen, () => Does.Contain("%"));
+            AddUntilStep("slower than that", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.InRange(0.5, 1.18));
             AddStep("start hitting it", () => hitting = true);
-            AddUntilStep("130% again", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.EqualTo(1.3).Within(0.001));
+            AddUntilStep("about 130% again", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.InRange(1.22, 1.3));
             AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value && Player.DrawableRuleset.FrameStableClock.CurrentTime > 5900);
             AddAssert("no miss is left", () => Player.ScoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss), () => Is.Zero);
             AddUntilStep("recorded to the end", () => (lines = readRecord())?.Any(l => (string?)l["t"] == "end") == true);
-            AddAssert("with the speed it went up to", () => (double)lines.Single(l => (string?)l["t"] == "section")["full"]!, () => Is.EqualTo(1.3).Within(0.001));
-            AddAssert("learnt at that speed", () => (double)lines.Last(l => (string?)l["t"] == "clean")["speed"]!, () => Is.EqualTo(1.3).Within(0.001));
+            AddAssert("with the speed it went up to", () => (double)lines.Single(l => (string?)l["t"] == "section")["full"]!, () => Is.InRange(1.22, 1.3));
+            AddAssert("learnt at that speed", () => (double)lines.Last(l => (string?)l["t"] == "clean")["speed"]!, () => Is.EqualTo((double)lines.Single(l => (string?)l["t"] == "section")["full"]!));
         }
 
         /// <summary>
@@ -265,7 +272,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddUntilStep("recording", () => (lines = readRecord())?.Count(l => (string?)l["t"] == "speed") > 1);
             AddAssert("started at that speed", () => lines.Where(l => (string?)l["t"] == "speed").Select(l => ((double)l["at"]!, (double)l["speed"]!)).First(), () => Is.EqualTo((1000d, 1.05)));
             AddUntilStep("as fast as it may", () => speeds.LastOrDefault(), () => Is.EqualTo(1.16).Within(0.001));
-            AddUntilStep("says so", () => Player.ChildrenOfType<SpriteText>().Any(t => t.Text.ToString() == "116% (your top speed)" && t.Alpha > 0));
+            AddAssert("no speed on the screen", () => speedOnScreen, () => Is.Empty);
             AddUntilStep("a good while later", () => Player.GameplayClockContainer.CurrentTime > 14000);
             AddAssert("without a rewind", () => mod.Rewinds, () => Is.Zero);
             AddAssert("never faster", () => speeds.Max(), () => Is.EqualTo(1.16).Within(0.001));

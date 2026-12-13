@@ -47,8 +47,8 @@ namespace osu.Game.Rulesets.Mods
         public const double SLOWEST_SPEED = 0.5;
 
         /// <summary>
-        /// How much lower full speed gets at a spot which stays too hard at it, if that's faster than normal. Otherwise it could be repeated forever
-        /// for a speed the player only reached in easier parts.
+        /// How much lower full speed gets at a spot which stays too hard at it, if it's the player's own. Otherwise it could be repeated forever
+        /// for a speed they only reached in easier parts.
         /// </summary>
         private const double lower_full_speed = 0.05;
 
@@ -105,6 +105,8 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private double whole = 1;
 
+        private bool hasOwnSpeed;
+
         /// <summary>
         /// The share which is full speed now. Less than 1 once full speed has been lowered.
         /// </summary>
@@ -143,9 +145,14 @@ namespace osu.Game.Rulesets.Mods
         public double Speed => !Repeating ? 1 : atFullSpeed ? FullSpeed : Math.Round(share * whole, 2);
 
         /// <summary>
-        /// The speed the latest spot has to be played at for the map to go on. Never below normal speed.
+        /// The speed the latest spot has to be played at for the map to go on.
         /// </summary>
-        public double FullSpeed => Math.Max(1, Math.Round(top * whole, 2));
+        public double FullSpeed => Math.Round(top * whole, 2);
+
+        /// <summary>
+        /// How many notes the latest spot has.
+        /// </summary>
+        public int Notes => notesBetween(start, end);
 
         private double slowest => SLOWEST_SPEED / whole;
 
@@ -198,9 +205,9 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         /// <param name="time">The time of what was missed.</param>
         /// <param name="speed">The speed it was played at.</param>
-        /// <param name="ownSpeed">The speed the player can keep up in this map, if that's faster than normal.</param>
+        /// <param name="ownSpeed">The speed the map plays at for this player now. Null if the map always plays at normal speed, which is full speed then.</param>
         /// <returns>Where to rewind to, or null for the usual place.</returns>
-        public double? Missed(double time, double speed = 1, double ownSpeed = 1)
+        public double? Missed(double time, double speed = 1, double? ownSpeed = null)
         {
             time = ModRewind.StartOfContaining(objects, time);
 
@@ -209,14 +216,14 @@ namespace osu.Game.Rulesets.Mods
                 CleanPasses = 0;
 
                 if (time < start)
-                    start = ModRewind.GetRewindTarget(objects, time, rewindBy * whole);
+                    start = ModRewind.GetRewindTarget(objects, time, rewindBy * Math.Max(1, whole));
 
                 measured?.Missed(share, notesBetween(start, time));
 
-                if (atFullSpeed && FullSpeed > 1 && ++missesAtFullSpeed >= rewindsBeforeSlowing)
+                if (atFullSpeed && hasOwnSpeed && ++missesAtFullSpeed >= rewindsBeforeSlowing)
                 {
                     missesAtFullSpeed = 0;
-                    top = Math.Max(1 / whole, top - lower_full_speed);
+                    top = Math.Max(slowest, top - lower_full_speed);
                     measuredSpeed = Math.Min(measuredSpeed, top);
                 }
 
@@ -260,10 +267,11 @@ namespace osu.Game.Rulesets.Mods
             var triesHere = tries.Where(t => Math.Abs(t.missed - time) <= same_spot).ToList();
 
             // The player's own speed, but no faster than they came here: the parts before it may have been slower too.
-            whole = Math.Max(1, Math.Round(Math.Min(ownSpeed, triesHere.Max(t => t.speed)), 2));
+            hasOwnSpeed = ownSpeed != null;
+            whole = ownSpeed == null ? 1 : Math.Max(SLOWEST_SPEED, Math.Round(Math.Min(ownSpeed.Value, triesHere.Max(t => t.speed)), 2));
             top = 1;
 
-            start = FromStartOfLearnt(ModRewind.GetRewindTarget(objects, here.Min(), rewindBy * whole));
+            start = FromStartOfLearnt(ModRewind.GetRewindTarget(objects, here.Min(), rewindBy * Math.Max(1, whole)));
             end = endOfSpot(here.Max());
 
             measured = new MeasuredSpeed(notesBetween(start, end));

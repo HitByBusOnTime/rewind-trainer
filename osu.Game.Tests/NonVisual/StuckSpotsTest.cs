@@ -102,14 +102,15 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.FullSpeed, Is.EqualTo(1.3));
         }
 
-        [TestCase(1.2, 1)]
-        [TestCase(1, 1)]
-        public void TestFullSpeedComesDownIfItStaysTooHard(double own, double lowest)
+        [TestCase(1.2, 0.5)]
+        [TestCase(1, 0.5)]
+        [TestCase(null, 1)]
+        public void TestFullSpeedComesDownIfItStaysTooHard(double? own, double lowest)
         {
             var spots = create(clean: 2);
 
             for (int i = 0; i < 3; i++)
-                spots.Missed(5000, own, own);
+                spots.Missed(5000, own ?? 1, own);
 
             // Clean at every speed but full speed.
             for (int i = 0; i < 200; i++)
