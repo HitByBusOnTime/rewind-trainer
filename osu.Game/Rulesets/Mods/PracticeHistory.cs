@@ -17,6 +17,11 @@ namespace osu.Game.Rulesets.Mods
     public static class PracticeHistory
     {
         /// <summary>
+        /// Mods which don't change what there is to play: the two that only give things other colours, and No Fail. With and without them is the same map.
+        /// </summary>
+        private static readonly string[] same_play = { "CC", "OC", "NF" };
+
+        /// <summary>
         /// How fast the player could play a map the last time they did (see <see cref="MeasuredMapSpeed.UsualSpeed"/> and <see cref="MeasuredMapSpeed.KeptUp"/>), or null for what isn't known.
         /// </summary>
         /// <param name="storage">Where the record is.</param>
@@ -54,7 +59,7 @@ namespace osu.Game.Rulesets.Mods
 
         public static (double? usual, double? keptUp) LastMapSpeed(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods)
         {
-            string[] wantedMods = mods.Order().ToArray();
+            string[] wantedMods = mods.Except(same_play).Order().ToArray();
             var plays = new Dictionary<string, JObject>();
             double? usual = null;
             double? keptUp = null;
@@ -80,7 +85,7 @@ namespace osu.Game.Rulesets.Mods
                     if ((string?)line["map"] != map || (string?)line["ruleset"] != ruleset)
                         continue;
 
-                    var playMods = (line["mods"] as JArray ?? new JArray()).Select(m => (string?)m["acronym"] ?? string.Empty).Order();
+                    var playMods = (line["mods"] as JArray ?? new JArray()).Select(m => (string?)m["acronym"] ?? string.Empty).Except(same_play).Order();
 
                     if (playMods.SequenceEqual(wantedMods))
                         plays[id] = line;

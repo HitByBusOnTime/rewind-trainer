@@ -70,6 +70,18 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(read("HR"), Is.EqualTo(1.6));
         }
 
+        [TestCase("OC")]
+        [TestCase("CC")]
+        [TestCase("NF")]
+        public void TestModsThatDontChangeThePlay(string mod)
+        {
+            play(true, mapSpeed: 1.4);
+            Assert.That(read(mod), Is.EqualTo(1.4), "turned on since");
+
+            play(true, mapSpeed: 1.2, other: mod);
+            Assert.That(read(), Is.EqualTo(1.2), "turned off since");
+        }
+
         [Test]
         public void TestNotMissingSaysNothingAboutNotSS()
         {
