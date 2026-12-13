@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
@@ -213,6 +214,41 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("says what they kept up", () => (double)lines.Last()["topSpeed"]!, () => Is.InRange(1.05, speeds.Max()));
         }
 
+        private void writeEarlierPlay(double speed)
+        {
+            LocalStorage.Delete(PracticeLog.FILENAME);
+
+            using (var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Create))
+            using (var writer = new StreamWriter(stream))
+            {
+                writer.Write("{\"t\":\"play\",\"v\":4,\"id\":\"earlier\",\"ruleset\":\"osu\",\"mod\":\"RO\",\"mods\":[{\"acronym\":\"NF\"},{\"acronym\":\"RO\"}],\"map\":\"\",\"start\":0,\"end\":100,\"speedsUp\":true}\n"
+                             + "{\"t\":\"end\",\"id\":\"earlier\",\"reached\":100,\"finished\":true,\"mapSpeed\":1.9,\"topSpeed\":" + speed.ToString(CultureInfo.InvariantCulture) + "}\n");
+            }
+        }
+
+        /// <summary>
+        /// For someone who keeps up 130%, a spot they're stuck at goes slower than that and back up to it, and then the map goes on at it.
+        /// </summary>
+        [Test]
+        public void TestStuckSpotGoesBackUpToThePlayersOwnSpeed()
+        {
+            List<JObject> lines = null!;
+
+            AddStep("kept up 130% last time", () => writeEarlierPlay(1.3));
+
+            createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 3 } }, 1500, stuck_at, 6000);
+
+            AddUntilStep("rewound three times", () => mod.Rewinds, () => Is.GreaterThanOrEqualTo(3));
+            AddUntilStep("slower than that", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.InRange(0.5, 1.25));
+            AddStep("start hitting it", () => hitting = true);
+            AddUntilStep("130% again", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.EqualTo(1.3).Within(0.001));
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value && Player.DrawableRuleset.FrameStableClock.CurrentTime > 5900);
+            AddAssert("no miss is left", () => Player.ScoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss), () => Is.Zero);
+            AddUntilStep("recorded to the end", () => (lines = readRecord())?.Any(l => (string?)l["t"] == "end") == true);
+            AddAssert("with the speed it went up to", () => (double)lines.Single(l => (string?)l["t"] == "section")["full"]!, () => Is.EqualTo(1.3).Within(0.001));
+            AddAssert("learnt at that speed", () => (double)lines.Last(l => (string?)l["t"] == "clean")["speed"]!, () => Is.EqualTo(1.3).Within(0.001));
+        }
+
         /// <summary>
         /// However well it goes, the map stops getting faster a little over what the player kept up the last time.
         /// </summary>
@@ -221,17 +257,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         {
             List<JObject> lines = null!;
 
-            AddStep("kept up 105% last time", () =>
-            {
-                LocalStorage.Delete(PracticeLog.FILENAME);
-
-                using (var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Create))
-                using (var writer = new StreamWriter(stream))
-                {
-                    writer.Write("{\"t\":\"play\",\"v\":4,\"id\":\"earlier\",\"ruleset\":\"osu\",\"mod\":\"RO\",\"mods\":[{\"acronym\":\"NF\"},{\"acronym\":\"RO\"}],\"map\":\"\",\"start\":0,\"end\":100,\"speedsUp\":true}\n"
-                                 + "{\"t\":\"end\",\"id\":\"earlier\",\"reached\":100,\"finished\":true,\"mapSpeed\":1.9,\"topSpeed\":1.05}\n");
-                }
-            });
+            AddStep("kept up 105% last time", () => writeEarlierPlay(1.05));
             AddStep("hit everything", () => hitting = true);
 
             createPlay(new OsuModRewindOverloadOnMiss(), Enumerable.Range(0, 60).Select(i => 1000d + i * 300).ToArray());

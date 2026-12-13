@@ -100,11 +100,11 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(speed.AtTopSpeed, Is.False);
 
             speed.Missed(1000 + 60 * 200);
-            hit(speed, 60, 5);
-            speed.Missed(1000 + 65 * 200);
+            hit(speed, 60, 10);
+            speed.Missed(1000 + 70 * 200);
 
             // However long it goes well after that.
-            hit(speed, 65, 900);
+            hit(speed, 70, 900);
             Assert.That(speed.Speed, Is.EqualTo(kept).Within(0.0051));
             Assert.That(speed.AtTopSpeed, Is.True);
             Assert.That(speed.KeptUp, Is.EqualTo(kept).Within(0.0051));
@@ -121,6 +121,29 @@ namespace osu.Game.Tests.NonVisual
 
             hit(speed, 60, 300);
             Assert.That(speed.Speed, Is.GreaterThan(kept + 0.1));
+        }
+
+        [Test]
+        public void TestOneHardSpotDoesntSlowTheMapDownOverAndOver()
+        {
+            var speed = new MeasuredMapSpeed(notes(1000), between_misses, 1.4, 1.4);
+            hit(speed, 0, 40);
+
+            double before = speed.Speed;
+            speed.Missed(1000 + 40 * 200);
+
+            double after = speed.Speed;
+            Assert.That(after, Is.InRange(1.3, before - 0.01));
+
+            // The same note, one a little before it and one a little after.
+            speed.Missed(1000 + 40 * 200);
+            speed.Missed(1000 + 38 * 200);
+            hit(speed, 40, 2);
+            speed.Missed(1000 + 42 * 200);
+            Assert.That(speed.Speed, Is.GreaterThanOrEqualTo(after));
+
+            speed.Learnt(1.4);
+            Assert.That(speed.Speed, Is.EqualTo(1.4));
         }
 
         [Test]
@@ -157,15 +180,15 @@ namespace osu.Game.Tests.NonVisual
             var speed = new MeasuredMapSpeed(notes(1000), between_misses, 1.8, 1.8);
 
             // Too fast today.
-            for (int i = 0; i < 12; i++)
-                speed.Missed(1000 + i * 200);
+            for (int i = 0; i < 8; i++)
+                speed.Missed(1000 + i * 10 * 200);
 
-            hit(speed, 12, 35);
-            speed.Missed(1000 + 47 * 200);
-            speed.Missed(1000 + 48 * 200);
+            hit(speed, 80, 35);
+            speed.Missed(1000 + 115 * 200);
+            speed.Missed(1000 + 125 * 200);
 
             Assert.That(speed.KeptUp, Is.LessThan(1.6));
-            hit(speed, 49, 300);
+            hit(speed, 126, 300);
             Assert.That(speed.Speed, Is.EqualTo(speed.KeptUp).Within(0.0051));
         }
 
@@ -178,10 +201,10 @@ namespace osu.Game.Tests.NonVisual
         [Test]
         public void TestNeverBelowNormalSpeed()
         {
-            var speed = new MeasuredMapSpeed(notes(50), between_misses);
+            var speed = new MeasuredMapSpeed(notes(500), between_misses);
 
             for (int i = 0; i < 40; i++)
-                speed.Missed(1000 + i * 200);
+                speed.Missed(1000 + i * 2000);
 
             Assert.That(speed.Speed, Is.EqualTo(1));
             Assert.That(speed.Estimate, Is.LessThan(0.8));
@@ -265,7 +288,7 @@ namespace osu.Game.Tests.NonVisual
             single.Hit(1000);
             single.Missed(1000);
 
-            Assert.That(single.Speed, Is.EqualTo(1).Within(0.01));
+            Assert.That(single.Speed, Is.EqualTo(1).Within(0.0151));
         }
     }
 }

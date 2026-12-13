@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
@@ -46,6 +47,82 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.Repeating, Is.False);
             Assert.That(spots.Speed, Is.EqualTo(1));
             Assert.That(spots.Played(20000), Is.Null, "nothing to repeat");
+        }
+
+        /// <summary>
+        /// For someone who keeps up 140%, a spot goes slower than that and back up to it, just as it does with 100% for others.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestWorksTheSameFromAFasterFullSpeed(bool measureSpeed)
+        {
+            List<double> repeat(double own)
+            {
+                var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), 500, 3, 0.75, 2, measureSpeed);
+                var speeds = new List<double>();
+
+                for (int i = 0; i < 3; i++)
+                    spots.Missed(5000, own, own);
+
+                for (int i = 0; i < 20 && spots.Repeating; i++)
+                {
+                    speeds.Add(spots.Speed);
+                    spots.Played(5800);
+                }
+
+                Assert.That(spots.Repeating, Is.False);
+                Assert.That(spots.FullSpeed, Is.EqualTo(own));
+                return speeds;
+            }
+
+            var normal = repeat(1);
+            var fast = repeat(1.4);
+
+            Assert.That(normal[0], Is.LessThan(0.95));
+            Assert.That(normal.TakeLast(2), Is.All.EqualTo(1));
+            Assert.That(fast.TakeLast(2), Is.All.EqualTo(1.4));
+            Assert.That(fast, Is.EqualTo(normal.Select(s => s * 1.4)).Within(0.0051));
+        }
+
+        [Test]
+        public void TestFullSpeedIsNoFasterThanThePlayerCameThereOrKeepsUp()
+        {
+            var spots = create();
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, 1.2, 1.5);
+
+            Assert.That(spots.FullSpeed, Is.EqualTo(1.2));
+
+            spots = create();
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, 1.5, 1.3);
+
+            Assert.That(spots.FullSpeed, Is.EqualTo(1.3));
+        }
+
+        [TestCase(1.2, 1)]
+        [TestCase(1, 1)]
+        public void TestFullSpeedComesDownIfItStaysTooHard(double own, double lowest)
+        {
+            var spots = create(clean: 2);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, own, own);
+
+            // Clean at every speed but full speed.
+            for (int i = 0; i < 200; i++)
+            {
+                if (spots.Speed < spots.FullSpeed)
+                    spots.Played(5800);
+                else
+                    spots.Missed(5000);
+            }
+
+            Assert.That(spots.Repeating);
+            Assert.That(spots.FullSpeed, Is.EqualTo(lowest));
+            Assert.That(spots.Speed, Is.InRange(0.5, 1));
         }
 
         [Test]

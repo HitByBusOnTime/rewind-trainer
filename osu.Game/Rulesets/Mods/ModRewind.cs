@@ -682,11 +682,11 @@ namespace osu.Game.Rulesets.Mods
 
             bool wasRepeating = stuckSpots?.Repeating == true;
 
+            // Someone who keeps up 140% gets a spot they're stuck at slower than that and back up to it, as others do with 100%.
+            double? target = stuckSpots?.Missed(missedTime, speed.Value, mapSpeed?.KeptUp ?? mapSpeed?.Speed ?? 1);
+
             if (!wasRepeating)
                 mapSpeed?.Missed(missedTime);
-
-            // Missing something at 130% doesn't make it a spot to slow down. The map goes slower first, and only what's missed at normal speed counts.
-            double? target = speed.Value > 1 ? null : stuckSpots?.Missed(missedTime);
 
             if (target == null)
             {
@@ -707,7 +707,7 @@ namespace osu.Game.Rulesets.Mods
             practiceLog?.Rewound(fromTime, missedTime, toTime, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed);
 
             if (stuckSpots?.Repeating == true && !wasRepeating)
-                practiceLog?.Stuck(stuckSpots.Spot.start, stuckSpots.Spot.end, stuckSpots.Speed, stuckSpots.HalfCleanSpeed);
+                practiceLog?.Stuck(stuckSpots.Spot.start, stuckSpots.Spot.end, stuckSpots.Speed, stuckSpots.HalfCleanSpeed, stuckSpots.FullSpeed);
 
             hideDone(toTime);
             tint.Colour = rewind_colour;
@@ -729,6 +729,7 @@ namespace osu.Game.Rulesets.Mods
             {
                 if (!stuckSpots.Repeating)
                 {
+                    mapSpeed?.Learnt(stuckSpots.FullSpeed);
                     Logger.Log($"[slow] {fromTime:N0}: learnt, playing on");
                     practiceLog?.Passed(fromTime, null, speed.Value, null, null);
                 }

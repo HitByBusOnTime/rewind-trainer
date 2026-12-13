@@ -13,6 +13,10 @@ namespace osu.Game.Rulesets.Mods
     /// Notices when a play keeps rewinding at the same spot, and has that spot repeated: slowly at first, faster after each clean pass,
     /// then at full speed until it's been clean a few times in a row. The rest of the map is never slowed down.
     /// </summary>
+    /// <remarks>
+    /// Full speed is the player's own (see <see cref="MeasuredMapSpeed"/>): for someone who plays the map at 140%, that is what 100% is for others.
+    /// So all speeds in here are shares of it, and only <see cref="Speed"/>, <see cref="FullSpeed"/> and <see cref="HalfCleanSpeed"/> are the music's.
+    /// </remarks>
     public class StuckSpots
     {
         /// <summary>
@@ -38,9 +42,15 @@ namespace osu.Game.Rulesets.Mods
         private const double speed_step = 0.1;
 
         /// <summary>
-        /// A spot which stays too hard gets slower still, but never slower than this.
+        /// A spot which stays too hard gets slower still, but never slower than this share of normal speed.
         /// </summary>
         public const double SLOWEST_SPEED = 0.5;
+
+        /// <summary>
+        /// How much lower full speed gets at a spot which stays too hard at it, if that's faster than normal. Otherwise it could be repeated forever
+        /// for a speed the player only reached in easier parts.
+        /// </summary>
+        private const double lower_full_speed = 0.05;
 
         /// <summary>
         /// Close enough to full speed to just play it at full speed.
@@ -75,7 +85,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// Every miss that could turn out to be at a spot, with where the try started.
         /// </summary>
-        private readonly List<(double from, double missed)> tries = new List<(double from, double missed)>();
+        private readonly List<(double from, double missed, double speed)> tries = new List<(double from, double missed, double speed)>();
 
         private double landed = double.NegativeInfinity;
 
@@ -88,6 +98,17 @@ namespace osu.Game.Rulesets.Mods
         private int step;
 
         private int missesAtThisSpeed;
+        private int missesAtFullSpeed;
+
+        /// <summary>
+        /// Full speed when the spot started being repeated, which everything else is a share of.
+        /// </summary>
+        private double whole = 1;
+
+        /// <summary>
+        /// The share which is full speed now. Less than 1 once full speed has been lowered.
+        /// </summary>
+        private double top = 1;
 
         private double start;
         private double end;
@@ -117,9 +138,20 @@ namespace osu.Game.Rulesets.Mods
         public bool Repeating { get; private set; }
 
         /// <summary>
-        /// The speed to play at now, where 1 is full speed.
+        /// The speed to play at now, in whole percents, where 1 is the music's normal speed.
         /// </summary>
-        public double Speed => !Repeating ? 1 : measureSpeed ? measuredSpeed : speedAt(step);
+        public double Speed => !Repeating ? 1 : atFullSpeed ? FullSpeed : Math.Round(share * whole, 2);
+
+        /// <summary>
+        /// The speed the latest spot has to be played at for the map to go on. Never below normal speed.
+        /// </summary>
+        public double FullSpeed => Math.Max(1, Math.Round(top * whole, 2));
+
+        private double slowest => SLOWEST_SPEED / whole;
+
+        private double share => measureSpeed ? measuredSpeed : speedAt(step);
+
+        private bool atFullSpeed => share >= top;
 
         /// <summary>
         /// The spot being repeated, from where each pass starts to where it ends.
@@ -129,7 +161,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// The speed at which the player would now play the spot clean about half the time, by what they've done there. Null when nothing is being repeated.
         /// </summary>
-        public double? HalfCleanSpeed => measured?.HalfCleanSpeed;
+        public double? HalfCleanSpeed => measured?.HalfCleanSpeed * whole;
 
         /// <summary>
         /// How many clean passes in a row the spot has had at full speed.
@@ -139,7 +171,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// What to tell the player before the next pass.
         /// </summary>
-        public string Description => !Repeating ? string.Empty : Speed < 1 ? $"{Math.Round(Speed * 100)}%" : $"100%  {CleanPasses + 1}/{cleanPassesNeeded}";
+        public string Description => !Repeating ? string.Empty : $"{Math.Round(Speed * 100)}%" + (atFullSpeed ? $"  {CleanPasses + 1}/{cleanPassesNeeded}" : string.Empty);
 
         /// <summary>
         /// A miss soon after a learnt spot can rewind into the middle of it, which isn't how it was practised.
@@ -164,8 +196,11 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// Call for each miss, with the time of what was missed.
         /// </summary>
+        /// <param name="time">The time of what was missed.</param>
+        /// <param name="speed">The speed it was played at.</param>
+        /// <param name="ownSpeed">The speed the player can keep up in this map, if that's faster than normal.</param>
         /// <returns>Where to rewind to, or null for the usual place.</returns>
-        public double? Missed(double time)
+        public double? Missed(double time, double speed = 1, double ownSpeed = 1)
         {
             time = ModRewind.StartOfContaining(objects, time);
 
@@ -174,27 +209,34 @@ namespace osu.Game.Rulesets.Mods
                 CleanPasses = 0;
 
                 if (time < start)
-                    start = ModRewind.GetRewindTarget(objects, time, rewindBy);
+                    start = ModRewind.GetRewindTarget(objects, time, rewindBy * whole);
 
-                measured?.Missed(Speed, notesBetween(start, time));
+                measured?.Missed(share, notesBetween(start, time));
+
+                if (atFullSpeed && FullSpeed > 1 && ++missesAtFullSpeed >= rewindsBeforeSlowing)
+                {
+                    missesAtFullSpeed = 0;
+                    top = Math.Max(1 / whole, top - lower_full_speed);
+                    measuredSpeed = Math.Min(measuredSpeed, top);
+                }
 
                 if (measured != null && measureSpeed)
                 {
-                    if (measuredSpeed < 1 || measured.ChanceAt(1) < chance_to_stay_at_full_speed)
-                        measuredSpeed = Math.Min(measuredSpeed, orFullSpeed(measured.Best(SLOWEST_SPEED)));
+                    if (measuredSpeed < top || measured.ChanceAt(top) < chance_to_stay_at_full_speed)
+                        measuredSpeed = Math.Min(measuredSpeed, orFullSpeed(measured.Best(slowest)));
 
                     // Someone who gets nearly to the end every time measures as just unlucky, however often it happens.
                     if (++missesAtThisSpeed >= rewindsBeforeSlowing)
                     {
                         missesAtThisSpeed = 0;
-                        measuredSpeed = Math.Max(SLOWEST_SPEED, Math.Round(measuredSpeed - least_slower, 2));
+                        measuredSpeed = Math.Max(slowest, Math.Round(measuredSpeed - least_slower, 2));
                     }
                 }
                 else if (++missesAtThisSpeed >= rewindsBeforeSlowing)
                 {
                     missesAtThisSpeed = 0;
 
-                    if (speedAt(step) > SLOWEST_SPEED)
+                    if (speedAt(step) > slowest)
                         step--;
                 }
 
@@ -202,7 +244,7 @@ namespace osu.Game.Rulesets.Mods
             }
 
             misses.Add(time);
-            tries.Add((landed, time));
+            tries.Add((landed, time, speed));
 
             var here = misses.Where(m => Math.Abs(m - time) <= same_spot).ToList();
 
@@ -212,16 +254,24 @@ namespace osu.Game.Rulesets.Mods
             Repeating = true;
             step = 0;
             missesAtThisSpeed = 0;
+            missesAtFullSpeed = 0;
             CleanPasses = 0;
-            start = FromStartOfLearnt(ModRewind.GetRewindTarget(objects, here.Min(), rewindBy));
+
+            var triesHere = tries.Where(t => Math.Abs(t.missed - time) <= same_spot).ToList();
+
+            // The player's own speed, but no faster than they came here: the parts before it may have been slower too.
+            whole = Math.Max(1, Math.Round(Math.Min(ownSpeed, triesHere.Max(t => t.speed)), 2));
+            top = 1;
+
+            start = FromStartOfLearnt(ModRewind.GetRewindTarget(objects, here.Min(), rewindBy * whole));
             end = endOfSpot(here.Max());
 
             measured = new MeasuredSpeed(notesBetween(start, end));
 
-            foreach (var (from, missed) in tries.Where(t => Math.Abs(t.missed - time) <= same_spot))
-                measured.Missed(1, notesBetween(Math.Max(from, start), missed));
+            foreach (var (from, missed, triedAt) in triesHere)
+                measured.Missed(triedAt / whole, notesBetween(Math.Max(from, start), missed));
 
-            measuredSpeed = orFullSpeed(measured.Best(SLOWEST_SPEED));
+            measuredSpeed = orFullSpeed(measured.Best(slowest));
 
             return start;
         }
@@ -236,13 +286,13 @@ namespace osu.Game.Rulesets.Mods
                 return null;
 
             missesAtThisSpeed = 0;
-            measured?.Passed(Speed);
+            measured?.Passed(share);
 
-            if (Speed < 1)
+            if (!atFullSpeed)
             {
                 // At least halfway up to full speed, and further if the player has shown they can.
                 if (measured != null && measureSpeed)
-                    measuredSpeed = orFullSpeed(Math.Max(measured.Best(SLOWEST_SPEED), Math.Round((measuredSpeed + 1) / 2, 2)));
+                    measuredSpeed = orFullSpeed(Math.Max(measured.Best(slowest), Math.Round((measuredSpeed + top) / 2, 2)));
                 else
                     step++;
 
@@ -263,13 +313,13 @@ namespace osu.Game.Rulesets.Mods
 
         private int notesBetween(double from, double to) => objects.Count(o => o.StartTime >= from && o.StartTime < to);
 
-        private static double orFullSpeed(double speed) => speed >= nearly_full_speed ? 1 : speed;
+        private double orFullSpeed(double speed) => speed >= nearly_full_speed * top ? top : speed;
 
         private double speedAt(int step)
         {
             double speed = Math.Round(slowSpeed + step * speed_step, 2);
 
-            return Math.Clamp(speed, SLOWEST_SPEED, 1);
+            return Math.Clamp(speed, slowest, top);
         }
 
         /// <summary>

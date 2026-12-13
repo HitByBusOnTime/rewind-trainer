@@ -61,6 +61,11 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private const int misses_at_top = 2;
 
+        /// <summary>
+        /// Misses closer together than this are at one hard spot, which is for <see cref="StuckSpots"/>. It says no more about the rest of the map than a single miss.
+        /// </summary>
+        private const double same_spot = 1000;
+
         private readonly int notesBetweenMisses;
         private readonly Dictionary<double, double> weights = new Dictionary<double, double>();
 
@@ -69,7 +74,7 @@ namespace osu.Game.Rulesets.Mods
         private double furthest = double.NegativeInfinity;
 
         private readonly Queue<(double speed, double weight)> run = new Queue<(double speed, double weight)>();
-        private double furthestMissed = double.NegativeInfinity;
+        private double lastSpot = double.NegativeInfinity;
         private int missesSinceKept;
 
         /// <summary>
@@ -160,21 +165,26 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         public void Missed(double time)
         {
-            update(misses => 1 - Math.Exp(-misses), spread_per_miss);
             run.Clear();
 
-            // Missing the same note again, or one hit before, says nothing new about the map.
-            if (time > Math.Max(furthest, furthestMissed))
-            {
-                furthestMissed = time;
+            // Missing the same spot again, or something hit before, says nothing new about the map.
+            if (time <= Math.Max(furthest, lastSpot + same_spot))
+                return;
 
-                if (keptUpInThisPlay && ++missesSinceKept == misses_at_top)
-                    limit = limitAt(KeptUp!.Value);
-            }
+            lastSpot = time;
+            update(misses => 1 - Math.Exp(-misses), spread_per_miss);
+
+            if (keptUpInThisPlay && ++missesSinceKept == misses_at_top)
+                limit = limitAt(KeptUp!.Value);
 
             exactSpeed = Math.Min(exactSpeed, Math.Max(1, Estimate));
             exactSpeed = Math.Min(exactSpeed, limit ?? highest);
         }
+
+        /// <summary>
+        /// Call when a spot that was repeated is learnt, with the speed it was played clean at. The map goes on at that speed.
+        /// </summary>
+        public void Learnt(double speed) => exactSpeed = Math.Min(Math.Max(1, speed), limit ?? highest);
 
         /// <summary>
         /// In whole percents, like <see cref="Speed"/>.

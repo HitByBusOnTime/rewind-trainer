@@ -198,9 +198,9 @@ namespace osu.Game.Rulesets.Mods
             => write(new { t = "speed", id, real = round(seconds), at = round(at), speed, tried = firstTries });
 
         /// <summary>
-        /// A spot starts being repeated. Its intervals are between the starts of notes one after another, at full speed.
+        /// A spot starts being repeated. Its intervals are between the starts of notes one after another, at the music's normal speed.
         /// </summary>
-        public void Stuck(double start, double end, double nextSpeed, double? halfClean)
+        public void Stuck(double start, double end, double nextSpeed, double? halfClean, double fullSpeed)
         {
             var notes = starts.Where(s => s >= start && s < end).ToList();
             double? tightest = notes.Count < 2 ? null : notes.Zip(notes.Skip(1), (a, b) => b - a).Min();
@@ -217,6 +217,7 @@ namespace osu.Game.Rulesets.Mods
                 tightest = roundOrNull(tightest),
                 next = nextSpeed,
                 halfClean = percent(halfClean),
+                full = fullSpeed,
             });
         }
 
