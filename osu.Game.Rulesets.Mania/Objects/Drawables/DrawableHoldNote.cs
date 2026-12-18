@@ -205,6 +205,12 @@ namespace osu.Game.Rulesets.Mania.Objects.Drawables
             // Samples are played by the head/tail notes.
         }
 
+        /// <summary>
+        /// Rewind Trainer: a note that's done isn't held any more, also when a rewind lands in the middle of it. Asking for the state there forgets that it was let go of later,
+        /// so it was held from then on, and a classic skin's light stayed on in the column without a note.
+        /// </summary>
+        private bool isHeldNow => !AllJudged && Result.IsHolding(Time.Current);
+
         public override void OnKilled()
         {
             base.OnKilled();
@@ -213,7 +219,7 @@ namespace osu.Game.Rulesets.Mania.Objects.Drawables
             // this matters because some skin implementations like legacy skin
             // insert drawables in the hierarchy that are not a child of this DHO
             // (see `LegacyBodyPiece` and related machinations with `lightContainer` being added at column level)
-            isHolding.Value = Result.IsHolding(Time.Current);
+            isHolding.Value = isHeldNow;
             missingStartTime.Value = null;
             (bodyPiece.Drawable as IHoldNoteBody)?.Recycle();
         }
@@ -229,7 +235,7 @@ namespace osu.Game.Rulesets.Mania.Objects.Drawables
             if (Tail.Judged && !Tail.IsHit)
                 missingStartTime.Value ??= Tail.Result.TimeAbsolute;
 
-            isHolding.Value = Result.IsHolding(Time.Current);
+            isHolding.Value = isHeldNow;
 
             // Pad the full size container so its contents (i.e. the masking container) reach under the tail.
             // This is required for the tail to not be masked away, since it lies outside the bounds of the hold note.

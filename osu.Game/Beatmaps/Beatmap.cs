@@ -14,7 +14,7 @@ using osu.Game.IO.Serialization.Converters;
 
 namespace osu.Game.Beatmaps
 {
-    public class Beatmap<T> : IBeatmap<T>
+    public class Beatmap<T> : IBeatmap<T>, IBeatmapWithParts
         where T : HitObject
     {
         private BeatmapDifficulty difficulty = new BeatmapDifficulty();
@@ -149,6 +149,18 @@ namespace osu.Game.Beatmaps
         public double[] SliderVelocityPresets { get; set; } = [0.75, 1, 1.5];
 
         public int BeatmapVersion { get; set; } = LegacyBeatmapEncoder.FIRST_LAZER_VERSION;
+
+        public IReadOnlyList<PracticePart> PracticeParts { get; set; } = Array.Empty<PracticePart>();
+
+        [JsonIgnore]
+        public IReadOnlyList<Beatmap> ModeBeatmaps { get; set; } = Array.Empty<Beatmap>();
+
+        /// <summary>
+        /// The mode one of <see cref="ModeBeatmaps"/> is played in, when it isn't the map's own: parts of an osu! map are turned into each mode.
+        /// Its <see cref="BeatmapInfo"/> keeps the map's own mode, as the converters go by it.
+        /// </summary>
+        [JsonIgnore]
+        public Rulesets.RulesetInfo? PlaysIn { get; set; }
 
         IBeatmap IBeatmap.Clone() => Clone();
 

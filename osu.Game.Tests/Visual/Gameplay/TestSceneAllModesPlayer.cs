@@ -1,0 +1,674 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using osu.Framework.Allocation;
+using osu.Framework.Graphics;
+using osu.Framework.Testing;
+using osu.Game.Audio;
+using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.ControlPoints;
+using osu.Game.Database;
+using osu.Game.IO;
+using osu.Game.Rulesets;
+using osu.Game.Rulesets.AllModes;
+using osu.Game.Rulesets.Catch.Objects;
+using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Scoring;
+using osu.Game.Rulesets.Objects.Legacy;
+using osu.Game.Rulesets.Objects.Types;
+using osu.Game.Screens.Play;
+using osu.Game.Tests.NonVisual;
+using osu.Game.Tests.Resources;
+using osu.Game.Tests.Visual;
+using osu.Game.Rulesets.UI;
+using osu.Game.Overlays.Mods;
+using osu.Game.Skinning;
+using osu.Game.Utils;
+using osu.Framework.Input.StateChanges;
+using osuTK;
+
+namespace osu.Game.Tests.Visual.Gameplay
+{
+    /// <summary>
+    /// One map that switches between osu!, taiko, catch and mania: each part plays in its own mode, and only that mode can be seen.
+    /// </summary>
+    public partial class TestSceneAllModesPlayer : PlayerTestScene
+    {
+        // osu!, taiko, mania, catch, taiko: as in the test of the map itself.
+        private static readonly int[] modes_in_order = { 0, 1, 3, 2, 1 };
+
+        protected override Ruleset CreatePlayerRuleset() => new AllModesRuleset();
+
+        protected override bool AllowBackwardsSeeks => true;
+
+        // Set by a test that plays a map of its own.
+        private Func<RulesetInfo, IBeatmap>? ownMap;
+
+        protected override IBeatmap CreateBeatmap(RulesetInfo ruleset)
+        {
+            if (ownMap != null)
+                return ownMap(ruleset);
+
+            using var reader = new LineBufferedReader(TestResources.OpenResource("Soleily - Renatus (Gamu) [Insane].osu"));
+            var map = osu.Game.Beatmaps.Formats.Decoder.GetDecoder<Beatmap>(reader).Decode(reader);
+            double[] starts = map.HitObjects.Select(o => o.StartTime).ToArray();
+
+            var sources = modes_in_order.Select((mode, i) =>
+            {
+                var modeRuleset = PracticeMapBuilderTest.RulesetFor(mode);
+                var spot = new PracticeSpots.Spot("a", starts[40 + i * 60], starts[40 + i * 60 + 8], default);
+                return (new PracticeMapBuilder.Source(spot, new FlatWorkingBeatmap(map).GetPlayableBeatmap(modeRuleset.RulesetInfo)), modeRuleset.RulesetInfo);
+            }).ToList();
+
+            return PracticeMapBuilder.BuildAllModes(sources, ruleset).beatmap;
+        }
+
+        private readonly List<int> seen = new List<int>();
+
+        [Resolved]
+        private SkinManager skins { get; set; } = null!;
+
+        private DrawableAllModesRuleset drawable => (DrawableAllModesRuleset)Player.DrawableRuleset;
+
+        // Set by a test that goes from part to part itself.
+        private bool startPaused;
+
+        protected override TestPlayer CreatePlayer(Ruleset ruleset) => new WatchingPlayer(this);
+
+        // The test's song plays much faster than real time: what plays when is noted from the start.
+        private static readonly string[] namespaces = { "Osu", "Taiko", "Catch", "Mania" };
+
+        [Test]
+        public void TestEachPartPlaysInItsMode()
+        {
+            AddStep("start paused", () =>
+            {
+                startPaused = true;
+                ownMap = null;
+                SelectedMods.Value = Array.Empty<Mod>();
+            });
+            CreateTest();
+            AddAssert("a playfield for each mode", () => drawable.Modes.Select(m => m.Ruleset.RulesetInfo.OnlineID), () => Is.EqualTo(new[] { 0, 1, 2, 3 }));
+
+            for (int i = 0; i < modes_in_order.Length; i++)
+            {
+                int part = i, mode = modes_in_order[i];
+
+                AddStep($"go to part {part + 1}", () =>
+                {
+                    var p = Player.GameplayState.Beatmap.PracticeParts[part];
+                    Player.GameplayClockContainer.Seek((p.At + p.End + p.Shift) / 2);
+                });
+                AddUntilStep($"{PracticeMapBuilderTest.RulesetFor(mode).ShortName} plays", () => $"{drawable.Playing.Value} at {Player.GameplayClockContainer.CurrentTime:0} (part {Player.GameplayState.Beatmap.PracticeParts[part].At:0}), turns {string.Join(" ", drawable.TurnList)}", () => Does.StartWith($"{mode} "));
+                AddAssert("only it can be seen", () => drawable.Modes.Select(m => m.Parent!.Alpha), () => Is.EqualTo(Enumerable.Range(0, 4).Select(m => m == mode ? 1f : 0f)));
+            }
+        }
+
+        [Test]
+        public void TestEveryModeIsJudged()
+        {
+            AddStep("start playing", () =>
+            {
+                startPaused = false;
+                ownMap = null;
+                SelectedMods.Value = Array.Empty<Mod>();
+            });
+            CreateTest();
+            AddUntilStep("every mode was judged", () => string.Join(" ", judged.Select(r => r.result.HitObject.GetType().Namespace!.Split('.')[3]).Distinct().Order()) + $" | objects {string.Join(",", drawable.Modes.Select(m => m.Objects.Count()))} | judged {judged.Count}", () => Does.StartWith("Catch Mania Osu Taiko "));
+            AddUntilStep("all of it counted", () => Player.ScoreProcessor.HasCompleted.Value);
+        }
+
+        /// <summary>
+        /// A part of bananas, which can't be missed, then a taiko part nobody plays: taiko has to rewind, and it has to stay in its own part, in its own mode.
+        /// </summary>
+        [Test]
+        public void TestARewindStaysInItsPartAndMode()
+        {
+            AddStep("bananas, then taiko, with Rewind Overload", () =>
+            {
+                startPaused = false;
+                ownMap = bananasThenTaiko;
+                LocalStorage.Delete(PracticeLog.FILENAME);
+            });
+            AddStep("load the player with it", () => LoadPlayer(new Mod[] { new AllModesModRewindOverloadOnMiss() }));
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            AddUntilStep("taiko rewinds", () => $"{modeRewinds.Where(m => m.GetType().Namespace!.Contains("Taiko")).Sum(m => m.Rewinds)} | at {Player.GameplayClockContainer.CurrentTime:0}, playing {drawable.Playing.Value}, judged {judged.Count} ({judged.Count(j => !j.result.IsHit)} missed), mods {string.Join(",", Player.GameplayState.Mods.Select(m => m.Acronym))}, inner {string.Join(",", modeRewinds.Select(m => m.GetType().Name))}, parts {string.Join(" ", Player.GameplayState.Beatmap.PracticeParts.Select(p => $"{p.At:0}-{p.End + p.Shift:0}"))}, failed {Player.GameplayState.HasFailed}, completed {Player.GameplayState.HasCompleted}",
+                () => Does.Match("^[3-9]"));
+            AddAssert("catch, then only taiko", () => seen.Select(m => drawable.Modes[m].Ruleset.ShortName), () => Is.EqualTo(new[] { "fruits", "taiko" }));
+            AddAssert("its music never started again before taiko's turn", () => earliestAfterRewind, () => Is.GreaterThanOrEqualTo(drawable.TurnList[^1].from));
+            AddAssert("no spot is left for after the map", () => modeRewinds.Select(m => m.ComesBack.Value), () => Is.All.EqualTo(ModRewind.ComingBack.Nothing));
+            AddAssert("each mode has a record of its own", () =>
+            {
+                using var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Read, FileMode.Open);
+                using var lines = new StreamReader(stream);
+                return lines.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(JObject.Parse).Where(l => (string?)l["t"] == "play")
+                            .Select(l => $"{l["ruleset"]} {((string)l["map"]!).Split('-').Last()} {l["mod"]}").Order();
+            }, () => Is.EqualTo(new[] { "fruits fruits RO", "taiko taiko RO" }));
+        }
+
+        private IEnumerable<ModRewind> modeRewinds => rewindsIn(Player.GameplayState);
+
+        private static IEnumerable<ModRewind> rewindsIn(GameplayState state) => state.Mods.OfType<IHasModeMods>().SelectMany(m => m.ModeMods).OfType<ModRewind>();
+
+        private double earliestAfterRewind = double.PositiveInfinity;
+
+        private IBeatmap bananasThenTaiko(RulesetInfo ruleset)
+        {
+            var catchRuleset = PracticeMapBuilderTest.RulesetFor(2).RulesetInfo;
+            var bananas = new Beatmap { BeatmapInfo = { Ruleset = catchRuleset } };
+            bananas.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 500 });
+            bananas.HitObjects.Add(new BananaShower { StartTime = 2000, Duration = 3000 });
+
+            using var reader = new LineBufferedReader(TestResources.OpenResource("Soleily - Renatus (Gamu) [Insane].osu"));
+            var renatus = osu.Game.Beatmaps.Formats.Decoder.GetDecoder<Beatmap>(reader).Decode(reader);
+            double[] starts = renatus.HitObjects.Select(o => o.StartTime).ToArray();
+            var taiko = PracticeMapBuilderTest.RulesetFor(1).RulesetInfo;
+
+            return PracticeMapBuilder.BuildAllModes(new[]
+            {
+                (new PracticeMapBuilder.Source(new PracticeSpots.Spot("bananas", 2000, 5000, default), new FlatWorkingBeatmap(bananas).GetPlayableBeatmap(catchRuleset)), catchRuleset),
+                (new PracticeMapBuilder.Source(new PracticeSpots.Spot("renatus", starts[40], starts[48], default), new FlatWorkingBeatmap(renatus).GetPlayableBeatmap(taiko)), taiko),
+            }, ruleset).beatmap;
+        }
+
+        private readonly List<(JudgementResult result, int mode)> judged = new List<(JudgementResult, int)>();
+
+        private partial class WatchingPlayer : TestPlayer
+        {
+            private readonly TestSceneAllModesPlayer test;
+
+            public WatchingPlayer(TestSceneAllModesPlayer test)
+                : base(false, false, true)
+            {
+                this.test = test;
+            }
+
+            protected override void StartGameplay()
+            {
+                if (!test.startPaused)
+                    base.StartGameplay();
+            }
+
+            protected override void Update()
+            {
+                base.Update();
+
+                if (rewindsIn(GameplayState).Any(m => m.Rewinds > 0))
+                    test.earliestAfterRewind = Math.Min(test.earliestAfterRewind, GameplayClockContainer.CurrentTime);
+            }
+
+            [BackgroundDependencyLoader]
+            private void watch()
+            {
+                var modes = (DrawableAllModesRuleset)DrawableRuleset;
+                test.seen.Clear();
+                test.judged.Clear();
+                test.earliestAfterRewind = double.PositiveInfinity;
+                modes.Playing.BindValueChanged(p =>
+                {
+                    if (test.seen.Count == 0 || test.seen[^1] != p.NewValue)
+                        test.seen.Add(p.NewValue);
+                }, true);
+                modes.NewResult += r => test.judged.Add((r, modes.Playing.Value));
+            }
+        }
+
+        [Test]
+        public void TestEachModeHasItsParts()
+        {
+            ownMap = null;
+            var built = CreateBeatmap(new AllModesRuleset().RulesetInfo);
+
+            foreach (var map in built.ModeBeatmaps)
+            {
+                var playable = new FlatWorkingBeatmap(map).GetPlayableBeatmap(map.BeatmapInfo.Ruleset);
+                int parts = modes_in_order.Count(m => m == map.BeatmapInfo.Ruleset.OnlineID);
+
+                Assert.That(map.HitObjects, Is.Not.Empty, map.BeatmapInfo.Ruleset.ShortName);
+                Assert.That(playable.HitObjects, Has.Count.EqualTo(map.HitObjects.Count), $"{map.BeatmapInfo.Ruleset.ShortName}: {map.HitObjects.Count} in the map");
+                Assert.That(playable.PracticeParts, Has.Count.EqualTo(parts), map.BeatmapInfo.Ruleset.ShortName);
+            }
+        }
+
+        /// <summary>
+        /// A tablet moves the cursor as a pen, not as a mouse: it has to move the cursor of the osu! parts too.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestTheCursorFollows(bool pen)
+        {
+            Vector2 target = default;
+
+            AddStep("start playing", () =>
+            {
+                startPaused = false;
+                ownMap = null;
+                SelectedMods.Value = Array.Empty<Mod>();
+            });
+            CreateTest();
+            AddAssert("osu! plays first", () => drawable.Playing.Value, () => Is.EqualTo(0));
+
+            foreach (var place in new[] { new Vector2(-100, -50), new Vector2(120, 80) })
+            {
+                AddStep($"move the {(pen ? "pen" : "mouse")} to {place}", () =>
+                {
+                    target = drawable.Modes[0].Playfield.ScreenSpaceDrawQuad.Centre + place;
+
+                    if (pen)
+                        InputManager.Input(new MousePositionAbsoluteInputFromPen { Position = target, DeviceType = TabletPenDeviceType.Indirect });
+                    else
+                        InputManager.MoveMouseTo(target);
+                });
+                AddUntilStep("the cursor is there", () => Vector2.Distance(drawable.Modes[0].Cursor!.ActiveCursor.ScreenSpaceDrawQuad.Centre, target), () => Is.LessThan(5));
+            }
+        }
+
+        /// <summary>
+        /// The song list showed every osu! map in this mode, as if it could be converted, and playing one went straight back.
+        /// </summary>
+        [Test]
+        public void TestEveryMapPlaysInIt()
+        {
+            var allModes = new AllModesRuleset().RulesetInfo;
+            var osuMap = new BeatmapInfo(PracticeMapBuilderTest.RulesetFor(0).RulesetInfo);
+
+            Assert.That(osuMap.AllowGameplayWithRuleset(allModes, false), Is.True, "an osu! map");
+            Assert.That(new BeatmapInfo(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo).AllowGameplayWithRuleset(allModes, false), Is.True, "a mania map");
+            Assert.That(new BeatmapInfo(allModes).AllowGameplayWithRuleset(allModes, true), Is.True, "a map of every mode");
+            Assert.That(new BeatmapInfo(allModes).AllowGameplayWithRuleset(PracticeMapBuilderTest.RulesetFor(0).RulesetInfo, true), Is.False, "not the other way round");
+            Assert.That(osuMap.AllowGameplayWithRuleset(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo, true), Is.True, "still converted to the other modes");
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(3)]
+        public void TestEveryMapGoesThroughEveryModeInTheSameOrder(int own)
+        {
+            var map = legacyMap(own);
+            var modes = AllModesRuleset.SplitIntoModes(map);
+
+            Assert.That(modes.Select(m => m.PlaysIn!.OnlineID), Is.EqualTo(new[] { 0, 1, 2, 3 }), "osu!, taiko, catch, mania, whatever mode it was made for");
+            Assert.That(modes.Select(m => m.HitObjects.Count), Has.All.EqualTo(map.HitObjects.Count), "each the whole map");
+
+            if (own == 3)
+            {
+                Assert.That(modes.Where(m => m.PlaysIn!.OnlineID != 3).SelectMany(m => m.HitObjects), Has.None.InstanceOf<IHasDuration>(), "long notes are taps in the other modes");
+                Assert.That(modes.Single(m => m.PlaysIn!.OnlineID == 3).HitObjects.OfType<IHasDuration>(), Is.Not.Empty, "and long notes in mania");
+                Assert.That(modes.Select(m => m.Difficulty.CircleSize), Is.EqualTo(new[] { 5f, 7f, 5f, 7f }), "keys aren't a circle size");
+            }
+
+            var playable = new FlatWorkingBeatmap(map).GetPlayableBeatmap(new AllModesRuleset().RulesetInfo);
+            Assert.That(AllModesRuleset.PlayableModes(playable, null).Select(m => m.playable.HitObjects.Count), Has.All.GreaterThan(0), "each mode plays its parts");
+        }
+
+        [Test]
+        public void TestRandomModes()
+        {
+            var map = legacyMap(0);
+            var orders = Enumerable.Range(1, 20).Select(seed => AllModesRuleset.SplitIntoModes(map, new Random(seed)).Select(m => m.PlaysIn!.OnlineID).ToArray()).ToList();
+
+            Assert.That(orders, Has.All.EquivalentTo(new[] { 0, 1, 2, 3 }), "every mode once");
+            Assert.That(orders.Select(o => o[0]).Distinct().Count(), Is.EqualTo(4), "any of them can come first");
+
+            var ruleset = new AllModesRuleset();
+            var randomModes = ruleset.CreateModFromAcronym("RM");
+            Assert.That(randomModes, Is.InstanceOf<AllModesModRandomModes>(), "in the mod select");
+
+            var played = new FlatWorkingBeatmap(map).GetPlayableBeatmap(ruleset.RulesetInfo, new[] { randomModes! });
+            Assert.That(played.ModeBeatmaps.Select(m => m.PlaysIn!.OnlineID), Is.EquivalentTo(new[] { 0, 1, 2, 3 }), "with the mod in play too");
+        }
+
+        /// <summary>
+        /// A map made for a mode, saved the usual way: a note every 250 ms for 99 s, every 8th a long one (a hold in mania).
+        /// </summary>
+        [Test]
+        public void TestManiaChordsAreOneNoteInOsuAndCatch()
+        {
+            var map = legacyMap(3);
+            // A chord of three every second.
+            var chords = map.HitObjects.Where(h => h.StartTime % 1000 == 0).ToList();
+            map.HitObjects.AddRange(chords.SelectMany(h => new[] { 1, 2 }.Select(c => (HitObject)new ConvertHitCircle { StartTime = h.StartTime, Position = new Vector2(36 + (((int)h.StartTime / 250 + c) % 7) * 73, 192) })));
+
+            var modes = AllModesRuleset.SplitIntoModes(map);
+            int times = map.HitObjects.Select(h => h.StartTime).Distinct().Count();
+
+            foreach (var mode in modes)
+            {
+                var playable = new FlatWorkingBeatmap(mode).GetPlayableBeatmap(mode.PlaysIn!);
+                var starts = playable.HitObjects.GroupBy(h => h.StartTime).ToList();
+
+                if (mode.PlaysIn!.OnlineID == 3)
+                    Assert.That(starts.Max(g => g.Count()), Is.EqualTo(3), "mania keeps its chords");
+                else
+                {
+                    Assert.That(starts.Select(g => g.Count()), Has.All.EqualTo(1), $"{mode.PlaysIn.ShortName}: one note at a time");
+                    Assert.That(starts, Has.Count.EqualTo(times), $"{mode.PlaysIn.ShortName}: no time without a note");
+                }
+            }
+        }
+
+        [Test]
+        public void TestGoingBackGivesBackTheDrain()
+        {
+            double before = 0;
+
+            AddStep("a map with a long wait between notes", () =>
+            {
+                startPaused = false;
+                ownMap = _ => legacyMap(1, new[] { 1000, 1250, 40000, 40250 });
+            });
+            AddStep("load the player", () => LoadPlayer(Array.Empty<Mod>()));
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            AddUntilStep("well into the wait", () => Player.GameplayClockContainer.CurrentTime > 15000);
+            AddAssert("health goes by the song's time", () => Player.HealthProcessor.Time.Current, () => Is.EqualTo(Player.GameplayClockContainer.CurrentTime).Within(100));
+            AddStep("go back, as a rewind does", () =>
+            {
+                before = Player.HealthProcessor.Health.Value;
+                Player.GameplayClockContainer.Seek(8000);
+            });
+            AddUntilStep("what was drained since is given back", () => Player.HealthProcessor.Health.Value, () => Is.GreaterThan(before + 0.01));
+            AddAssert("before the next notes", () => Player.GameplayClockContainer.CurrentTime, () => Is.LessThan(40000));
+        }
+
+        [Test]
+        public void TestManiaMapsGoRoundTheMiddleInOsu()
+        {
+            var map = legacyMap(3);
+            var osuMap = AllModesRuleset.SplitIntoModes(map).Single(m => m.PlaysIn!.OnlineID == 0);
+            var places = osuMap.HitObjects.Cast<IHasPosition>().Select(h => h.Position).ToList();
+            // Each column's direction from the middle.
+            var directions = map.HitObjects.Zip(places, (note, place) => (column: ((IHasPosition)note).X, angle: Math.Round(Math.Atan2(place.Y - 192, place.X - 256), 3))).ToList();
+
+            Assert.That(places.Select(p => Math.Round(p.Y)).Distinct().Count(), Is.GreaterThan(3), "not in a row");
+            Assert.That(places, Has.All.Matches<Vector2>(p => p.X > 0 && p.X < 512 && p.Y > 0 && p.Y < 384), "on the playfield");
+            Assert.That(directions.GroupBy(d => d.column).Select(g => g.Select(d => d.angle).Distinct().Count()), Has.All.EqualTo(1), "a column keeps its direction");
+            Assert.That(directions.Select(d => d.angle).Distinct().Count(), Is.EqualTo(7), "each of the 7 its own");
+        }
+
+        [Test]
+        public void TestTaikoMapsHaveDonsLeftAndKatsRightInOsu()
+        {
+            var map = legacyMap(1, Enumerable.Range(1, 40).Select(i => 1000 + i * 250));
+
+            foreach (var (note, i) in map.HitObjects.Select((h, i) => (h, i)))
+                note.Samples = i % 3 == 0 ? new List<HitSampleInfo> { new HitSampleInfo(HitSampleInfo.HIT_WHISTLE) } : new List<HitSampleInfo> { new HitSampleInfo(HitSampleInfo.HIT_NORMAL) };
+
+            var osuMap = AllModesRuleset.SplitIntoModes(map).Single(m => m.PlaysIn!.OnlineID == 0);
+            var circles = map.HitObjects.Zip(osuMap.HitObjects).Where(p => p.First is not IHasDuration).ToList();
+
+            Assert.That(circles.Select(p => ((IHasPosition)p.Second).Position).Distinct().Count(), Is.GreaterThan(8), "not all on one spot: a place for each colour and each half beat of the measure");
+            Assert.That(circles.Where(p => p.First.Samples.Any(s => s.Name == HitSampleInfo.HIT_WHISTLE)).Select(p => ((IHasPosition)p.Second).X), Has.All.GreaterThan(256), "kats on the right");
+            Assert.That(circles.Where(p => p.First.Samples.All(s => s.Name == HitSampleInfo.HIT_NORMAL)).Select(p => ((IHasPosition)p.Second).X), Has.All.LessThan(256), "dons on the left");
+        }
+
+        [Test]
+        public void TestOnlyThePracticeMapsAllModesDifficultyShows()
+        {
+            var allModes = new AllModesRuleset().RulesetInfo;
+            var set = new BeatmapSetInfo { ID = PracticeMapUpdater.SET_ID };
+            BeatmapInfo difficulty(RulesetInfo ruleset) => new BeatmapInfo(ruleset) { BeatmapSet = set };
+
+            Assert.That(difficulty(allModes).AllowGameplayWithRuleset(allModes, true), "its all-modes difficulty");
+            Assert.That(difficulty(PracticeMapBuilderTest.RulesetFor(0).RulesetInfo).AllowGameplayWithRuleset(allModes, true), Is.False, "not its osu! one");
+            Assert.That(difficulty(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo).AllowGameplayWithRuleset(allModes, true), Is.False, "nor its mania one");
+            Assert.That(new BeatmapInfo(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo).AllowGameplayWithRuleset(allModes, true), "other maps do");
+        }
+
+        [Test]
+        public void TestPracticeMapStopsBetweenModes()
+        {
+            AddStep("the Practice map, playing", () =>
+            {
+                startPaused = false;
+                ownMap = null;
+            });
+            AddStep("load the player", () => LoadPlayer(Array.Empty<Mod>()));
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            var shown = new List<int>();
+            osu.Framework.Threading.ScheduledDelegate? watch = null;
+
+            AddStep("just before the second mode takes over", () =>
+            {
+                Player.GameplayClockContainer.Seek(drawable.TurnList[1].from - 300);
+                // Every frame: which mode shows, so a flicker back to the one before is seen.
+                watch = Scheduler.AddDelayed(() =>
+                {
+                    if (shown.Count == 0 || shown[^1] != drawable.Playing.Value)
+                        shown.Add(drawable.Playing.Value);
+                }, 0, true);
+            });
+            AddUntilStep("the second mode plays", () => drawable.Playing.Value, () => Is.EqualTo(drawable.TurnList[1].mode));
+            AddAssert("with the song stopped", () => Player.GameplayClockContainer.IsRunning, () => Is.False);
+            AddUntilStep("then it plays on", () => Player.GameplayClockContainer.IsRunning);
+            AddUntilStep("a second on", () => Player.GameplayClockContainer.CurrentTime > drawable.TurnList[1].from + 1000);
+            AddStep("stop watching", () => watch?.Cancel());
+            AddAssert("the mode changed once, with no flicker back", () => shown, () => Is.EqualTo(new[] { drawable.TurnList[0].mode, drawable.TurnList[1].mode }));
+        }
+
+        [Test]
+        public void TestASkipIntoAPartTakesItsModeAlong()
+        {
+            var behind = new List<string>();
+            osu.Framework.Threading.ScheduledDelegate? watch = null;
+
+            // As auto-skip: frame-stable play off for the frame of the jump.
+            void skipTo(double time)
+            {
+                bool was = Player.DrawableRuleset.FrameStablePlayback;
+                Player.DrawableRuleset.FrameStablePlayback = false;
+                Player.GameplayClockContainer.Seek(time);
+                Scheduler.Add(() => Player.DrawableRuleset.FrameStablePlayback = was, false);
+            }
+
+            // As the released game: a far jump only goes through with frame-stable play off.
+            AddStep("strict clock jumps", () => FrameStabilityContainer.StrictClockJumpsInTests = true);
+            AddStep("the Practice map", () =>
+            {
+                startPaused = false;
+                ownMap = null;
+            });
+            AddStep("load the player", () => LoadPlayer(Array.Empty<Mod>()));
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            AddStep("skip to before mania's part", () => skipTo(drawable.TurnList.First(t => t.mode == 3).from - 2000));
+            AddUntilStep("plays a bit", () => Player.GameplayClockContainer.CurrentTime > drawable.TurnList.First(t => t.mode == 3).from - 1500);
+            AddStep("skip into mania's part", () =>
+            {
+                skipTo(drawable.TurnList.First(t => t.mode == 3).from + 700);
+                watch = Scheduler.AddDelayed(() =>
+                {
+                    var mode = drawable.Modes[drawable.Playing.Value];
+                    double song = Player.GameplayClockContainer.CurrentTime;
+
+                    if (drawable.Playing.Value == 3 && Math.Abs(mode.FrameStableClock.CurrentTime - song) > 100)
+                        behind.Add($"{mode.FrameStableClock.CurrentTime:0} at {song:0}");
+                }, 0, true);
+            });
+            AddUntilStep("the song stops for the mode's name", () => !Player.GameplayClockContainer.IsRunning);
+            AddUntilStep("and plays on", () => Player.GameplayClockContainer.IsRunning);
+            AddUntilStep("two seconds on", () => Player.GameplayClockContainer.CurrentTime > drawable.TurnList.First(t => t.mode == 3).from + 2700);
+            AddStep("stop watching", () => watch?.Cancel());
+            AddAssert("mania was with the song, after the first frame", () => behind.Skip(1), () => Is.Empty);
+        }
+
+        [Test]
+        public void TestModesCanBeLeftOut()
+        {
+            var map = legacyMap(0);
+            var ruleset = new AllModesRuleset();
+
+            Assert.That(AllModesRuleset.SplitIntoModes(map, null, new[] { 1, 3 }).Select(m => m.PlaysIn!.OnlineID), Is.EqualTo(new[] { 0, 2 }), "taiko and mania left out");
+
+            var played = new FlatWorkingBeatmap(map).GetPlayableBeatmap(ruleset.RulesetInfo, new[] { ruleset.CreateModFromAcronym("XT")!, ruleset.CreateModFromAcronym("XM")! });
+            Assert.That(played.ModeBeatmaps.Select(m => m.PlaysIn!.OnlineID), Is.EqualTo(new[] { 0, 2 }), "by the mods");
+            Assert.That(played.ModeBeatmaps.Select(m => m.HitObjects.Count), Has.All.EqualTo(map.HitObjects.Count), "each still the whole map");
+
+            played = new FlatWorkingBeatmap(map).GetPlayableBeatmap(ruleset.RulesetInfo, new[] { ruleset.CreateModFromAcronym("XO")!, ruleset.CreateModFromAcronym("RM")! });
+            Assert.That(played.ModeBeatmaps.Select(m => m.PlaysIn!.OnlineID), Is.EquivalentTo(new[] { 1, 2, 3 }), "with Random Modes too");
+        }
+
+        [Test]
+        public void TestAtMostTwoModesLeftOut()
+        {
+            var ruleset = new AllModesRuleset();
+            Mod mod(string acronym) => ruleset.CreateModFromAcronym(acronym)!;
+            var two = new[] { mod("XT"), mod("XM") };
+
+            Assert.That(ModUtils.CheckCompatibleSet(two), "two can be");
+            Assert.That(ModUtils.CheckCompatibleSet(two.Append(mod("XO")), out var invalid), Is.False, "three can't");
+            Assert.That(invalid!.Select(m => m.Acronym), Is.EqualTo(new[] { "XO" }), "the one past two goes");
+            Assert.That(ModUtils.CheckCompatibleSet(two.Append(mod("RM")).Append(mod("HD"))), "the others go with them");
+
+            var overlay = new PickingOverlay();
+            Assert.That(overlay.Pick(new[] { two[0] }, two).Select(m => m.Acronym), Is.EqualTo(new[] { "XT", "XM" }), "a second pick");
+            Assert.That(overlay.Pick(two, two.Append(mod("XO")).ToArray()).Select(m => m.Acronym), Is.EqualTo(new[] { "XT", "XM" }), "a third pick is refused");
+            Assert.That(overlay.Pick(new[] { two[0] }, new[] { mod("XO") }).Select(m => m.Acronym), Is.EqualTo(new[] { "XO" }), "one taken off and another picked");
+        }
+
+        [Test]
+        public void TestPracticeMapLeavesOutModes()
+        {
+            ownMap = null;
+            var ruleset = new AllModesRuleset();
+            var built = CreateBeatmap(ruleset.RulesetInfo);
+            var played = new FlatWorkingBeatmap(built).GetPlayableBeatmap(ruleset.RulesetInfo, new[] { ruleset.CreateModFromAcronym("XT")! });
+            var kept = played.ModeBeatmaps.SelectMany(m => m.HitObjects).Select(h => h.StartTime).ToList();
+            var taikoBetween = built.ModeBeatmaps.Single(m => m.BeatmapInfo.Ruleset.OnlineID == 1).HitObjects.Select(h => h.StartTime).Where(t => t > kept.Min() && t < kept.Max()).ToList();
+
+            Assert.That(played.ModeBeatmaps.Select(AllModesRuleset.ModeOf).Select(r => r.OnlineID), Is.EqualTo(new[] { 0, 2, 3 }), "no taiko");
+            Assert.That(played.HitObjects.Select(h => h.StartTime), Is.EquivalentTo(kept.Distinct()), "nothing to hit where taiko was");
+            Assert.That(taikoBetween, Is.Not.Empty, "a taiko part between the others");
+            Assert.That(taikoBetween.Count(t => played.Breaks.Any(b => b.Contains(t))), Is.EqualTo(taikoBetween.Count), "where it was is a break, which can be skipped");
+            Assert.That(kept.Count(t => played.Breaks.Any(b => b.Contains(t))), Is.Zero, "and only there");
+        }
+
+        private partial class PickingOverlay : UserModSelectOverlay
+        {
+            public IReadOnlyList<Mod> Pick(IReadOnlyList<Mod> before, IReadOnlyList<Mod> after) => ComputeNewModsFromSelection(before, after);
+        }
+
+        private static Beatmap legacyMap(int own, IEnumerable<int>? times = null)
+        {
+            var lines = new List<string> { "osu file format v14", "", "[General]", $"Mode: {own}", "", "[Difficulty]", "CircleSize:7", "OverallDifficulty:8", "", "[TimingPoints]", "0,500,4,2,0,100,1,0", "", "[HitObjects]" };
+            int n = 0;
+
+            foreach (int t in times ?? Enumerable.Range(0, 396).Select(i => 1000 + i * 250))
+            {
+                int x = 36 + n % 7 * 73;
+                lines.Add(n % 8 == 0 ? $"{x},192,{t},128,0,{t + 200}:0:0:0:0:" : $"{x},192,{t},1,0,0:0:0:0:");
+                n++;
+            }
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", lines)));
+            using var reader = new LineBufferedReader(stream);
+            var map = osu.Game.Beatmaps.Formats.Decoder.GetDecoder<Beatmap>(reader).Decode(reader);
+            map.BeatmapInfo.Ruleset = PracticeMapBuilderTest.RulesetFor(own).RulesetInfo;
+            map.BeatmapInfo.MD5Hash = "x";
+            return map;
+        }
+
+        [Test]
+        public void TestEveryModOfTheModes()
+        {
+            var ruleset = new AllModesRuleset();
+            var mods = ruleset.CreateAllMods().ToList();
+            string[] acronyms = mods.Select(m => m.Acronym).ToArray();
+            Mod mod(string acronym) => mods.Single(m => m.Acronym == acronym);
+
+            Assert.That(acronyms, Is.Unique);
+            Assert.That(acronyms, Is.SupersetOf(new[] { "NF", "EZ", "HR", "HD", "DT", "HT", "FL", "SD", "RD", "4K", "7K", "RW", "RS", "RO", "OS" }));
+            Assert.That(acronyms, Has.None.EqualTo("AT").And.None.EqualTo("CN"), "no replays of each mode");
+
+            Assert.That(ModUtils.CheckCompatibleSet(new[] { mod("HD"), mod("HR"), mod("RO") }), Is.True);
+            Assert.That(ModUtils.CheckCompatibleSet(new[] { mod("EZ"), mod("HR") }), Is.False);
+            Assert.That(ModUtils.CheckCompatibleSet(new[] { mod("RO"), mod("SD") }), Is.False);
+            Assert.That(ModUtils.CheckCompatibleSet(new[] { mod("RO"), mod("RW") }), Is.False);
+            Assert.That(ModUtils.CheckCompatibleSet(new[] { mod("NF"), mod("SD") }), Is.False);
+
+            Assert.That(ruleset.CreateModFromAcronym("HD"), Is.EqualTo(mod("HD")), "made again by its name");
+            Assert.That(mod("HD").DeepClone(), Is.EqualTo(mod("HD")));
+
+            var hidden = (IHasModeMods)mod("HD").DeepClone();
+            Assert.That(Enumerable.Range(0, 4).Select(i => hidden.ModsFor(PracticeMapBuilderTest.RulesetFor(i)).Single().GetType().Namespace),
+                Is.EqualTo(namespaces.Select(n => $"osu.Game.Rulesets.{n}.Mods")), "each mode plays its own");
+            Assert.That(((IHasModeMods)mod("4K").DeepClone()).ModsFor(PracticeMapBuilderTest.RulesetFor(0)), Is.Empty, "only modes that have it");
+        }
+
+        [Test]
+        public void TestAnyMapPlaysThroughInEachModeWithEveryMod()
+        {
+            double firstNote = 0;
+
+            AddStep("classic skin", () => skins.CurrentSkinInfo.Value = skins.DefaultClassicSkin.SkinInfo);
+            // As the released game: a far jump of the song's time only goes through with frame-stable play off for it.
+            AddStep("strict clock jumps", () => FrameStabilityContainer.StrictClockJumpsInTests = true);
+            AddStep("an osu! map, with HD and DT", () =>
+            {
+                startPaused = false;
+                ownMap = _ =>
+                {
+                    using var reader = new LineBufferedReader(TestResources.OpenResource("Soleily - Renatus (Gamu) [Insane].osu"));
+                    var map = osu.Game.Beatmaps.Formats.Decoder.GetDecoder<Beatmap>(reader).Decode(reader);
+                    map.BeatmapInfo.Ruleset = PracticeMapBuilderTest.RulesetFor(0).RulesetInfo;
+                    // Short, so four laps fit in a test.
+                    double end = map.HitObjects[40].StartTime;
+                    map.HitObjects.RemoveAll(h => h.StartTime > end);
+                    firstNote = map.HitObjects[0].StartTime;
+                    return map;
+                };
+            });
+            AddStep("load the player with it", () =>
+            {
+                var ruleset = new AllModesRuleset();
+                // The test's player adds No Fail itself.
+                LoadPlayer(new[] { ruleset.CreateModFromAcronym("HD")!, ruleset.CreateModFromAcronym("DT")! });
+            });
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            AddAssert("a playfield for each mode, in order", () => drawable.Modes.Select(m => m.Ruleset.RulesetInfo.OnlineID), () => Is.EqualTo(new[] { 0, 1, 2, 3 }));
+            AddAssert("each with its own Hidden", () => drawable.Modes.Select(m => m.Mods.Single(x => x.Acronym == "HD").GetType().Namespace!.Split('.')[3]), () => Is.EqualTo(namespaces));
+            AddAssert("music at DT's speed from the start", () => Player.GameplayClockContainer.AdjustmentsFromMods.AggregateTempo.Value * Player.GameplayClockContainer.AdjustmentsFromMods.AggregateFrequency.Value, () => Is.EqualTo(1.5).Within(0.01));
+            AddAssert("osu! plays first", () => drawable.Playing.Value, () => Is.Zero);
+            AddUntilStep("in the classic skin", () => legacyDrawablesIn(0), () => Is.GreaterThan(0));
+            AddAssert("the others wait at the start", () => drawable.Modes.Skip(1).Select(m => m.FrameStableClock.CurrentTime), () => Has.All.LessThan(firstNote));
+
+            for (int i = 1; i < 4; i++)
+            {
+                int lap = i;
+
+                AddUntilStep($"{PracticeMapBuilderTest.RulesetFor(lap).ShortName} plays after the whole map", () => drawable.Playing.Value, () => Is.EqualTo(lap));
+                AddAssert("from the start of the song", () => Player.GameplayClockContainer.CurrentTime, () => Is.LessThan(firstNote));
+                AddAssert("after a pause", () => Player.GameplayClockContainer.IsRunning, () => Is.False);
+                AddAssert("the mode before stays where it ended", () => drawable.Modes[lap - 1].FrameStableClock.CurrentTime, () => Is.GreaterThan(firstNote));
+                AddUntilStep("then plays on", () => Player.GameplayClockContainer.IsRunning);
+                AddUntilStep("its notes follow the song", () => drawable.Modes[lap].FrameStableClock.CurrentTime, () => Is.EqualTo(Player.GameplayClockContainer.CurrentTime).Within(50).And.GreaterThan(firstNote - 3000));
+                AddUntilStep("in the classic skin", () => legacyDrawablesIn(lap), () => Is.GreaterThan(0));
+            }
+
+            AddUntilStep("done after the last mode", () => Player.GameplayState.HasCompleted);
+            AddAssert("every note of every mode judged", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddStep("default skin again", () => skins.CurrentSkinInfo.SetDefault());
+        }
+
+        [TearDown]
+        public void LooseClockJumpsAgain() => FrameStabilityContainer.StrictClockJumpsInTests = false;
+
+        private int legacyDrawablesIn(int mode) => drawable.Modes[mode].ChildrenOfType<Drawable>().Count(d => d.GetType().Namespace?.EndsWith(".Skinning.Legacy", StringComparison.Ordinal) == true);
+
+        [Test]
+        public void TestTurns()
+        {
+            var turns = DrawableAllModesRuleset.Turns(new[] { (1000.0, 2000.0, 0), (5000.0, 6000.0, 1), (7000.0, 7500.0, 1), (9000.0, 9500.0, 0) });
+
+            Assert.That(turns, Is.EqualTo(new[] { (double.NegativeInfinity, 0), (3500.0, 1), (8250.0, 0) }));
+            Assert.That(new[] { 0.0, 3400, 3500, 7700, 8300 }.Select(t => DrawableAllModesRuleset.ModeAt(turns, t)), Is.EqualTo(new[] { 0, 0, 1, 1, 0 }));
+            Assert.That(new[] { 0.0, 3500, 5000, 9000 }.Select(t => DrawableAllModesRuleset.TurnStart(turns, t)), Is.EqualTo(new[] { double.NegativeInfinity, 3500, 3500, 8250 }));
+        }
+    }
+}

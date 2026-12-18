@@ -44,6 +44,10 @@ namespace osu.Game.Online.API
                 if (!bindable.IsDefault)
                     Settings.Add(property.Name.ToSnakeCase(), bindable.GetUnderlyingSettingValue());
             }
+
+            // Rewind Trainer: the score depends on it, so it has to come along wherever the mods of a score go.
+            if (mod is ModRewind { TopSpeed: double topSpeed })
+                Settings.Add(ModRewind.TOP_SPEED_KEY, topSpeed);
         }
 
         public Mod ToMod(Ruleset ruleset)
@@ -72,6 +76,9 @@ namespace osu.Game.Online.API
                         Logger.Log($"Failed to copy mod setting value '{settingValue}' to \"{property.Name}\": {ex.Message}");
                     }
                 }
+
+                if (resultMod is ModRewind rewind)
+                    rewind.TopSpeed = ModRewind.Saved(this, ModRewind.TOP_SPEED_KEY);
             }
 
             return resultMod;

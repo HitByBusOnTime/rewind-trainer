@@ -86,6 +86,16 @@ namespace osu.Game.Utils
                 }
             }
 
+            // Groups of which only so many can be picked at once: the ones past that are left out.
+            foreach (var group in mods.OfType<IModWithPickLimit>().GroupBy(m => m.PickGroup))
+            {
+                foreach (var extra in group.Skip(group.First().MostPicked))
+                {
+                    invalidMods ??= new List<Mod>();
+                    invalidMods.Add((Mod)extra);
+                }
+            }
+
             return invalidMods == null;
         }
 

@@ -10,7 +10,7 @@ namespace osu.Game.Rulesets.Osu.Mods
     {
         public override string Name => "Rewind on Not SS";
         public override string Acronym => "RS";
-        public override LocalisableString Description => "Rewinds half a second before anything that isn't perfect.";
+        public override LocalisableString Description => "Goes back a few notes when anything isn't perfect, so you can try again.";
 
         public override bool ShouldRewind(JudgementResult result) => CostsSS(result);
     }

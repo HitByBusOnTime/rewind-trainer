@@ -146,7 +146,7 @@ namespace osu.Game.Rulesets.Taiko.Beatmaps
 
                 case IHasDuration endTimeData:
                 {
-                    double hitMultiplier = RequiredSwellHitsPerSecond(beatmap.Difficulty.OverallDifficulty);
+                    double hitMultiplier = RequiredSwellHitsPerSecond(beatmap.DifficultyAt(obj.StartTime).OverallDifficulty);
 
                     yield return new Swell
                     {

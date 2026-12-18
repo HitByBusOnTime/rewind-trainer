@@ -10,7 +10,7 @@ namespace osu.Game.Rulesets.Taiko.Mods
     {
         public override string Name => "Rewind on Miss";
         public override string Acronym => "RW";
-        public override LocalisableString Description => "Rewinds half a second before a miss.";
+        public override LocalisableString Description => "Goes back a few notes when you miss, so you can try again.";
 
         // The drumroll check runs first: it keeps track of every tick.
         public override bool ShouldRewind(JudgementResult result) => DrumRollWasSkipped(result) || IsMiss(result);

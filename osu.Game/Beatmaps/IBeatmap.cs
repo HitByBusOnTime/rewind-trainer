@@ -108,6 +108,16 @@ namespace osu.Game.Beatmaps
         int BeatmapVersion { get; }
 
         /// <summary>
+        /// The parts of other maps this one is made of, in order, or none if it's a map of its own.
+        /// </summary>
+        IReadOnlyList<PracticePart> PracticeParts => Array.Empty<PracticePart>();
+
+        /// <summary>
+        /// The maps it's made of if it switches between game modes, one for each of them, all on the same timeline. Empty for every other map.
+        /// </summary>
+        IReadOnlyList<Beatmap> ModeBeatmaps => Array.Empty<Beatmap>();
+
+        /// <summary>
         /// Creates a shallow-clone of this beatmap and returns it.
         /// </summary>
         /// <returns>The shallow-cloned beatmap.</returns>

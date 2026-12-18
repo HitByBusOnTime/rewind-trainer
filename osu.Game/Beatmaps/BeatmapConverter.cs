@@ -87,6 +87,8 @@ namespace osu.Game.Beatmaps
             beatmap.Bookmarks = original.Bookmarks;
             beatmap.SliderVelocityPresets = original.SliderVelocityPresets;
             beatmap.BeatmapVersion = original.BeatmapVersion;
+            beatmap.PracticeParts = original.PracticeParts;
+            beatmap.ModeBeatmaps = original.ModeBeatmaps;
 
             return beatmap;
         }

@@ -24,6 +24,8 @@ using osu.Game.Overlays;
 using osu.Game.Overlays.Notifications;
 using osu.Game.Performance;
 using osu.Game.Rulesets;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Scoring;
 using osu.Game.Scoring;
 using osu.Game.Scoring.Legacy;
 using osu.Game.Screens.Play;
@@ -102,6 +104,7 @@ namespace osu.Game.Database
                 // ordering significant, `upgradeModMultipliers()` should run first as it will handle all scores
                 // (rather than only lazer scores, if it was called after `convertLegacyTotalScoreToStandardised()`)
                 upgradeModMultipliers();
+                addSpeedsToRewindScores();
                 convertLegacyTotalScoreToStandardised();
                 upgradeScoreRanks();
                 backpopulateMissingSubmissionAndRankDates();
@@ -485,6 +488,69 @@ namespace osu.Game.Database
             }
 
             completeNotification(notification, processedCount, scoreIds.Count, failedCount);
+        }
+
+        /// <summary>
+        /// Rewind Trainer: scores made with a mod that changes the speed are multiplied by the speed. Ones from before that get it from the record of their play,
+        /// so they can be compared with new ones. Scores which can't be matched with a play stay as they are.
+        /// </summary>
+        private void addSpeedsToRewindScores()
+        {
+            List<Guid> scoreIds = realmAccess.Run(r => r.All<ScoreInfo>()
+                                                        .Where(s => s.BeatmapInfo != null && s.TotalScoreWithoutMods > 0)
+                                                        .AsEnumerable()
+                                                        .Where(s => s.ModsJson.Contains($"\"{ModRewind.SETTINGS_KEY}\"", StringComparison.Ordinal)
+                                                                    && !s.ModsJson.Contains($"\"{ModRewind.TOP_SPEED_KEY}\"", StringComparison.Ordinal))
+                                                        .Select(s => s.ID)
+                                                        .ToList());
+
+            if (scoreIds.Count == 0)
+                return;
+
+            var plays = PracticeHistory.FinishedPlays(storage);
+            int changed = 0;
+
+            foreach (var id in scoreIds)
+            {
+                sleepIfRequired();
+
+                try
+                {
+                    realmAccess.Write(r =>
+                    {
+                        if (r.Find<ScoreInfo>(id) is not ScoreInfo s || s.BeatmapInfo == null || ModRewind.RewindsIn(s) is not int rewinds)
+                            return;
+
+                        var mods = s.APIMods;
+                        var play = PracticeHistory.PlayOf(plays, s.BeatmapInfo.MD5Hash, s.Ruleset.ShortName, mods.Select(m => m.Acronym), rewinds, s.Date);
+
+                        if (play == null)
+                            return;
+
+                        foreach (var mod in mods.Where(m => m.Settings.ContainsKey(ModRewind.SETTINGS_KEY)))
+                            mod.Settings[ModRewind.TOP_SPEED_KEY] = play.TopSpeed;
+
+                        s.APIMods = mods;
+
+                        long before = s.TotalScore;
+                        var calculator = s.Ruleset.CreateInstance().CreateScoreMultiplierCalculator(new ScoreMultiplierContext(s.BeatmapInfo.Difficulty));
+                        s.TotalScore = (long)Math.Round(s.TotalScoreWithoutMods * calculator.CalculateFor(s.Mods));
+                        changed++;
+
+                        Logger.Log($"[speed] score of {s.Date:g} was played at {play.TopSpeed:P0}: {before:N0} -> {s.TotalScore:N0}");
+                    });
+                }
+                catch (ObjectDisposedException)
+                {
+                    throw;
+                }
+                catch (Exception e)
+                {
+                    Logger.Log($"Failed to add the speed to score {id}: {e}");
+                }
+            }
+
+            Logger.Log($"[speed] added the speed to {changed} of {scoreIds.Count} scores");
         }
 
         private void convertLegacyTotalScoreToStandardised()

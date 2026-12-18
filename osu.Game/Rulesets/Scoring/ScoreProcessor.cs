@@ -325,8 +325,17 @@ namespace osu.Game.Rulesets.Scoring
             RemoveScoreChange(result);
 
             Debug.Assert(hitEvents.Count > 0);
-            lastHitObject = hitEvents[^1].LastHitObject;
-            hitEvents.RemoveAt(hitEvents.Count - 1);
+
+            // Rewind Trainer: a rewind can undo a result and keep a later one (see Playfield.PlayAgainFrom).
+            int undone = hitEvents.FindLastIndex(e => ReferenceEquals(e.HitObject, result.HitObject));
+
+            if (undone < 0 || undone == hitEvents.Count - 1)
+            {
+                lastHitObject = hitEvents[^1].LastHitObject;
+                hitEvents.RemoveAt(hitEvents.Count - 1);
+            }
+            else
+                hitEvents.RemoveAt(undone);
 
             updateScore();
         }
@@ -413,6 +422,15 @@ namespace osu.Game.Rulesets.Scoring
                 newRank = mod.AdjustRank(newRank, Accuracy.Value);
 
             rank.Value = newRank;
+        }
+
+        /// <summary>
+        /// Rewind Trainer: call when what a mod is worth has changed during play.
+        /// </summary>
+        public void RefreshScoreMultiplier()
+        {
+            updateScoreMultiplier();
+            updateScore();
         }
 
         private void updateScoreMultiplier()

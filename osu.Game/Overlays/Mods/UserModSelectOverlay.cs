@@ -31,8 +31,18 @@ namespace osu.Game.Overlays.Mods
 
         protected override IReadOnlyList<Mod> ComputeNewModsFromSelection(IReadOnlyList<Mod> oldSelection, IReadOnlyList<Mod> newSelection)
         {
-            var addedMods = newSelection.Except(oldSelection);
+            var addedMods = newSelection.Except(oldSelection).ToList();
             var removedMods = oldSelection.Except(newSelection);
+
+            // A mod of a group that already has as many picked as it can isn't picked: it doesn't take another's place.
+            foreach (var limited in addedMods.OfType<IModWithPickLimit>().ToList())
+            {
+                if (newSelection.Except(addedMods).OfType<IModWithPickLimit>().Count(m => m.PickGroup == limited.PickGroup) >= limited.MostPicked)
+                {
+                    addedMods.Remove((Mod)limited);
+                    newSelection = newSelection.Where(m => !ReferenceEquals(m, limited)).ToList();
+                }
+            }
 
             IEnumerable<Mod> modsAfterRemoval = newSelection.Except(removedMods).ToList();
 

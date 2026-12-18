@@ -4,26 +4,26 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using osu.Game.Beatmaps;
 using osu.Game.Rulesets.Objects;
 
 namespace osu.Game.Rulesets.Mods
 {
     /// <summary>
-    /// Works out how fast the player can play the map they're playing: the speed at which they'd miss about once in a chosen number of notes,
-    /// from how many notes they hit between misses, how fast, and how steady their timing is. The map follows that speed a little at a time, up and down,
-    /// but not above the fastest speed they've shown they can keep up. Normal speed is nothing special: it's only where a map never played before starts.
-    /// Single spots which are too hard at that speed are for <see cref="StuckSpots"/>.
+    /// Works out how fast the player can play the map they're playing: the speed at which they're predicted to miss once in a chosen number of notes
+    /// (see <see cref="SpeedPrediction"/>), from every note of it they tried in this play and the ones before. The map follows that speed a little at a time, up and down,
+    /// but not above the fastest speed they've shown they can keep up. A map never played before starts at the speed that the player's other maps make likely.
+    /// Normal speed is nothing special: it's only where somebody's first map starts.
+    /// Hard parts are played slower than easy ones (see <see cref="PartDifficulty"/>), also places that were too hard in earlier plays (see <see cref="HardPlaces"/>),
+    /// and spots which still are, are for <see cref="StuckSpots"/>.
     /// </summary>
     /// <remarks>
     /// Works like <see cref="MeasuredSpeed"/>, for the map as it goes on instead of one spot: keeps how likely each possible speed is, and updates that
-    /// with every note. Older notes count for less, as parts of a map differ. Speeds are compared by their ratio: 200% is as far from 100% as 50% is.
+    /// with every note. Speeds are compared by their ratio: 200% is as far from 100% as 50% is.
     /// </remarks>
     public class MeasuredMapSpeed
     {
-        // The range only says which answers are looked at. Nobody plays ten times as fast.
-        private const double lowest = 0.25;
         private const double highest = 10;
-        private const double grid = 0.01;
 
         /// <summary>
         /// Before any notes: normal speed, give or take a lot.
@@ -31,21 +31,19 @@ namespace osu.Game.Rulesets.Mods
         private const double expected_spread = 0.25;
 
         /// <summary>
-        /// When an earlier play of the same map already showed a speed.
+        /// When the player has only played other maps, which tell it to within about this much.
         /// </summary>
-        private const double known_spread = 0.15;
+        private const double other_maps_spread = 0.2;
 
         /// <summary>
-        /// How much faster (as a ratio) makes misses e times as common.
+        /// How much faster or slower the player may be from one play of a map to the next. Neither the time between them nor how the last play of another map went said which.
         /// </summary>
-        private const double steepness = 0.12;
+        private const double spread_per_play = 0.05;
 
         /// <summary>
-        /// How much the right speed may change from one note to the next, and around a miss, which often means a harder part.
+        /// The same for plays with other mods, like Random.
         /// </summary>
-        private const double spread_per_note = 0.02;
-
-        private const double spread_per_miss = 0.05;
+        private const double other_mods_spread = 0.1;
 
         /// <summary>
         /// The most the speed changes by with a single note, up or down, so the music doesn't lurch. Too small a change to hear.
@@ -58,24 +56,9 @@ namespace osu.Game.Rulesets.Mods
         private const double most_slower_per_miss = 0.05;
 
         /// <summary>
-        /// A hit further off than this many times the player's usual unsteadiness is a shaky one. Timing gets less steady before notes are missed.
+        /// How many notes have to be hit before a play has a usual speed.
         /// </summary>
-        private const double shaky = 2;
-
-        /// <summary>
-        /// The share of hits which are that far off when nothing is wrong, until there are enough of the player's own to tell.
-        /// </summary>
-        private const double expected_shaky_share = 0.05;
-
-        /// <summary>
-        /// How much of a miss a shaky hit is.
-        /// </summary>
-        private const double shaky_worth = 0.3;
-
-        /// <summary>
-        /// How many hits it takes to know the player's usual timing.
-        /// </summary>
-        private const int hits_to_know_timing = 20;
+        private const int hits_to_know_speed = 20;
 
         /// <summary>
         /// How far the map may go over what the player kept up in an earlier play, so they can get faster from one play to the next.
@@ -88,11 +71,20 @@ namespace osu.Game.Rulesets.Mods
         private const int misses_at_top = 2;
 
         /// <summary>
-        /// How many times the chosen number of notes have to be hit in a row at the top speed before that goes up, and by how much.
+        /// How much the top speed goes up by over the chosen number of notes hit in a row at it, once as many have been hit already.
         /// </summary>
-        private const int clean_runs_to_raise = 3;
+        private const double raised_by = 0.05;
 
-        private const double raise_by = 1.05;
+        /// <summary>
+        /// How much of that a miss at the top speed takes away. Someone who misses once in the chosen number of notes goes on that long
+        /// about one time in three (1/e), so the two balance just where the map should be.
+        /// </summary>
+        private const double lowered_by = raised_by / Math.E;
+
+        /// <summary>
+        /// The most the speed changes by with a single note after a spot that was learnt slower, on the way back to the map's speed.
+        /// </summary>
+        private const double most_per_note_back = 0.03;
 
         /// <summary>
         /// Misses closer together than this are at one hard spot, which is for <see cref="StuckSpots"/>. It says no more about the rest of the map than a single miss.
@@ -102,14 +94,55 @@ namespace osu.Game.Rulesets.Mods
         private readonly int notesBetweenMisses;
         private readonly Dictionary<double, double> weights = new Dictionary<double, double>();
 
-        private double[] likelihood;
+        private readonly double[] starts;
+        private readonly PartDifficulty parts;
+
+        /// <summary>
+        /// The first note of each part of another map. The music starts anew there, so the speed doesn't have to change bit by bit.
+        /// </summary>
+        private readonly HashSet<int> newParts;
+
+        private readonly HardPlaces hardPlaces;
+
+        private readonly SpeedPrediction prediction;
+
+        /// <summary>
+        /// What the map plays at where it's as hard as it usually is.
+        /// </summary>
         private double exactSpeed = 1;
+
+        /// <summary>
+        /// What it plays at now: faster in easy parts, and slower in hard parts and places.
+        /// </summary>
+        private double speedHere = 1;
+
+        /// <summary>
+        /// The next note that hasn't been hit yet.
+        /// </summary>
+        private int next;
+
         private double furthest = double.NegativeInfinity;
 
+        /// <summary>
+        /// The notes that counted as hit since the last rewind, and what they counted as. Another note of the chord can still be missed, or a long one let go of.
+        /// </summary>
+        private readonly Dictionary<double, (double speed, double weight)> countedAsHit = new Dictionary<double, (double speed, double weight)>();
+
+        /// <summary>
+        /// How many notes in a row a score's top speed is from. The same however hard the map pushes, so scores can be compared.
+        /// </summary>
+        private const int notes_for_score = 30;
+
         private readonly Queue<(double speed, double weight)> run = new Queue<(double speed, double weight)>();
+        private readonly Queue<(double speed, double weight)> runForScore = new Queue<(double speed, double weight)>();
         private double lastSpot = double.NegativeInfinity;
         private int missesSinceKept;
         private double cleanAtTopSpeed;
+
+        /// <summary>
+        /// What the map played at before a spot that was learnt slower, until it's back there.
+        /// </summary>
+        private double? backTo;
 
         /// <summary>
         /// The speed which the map doesn't go over, or null while there's nothing to tell it from.
@@ -117,43 +150,116 @@ namespace osu.Game.Rulesets.Mods
         private double? limit;
 
         private readonly List<double> playedAt = new List<double>();
+        private readonly List<double> reallyPlayedAt = new List<double>();
+        private double? fastestPlayed;
 
-        // The player's usual timing, in real milliseconds.
-        private int timed;
-        private int shakyHits;
-        private double averageOffset;
-        private double squaredOffsets;
-        private double furthestTimed = double.NegativeInfinity;
+        /// <summary>
+        /// The fastest speed that any note was hit at.
+        /// </summary>
+        private double fastestHit;
 
         /// <param name="objects">The beatmap's top-level objects.</param>
         /// <param name="notesBetweenMisses">How many notes there should be between misses, on average.</param>
-        /// <param name="earlierSpeed">The <see cref="UsualSpeed"/> of the last play, if there was one. The map starts at this speed.</param>
         /// <param name="earlierKeptUp">The <see cref="KeptUp"/> of the last play, if there was one.</param>
-        public MeasuredMapSpeed(IEnumerable<HitObject> objects, int notesBetweenMisses, double? earlierSpeed = null, double? earlierKeptUp = null)
+        /// <param name="earlierPlays">What happened in earlier plays, oldest first, to know the player's speed and the hard places from.</param>
+        /// <param name="effortOf">How much effort an object takes, given the one before it, to know the hard parts from. The same for all if there's none.</param>
+        /// <param name="expectedFor">The speed to expect of the player by other maps, given the <see cref="Effort"/> of this one, if there were any.</param>
+        /// <param name="practiceParts">The parts of other maps that it's made of, if it is.</param>
+        public MeasuredMapSpeed(IEnumerable<HitObject> objects, int notesBetweenMisses, double? earlierKeptUp = null, IEnumerable<EarlierPlay>? earlierPlays = null,
+                                Func<HitObject, HitObject?, double>? effortOf = null, Func<double, double?>? expectedFor = null, IReadOnlyList<PracticePart>? practiceParts = null)
+            : this(NotesOf(objects, effortOf), notesBetweenMisses, earlierKeptUp, earlierPlays, expectedFor, practiceParts)
+        {
+        }
+
+        /// <param name="notes">When there's something to hit, in order, and how much effort it takes.</param>
+        /// <inheritdoc cref="MeasuredMapSpeed(IEnumerable{HitObject}, int, double?, IEnumerable{EarlierPlay}?, Func{HitObject, HitObject?, double}?, Func{double, double?}?, IReadOnlyList{PracticePart}?)"/>
+        public MeasuredMapSpeed(IReadOnlyList<(double time, double effort)> notes, int notesBetweenMisses, double? earlierKeptUp, IEnumerable<EarlierPlay>? earlierPlays,
+                                Func<double, double?>? expectedFor, IReadOnlyList<PracticePart>? practiceParts = null)
         {
             this.notesBetweenMisses = notesBetweenMisses;
 
-            earlierSpeed ??= earlierKeptUp;
             KeptUp = earlierKeptUp;
 
             if (earlierKeptUp != null)
                 limit = playable(earlierKeptUp.Value * most_over_earlier);
 
-            // What the player could do last time doesn't have to be found out again.
-            exactSpeed = Math.Min(playable(earlierSpeed ?? 1), playable(earlierKeptUp ?? highest));
-
-            double expected = Math.Log(exactSpeed);
-            double spread = earlierSpeed == null ? expected_spread : known_spread;
-
-            likelihood = Enumerable.Range(0, (int)Math.Round((Math.Log(highest) - Math.Log(lowest)) / grid) + 1).Select(i => bell(logSpeedAt(i) - expected, spread)).ToArray();
-            normalise(likelihood);
-
-            double[] starts = objects.Select(o => o.StartTime).Distinct().Order().ToArray();
+            starts = notes.Select(n => n.time).ToArray();
             Interval = MedianInterval(starts);
 
             // A note after a long wait says little about how fast the player is.
             for (int i = 0; i < starts.Length; i++)
                 weights[starts[i]] = i == 0 || Interval == null ? 1 : Math.Min(1, Interval.Value / (starts[i] - starts[i - 1]));
+
+            double[] noteWeights = starts.Select(s => weights[s]).ToArray();
+
+            newParts = (practiceParts ?? Array.Empty<PracticePart>()).Select(p => noteAt(p.At + 1)).ToHashSet();
+            parts = new PartDifficulty(starts, noteWeights, notes.Select(n => n.effort).ToArray(), newParts);
+
+            double? expectedSpeed = parts.Effort is double effort ? expectedFor?.Invoke(effort) : null;
+            prediction = new SpeedPrediction(notesBetweenMisses, expectedSpeed ?? 1, expectedSpeed != null ? other_maps_spread : expected_spread);
+
+            var plays = (earlierPlays ?? Enumerable.Empty<EarlierPlay>()).ToList();
+
+            // What the player could do so far doesn't have to be found out again.
+            learnFrom(plays.Where(p => p.OtherMods));
+            learnFrom(plays.Where(p => !p.OtherMods));
+
+            hardPlaces = new HardPlaces(starts, noteWeights, plays.Where(p => !p.OtherMods), parts, notesBetweenMisses);
+
+            exactSpeed = Math.Min(playable(prediction.Speed), playable(earlierKeptUp ?? highest));
+            speedHere = Math.Min(exactSpeed, wantedHere);
+        }
+
+        /// <summary>
+        /// When there's something to hit in a map, in order, and how much effort it takes. Notes hit together are one.
+        /// </summary>
+        public static IReadOnlyList<(double time, double effort)> NotesOf(IEnumerable<HitObject> objects, Func<HitObject, HitObject?, double>? effortOf = null)
+        {
+            var efforts = new SortedDictionary<double, double>();
+            HitObject? previous = null;
+
+            foreach (var o in objects.OrderBy(o => o.StartTime))
+            {
+                efforts[o.StartTime] = efforts.GetValueOrDefault(o.StartTime) + (effortOf?.Invoke(o, previous) ?? 1);
+                previous = o;
+            }
+
+            return efforts.Select(e => (e.Key, e.Value)).ToArray();
+        }
+
+        private void learnFrom(IEnumerable<EarlierPlay> plays)
+        {
+            bool otherMods = false;
+
+            foreach (var play in plays)
+            {
+                var tries = play.TriesOf(starts).first;
+
+                // Left before it got to the part that this map has too.
+                if (tries.Count == 0)
+                    continue;
+
+                double missedAt = double.NegativeInfinity;
+
+                foreach (var (note, speed, missed) in tries)
+                {
+                    // The same as while playing.
+                    if (starts[note] <= missedAt + same_spot)
+                        continue;
+
+                    prediction.Tried(speed * parts.DemandOf(note), missed, weights[starts[note]]);
+
+                    if (missed)
+                        missedAt = starts[note];
+                }
+
+                play.PlayerSpeed = prediction.Speed;
+                prediction.MayHaveChanged(spread_per_play);
+                otherMods |= play.OtherMods;
+            }
+
+            if (otherMods)
+                prediction.MayHaveChanged(other_mods_spread);
         }
 
         /// <summary>
@@ -162,14 +268,76 @@ namespace osu.Game.Rulesets.Mods
         public double? Interval { get; }
 
         /// <summary>
-        /// The speed to play at now, in whole percents, where 1 is normal speed.
+        /// The speed to play at now, where 1 is normal speed.
         /// </summary>
-        public double Speed => Math.Round(exactSpeed, 2);
+        public virtual double Speed => speedHere;
 
         /// <summary>
-        /// The speed at which the player would miss once in the chosen number of notes, by what they've done so far.
+        /// The same for a time in the map, when it's made of parts that have speeds of their own.
         /// </summary>
-        public double Estimate => Math.Exp(likelihood.Select((l, i) => l * logSpeedAt(i)).Sum());
+        public virtual double SpeedFor(double time) => Speed;
+
+        /// <summary>
+        /// Whether there's only one speed, which this works out.
+        /// </summary>
+        protected virtual bool IsOneMap => true;
+
+        /// <summary>
+        /// How many notes there should be between misses.
+        /// </summary>
+        public int NotesPerMiss => notesBetweenMisses;
+
+        /// <summary>
+        /// Where the map is played slower because of earlier plays, and the share of its speed there.
+        /// </summary>
+        public virtual IEnumerable<(double start, double end, double share)> SlowsDownAt => hardPlaces.Places;
+
+        /// <summary>
+        /// Whether the player kept missing at a time in earlier plays.
+        /// </summary>
+        public virtual bool IsHardPlace(double time) => hardPlaces.Includes(time);
+
+        /// <summary>
+        /// How much effort the map takes (see <see cref="PartDifficulty.Effort"/>).
+        /// </summary>
+        public double? Effort => parts.Effort;
+
+        /// <summary>
+        /// How hard each note is next to the rest of the map, by the map itself.
+        /// </summary>
+        public IEnumerable<double> Demands => starts.Select((_, i) => parts.DemandOf(i));
+
+        private double wantedHere => Math.Clamp(exactSpeed * shareAt(next), StuckSpots.SLOWEST_SPEED, highest);
+
+        /// <summary>
+        /// The share of the map's speed to play a note at.
+        /// </summary>
+        private double shareAt(int note) => parts.SpeedAt(note) * hardPlaces.SpeedAt(note);
+
+        /// <summary>
+        /// The speed at which the rest of the map is as hard as a note is at the speed it plays at now. Hitting a hard place at 80% of the speed says as much as hitting
+        /// the rest of the map at all of it, and hitting an easy part at 120% doesn't say more.
+        /// </summary>
+        private double speedShownBy(int note) => Speed * parts.DemandOf(note) / hardPlaces.HardnessOf(note);
+
+        /// <summary>
+        /// The speed at which the player is predicted to miss once in the chosen number of notes, by this play and the earlier ones.
+        /// </summary>
+        public double Estimate => prediction.Speed;
+
+        /// <summary>
+        /// How many misses were predicted so far, each just before its note was tried, to tell how good the predictions are.
+        /// </summary>
+        public virtual double PredictedMisses => predictedMisses;
+
+        private double predictedMisses;
+
+        /// <summary>
+        /// How many of the notes with a prediction were missed.
+        /// </summary>
+        public virtual int Misses => misses;
+
+        private int misses;
 
         /// <summary>
         /// The fastest speed the player has kept up: the average over the chosen number of notes hit in a row. The last play's until there's one in this play,
@@ -179,65 +347,61 @@ namespace osu.Game.Rulesets.Mods
         public double? KeptUp { get; private set; }
 
         /// <summary>
+        /// The same, but only if it's from this play.
+        /// </summary>
+        public double? KeptUpHere => keptUpInThisPlay ? KeptUp : null;
+
+        /// <summary>
         /// The speed the map played at on average, once it had found the player's speed: over the later half of the notes hit. Null after only a few.
         /// </summary>
-        public double? UsualSpeed => playedAt.Count < hits_to_know_timing ? null : playedAt.Skip(playedAt.Count / 2).Average();
+        /// <remarks>
+        /// For the map's usual notes, like <see cref="KeptUp"/> and <see cref="Estimate"/>. Easy and hard parts are played at a share of it.
+        /// </remarks>
+        public double? UsualSpeed => playedAt.Count < hits_to_know_speed ? null : playedAt.Skip(playedAt.Count / 2).Average();
+
+        /// <summary>
+        /// The fastest the player kept up in this play alone, as it would be for the whole map: like <see cref="KeptUp"/>, but hitting a place slowly because they
+        /// kept missing it counts as slow. An easy part played faster doesn't count as faster, and nothing as faster than it played. Until they've hit enough notes in a row, the average over the later half of the ones hit. Null before the first.
+        /// </summary>
+        public double? FastestPlayed => reallyPlayedAt.Count == 0 ? null : Math.Min(fastestHit, fastestPlayed ?? reallyPlayedAt.Skip(reallyPlayedAt.Count / 2).Average());
 
         /// <summary>
         /// Whether the map plays as fast as it may.
         /// </summary>
-        public bool AtTopSpeed => Speed >= limit;
+        public bool AtTopSpeed => limit != null && Math.Round(exactSpeed, 2) >= Math.Round(limit.Value, 2);
 
         private bool keptUpInThisPlay;
 
         /// <summary>
         /// Call for each note hit, with its time. Notes hit together count as one, and ones already hit before a rewind don't count again.
         /// </summary>
-        public void Hit(double time)
+        public virtual void Hit(double time)
         {
             if (time <= furthest)
                 return;
 
             furthest = time;
 
+            int note = noteAt(time);
             double weight = weights.GetValueOrDefault(time, 1);
-            keepUp(Speed, weight);
-            playedAt.Add(Speed);
+            double played = Speed * parts.DemandOf(note);
+            keepUp(speedShownBy(note), played, weight);
+            reallyPlayedAt.Add(played);
+            fastestHit = Math.Max(fastestHit, Speed);
+            playedAt.Add(IsOneMap ? exactSpeed : Speed / shareAt(note));
             playOnAtTopSpeed(weight);
 
             // Nothing at a spot that was missed counts after that, not only the misses. Otherwise the hits there would make the player look better than they are.
             if (time > lastSpot + same_spot)
-                update(misses => Math.Exp(-weight * misses), spread_per_note);
-
-            followEstimate(1 - most_per_note);
-        }
-
-        /// <summary>
-        /// Call for each hit that was timed, with the time of the note and how far off it was in real milliseconds. Shakier timing than usual for the player slows
-        /// the map down before they miss, and steady timing lets it get faster. Notes hit together count as one, and only the starts of the beatmap's objects count.
-        /// </summary>
-        public void Timed(double time, double offset)
-        {
-            if (time <= furthestTimed || !weights.ContainsKey(time))
-                return;
-
-            furthestTimed = time;
-
-            if (timed >= hits_to_know_timing)
             {
-                bool isShaky = Math.Abs(offset - averageOffset) > shaky * Math.Sqrt(squaredOffsets / (timed - 1));
-                double usualShare = (shakyHits + expected_shaky_share * hits_to_know_timing) / timed;
-
-                update(misses => Math.Exp(-misses * notesBetweenMisses * usualShare * shaky_worth) * (isShaky ? Math.Pow(misses, shaky_worth) : 1), 0);
-
-                if (isShaky)
-                    shakyHits++;
+                countedAsHit[starts[note]] = (speedShownBy(note), weight);
+                tried(note, false);
             }
 
-            timed++;
-            double difference = offset - averageOffset;
-            averageOffset += difference / timed;
-            squaredOffsets += difference * (offset - averageOffset);
+            followEstimate(1 - most_per_note);
+
+            next = note + 1;
+            speedHere = newParts.Contains(next) ? wantedHere : Math.Clamp(wantedHere, speedHere * (1 - most_per_note_back), speedHere * (1 + most_per_note_back));
         }
 
         /// <summary>
@@ -247,119 +411,198 @@ namespace osu.Game.Rulesets.Mods
         {
             cleanAtTopSpeed = AtTopSpeed ? cleanAtTopSpeed + weight : 0;
 
-            if (cleanAtTopSpeed < clean_runs_to_raise * notesBetweenMisses)
-                return;
+            if (cleanAtTopSpeed > notesBetweenMisses)
+                limit = Math.Min(highest, limit!.Value * (1 + raised_by * weight / notesBetweenMisses));
+        }
 
-            limit = playable(limit!.Value * raise_by);
-            cleanAtTopSpeed = 0;
+        /// <summary>
+        /// Tells when the player only just gets to the notes. Then the map doesn't get any faster. Null if it doesn't matter.
+        /// </summary>
+        public SteadyTiming? Timing { get; set; }
+
+        /// <summary>
+        /// Call for each note hit on the first try, with its time and how far off that was in real milliseconds.
+        /// </summary>
+        public virtual void Timed(double time, double offset) => Timing?.Hit(offset);
+
+        private bool started;
+
+        /// <summary>
+        /// Call when it goes on at another part of the map, with different music before it. There it's at the map's speed right away, and not at what the last part ended at.
+        /// </summary>
+        /// <param name="time">When the first note of the part starts.</param>
+        public void StartAt(double time)
+        {
+            if (started)
+            {
+                double wanted = playable(Math.Min(Estimate, limit ?? highest));
+
+                exactSpeed = Timing?.IsLoose == true ? Math.Min(wanted, backTo ?? exactSpeed) : wanted;
+            }
+
+            started = true;
+            backTo = null;
+            countedAsHit.Clear();
+            furthest = double.NegativeInfinity;
+            lastSpot = double.NegativeInfinity;
+            next = noteAt(NoteNear(time));
+            speedHere = wantedHere;
+        }
+
+        /// <summary>
+        /// Call while playing, when the map may be made of parts.
+        /// </summary>
+        /// <param name="time">Where it is.</param>
+        /// <param name="isOver">Whether there's nothing left to judge of what's over by a time.</param>
+        public virtual void MoveTo(double time, Func<double, bool> isOver)
+        {
+        }
+
+        /// <summary>
+        /// The start of the note that's as good as at a time, which can be a hair off after it was moved and back. The time itself if there's none.
+        /// </summary>
+        public double NoteNear(double time)
+        {
+            int note = noteAt(time + 1);
+
+            return note < starts.Length && Math.Abs(starts[note] - time) <= 1 ? starts[note] : time;
         }
 
         private void followEstimate(double mostSlower)
         {
-            double wanted = playable(Math.Min(Estimate, limit ?? highest), false);
+            double wanted = playable(Math.Min(Estimate, limit ?? highest));
 
-            exactSpeed = Math.Clamp(wanted, exactSpeed * mostSlower, exactSpeed * (1 + most_per_note));
+            if (exactSpeed >= backTo)
+                backTo = null;
+
+            double mostFaster = backTo != null ? 1 + most_per_note_back : Timing?.IsLoose == true ? 1 : 1 + most_per_note;
+
+            exactSpeed = Math.Clamp(wanted, exactSpeed * mostSlower, exactSpeed * mostFaster);
         }
 
         /// <summary>
         /// Call for each miss, with the time of what was missed.
         /// </summary>
-        public void Missed(double time)
+        /// <param name="time">The time of what was missed.</param>
+        /// <param name="goesBack">Whether it rewinds. The map can also play on after something smaller (see <see cref="Slips"/>), which says as much about the player's speed.</param>
+        public virtual void Missed(double time, bool goesBack = true)
         {
             run.Clear();
+            runForScore.Clear();
             cleanAtTopSpeed = 0;
 
-            // Missing the same spot again, or something hit before, says nothing new about the map.
-            if (time <= Math.Max(furthest, lastSpot + same_spot))
+            int note = noteAt(time);
+            (double speed, double weight)? hit = note < starts.Length && countedAsHit.TryGetValue(starts[note], out var counted) ? counted : null;
+
+            // From here on they've been played before.
+            if (goesBack)
+                countedAsHit.Clear();
+
+            // Missing the same spot again, or something hit before a rewind, says nothing new about the map.
+            if (time <= lastSpot + same_spot || (hit == null && time <= furthest))
                 return;
 
             lastSpot = time;
-            update(misses => 1 - Math.Exp(-misses), spread_per_miss);
+            bool wasAtTopSpeed = AtTopSpeed;
+            next = goesBack ? note : Math.Max(next, note);
+
+            if (hit != null)
+            {
+                countedAsHit.Remove(starts[note]);
+                prediction.WasMissed(hit.Value.speed, hit.Value.weight);
+                misses++;
+            }
+            else
+                tried(note, true);
 
             if (keptUpInThisPlay && ++missesSinceKept == misses_at_top)
                 limit = playable(KeptUp!.Value);
+            else if (wasAtTopSpeed && keptUpInThisPlay)
+                limit = Math.Max(Math.Min(limit!.Value, KeptUp!.Value), limit!.Value * (1 - lowered_by));
+
+            backTo = null;
 
             // Never faster after a miss.
             double before = exactSpeed;
-            followEstimate(1 - most_slower_per_miss);
+            followEstimate(1 - (goesBack ? most_slower_per_miss : most_per_note));
             exactSpeed = Math.Min(exactSpeed, before);
+            speedHere = Math.Min(speedHere, goesBack ? wantedHere : Math.Max(wantedHere, speedHere * (1 - most_per_note_back)));
         }
 
         /// <summary>
-        /// Call when a spot that was repeated is learnt, with the speed it was played clean at and how many notes it has. The map goes on at that speed.
+        /// Call when a spot that was repeated is learnt, with the speed it was played clean at. The map goes on at that speed, and is soon back at its own
+        /// if that was faster. It says nothing about the rest of the map, which wasn't practised as much.
         /// </summary>
-        public void Learnt(double speed, int notes)
+        public virtual void Learnt(double speed)
         {
-            exactSpeed = Math.Min(playable(speed), limit ?? highest);
-
-            for (int i = 0; i < notes; i++)
-                update(misses => Math.Exp(-misses), spread_per_note);
+            countedAsHit.Clear();
+            backTo = exactSpeed;
+            exactSpeed = Math.Min(playable(speed) / shareAt(next), limit ?? highest);
+            speedHere = Math.Min(playable(speed), wantedHere);
         }
 
-        /// <param name="speed">Any speed.</param>
-        /// <param name="rounded">In whole percents, like <see cref="Speed"/>.</param>
-        private static double playable(double speed, bool rounded = true) => Math.Clamp(rounded ? Math.Round(speed, 2) : speed, StuckSpots.SLOWEST_SPEED, highest);
+        private void tried(int note, bool missed)
+        {
+            double speed = speedShownBy(note);
+            double weight = note < starts.Length ? weights[starts[note]] : 1;
 
-        private void keepUp(double speed, double weight)
+            predictedMisses += prediction.ChanceOfMissing(speed, weight);
+            misses += missed ? 1 : 0;
+            prediction.Tried(speed, missed, weight);
+        }
+
+        private static double playable(double speed) => Math.Clamp(speed, StuckSpots.SLOWEST_SPEED, highest);
+
+        private void keepUp(double speed, double played, double weight)
+        {
+            if (averageOver(run, notesBetweenMisses, speed, weight) is double average)
+            {
+                KeptUp = keptUpInThisPlay ? Math.Max(KeptUp!.Value, average) : average;
+                keptUpInThisPlay = true;
+            }
+
+            if (averageOver(runForScore, notes_for_score, played, weight) is double averagePlayed)
+                fastestPlayed = Math.Max(fastestPlayed ?? 0, averagePlayed);
+        }
+
+        private static double? averageOver(Queue<(double speed, double weight)> run, int notes, double speed, double weight)
         {
             run.Enqueue((speed, weight));
 
-            while (run.Sum(n => n.weight) - run.Peek().weight >= notesBetweenMisses)
+            while (run.Sum(n => n.weight) - run.Peek().weight >= notes)
                 run.Dequeue();
 
-            double notes = run.Sum(n => n.weight);
+            double all = run.Sum(n => n.weight);
 
-            if (notes < notesBetweenMisses)
-                return;
-
-            double average = run.Sum(n => n.speed * n.weight) / notes;
-
-            KeptUp = keptUpInThisPlay ? Math.Max(KeptUp!.Value, average) : average;
-            keptUpInThisPlay = true;
+            return all < notes ? null : run.Sum(n => n.speed * n.weight) / all;
         }
+
+        /// <summary>
+        /// The note at a time, or the last one before it.
+        /// </summary>
+        private int noteAt(double time)
+        {
+            int index = Array.BinarySearch(starts, time);
+
+            return Math.Max(0, index < 0 ? ~index - 1 : index);
+        }
+
+        /// <summary>
+        /// How many notes there should be between misses on a map: as many as were chosen, unless they come so fast that the player would wait longer after each miss than they'd played before it.
+        /// </summary>
+        /// <param name="starts">When the notes of the map start, in order.</param>
+        /// <param name="chosen">How many there should be at least.</param>
+        /// <param name="wait">How long it takes after a miss until the player can hit something again, in milliseconds.</param>
+        public static int NotesBetweenMisses(IReadOnlyList<double> starts, int chosen, double wait)
+            => MedianInterval(starts) is double interval and > 0 ? Math.Max(chosen, (int)Math.Round(Math.Min(wait / interval, most_between_misses))) : chosen;
+
+        private const int most_between_misses = 30;
 
         public static double? MedianInterval(IReadOnlyList<double> starts)
         {
             var intervals = starts.Zip(starts.Skip(1), (a, b) => b - a).Order().ToList();
 
             return intervals.Count == 0 ? null : intervals[intervals.Count / 2];
-        }
-
-        /// <param name="probability">How likely what happened is, given how many misses a note has on average at a possible speed.</param>
-        /// <param name="spread">How much the right speed may have changed since.</param>
-        private void update(Func<double, double> probability, double spread)
-        {
-            double played = Math.Log(Speed);
-
-            int reach = (int)Math.Ceiling(spread * 4 / grid);
-            double[] drift = reach == 0 ? new[] { 1d } : Enumerable.Range(-reach, reach * 2 + 1).Select(d => bell(d * grid, spread)).ToArray();
-            normalise(drift);
-
-            double[] updated = new double[likelihood.Length];
-
-            for (int i = 0; i < likelihood.Length; i++)
-            {
-                double misses = Math.Min(Math.Exp((played - logSpeedAt(i)) / steepness) / notesBetweenMisses, 50);
-                double l = likelihood[i] * probability(misses);
-
-                for (int d = 0; d < drift.Length; d++)
-                    updated[Math.Clamp(i + d - reach, 0, updated.Length - 1)] += l * drift[d];
-            }
-
-            normalise(updated);
-            likelihood = updated;
-        }
-
-        private static double logSpeedAt(int index) => Math.Log(lowest) + index * grid;
-
-        private static double bell(double distance, double spread) => Math.Exp(-0.5 * distance * distance / (spread * spread));
-
-        private static void normalise(double[] values)
-        {
-            double sum = values.Sum();
-
-            for (int i = 0; i < values.Length; i++)
-                values[i] /= sum;
         }
     }
 }

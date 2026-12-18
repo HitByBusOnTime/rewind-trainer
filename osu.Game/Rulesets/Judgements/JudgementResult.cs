@@ -38,6 +38,17 @@ namespace osu.Game.Rulesets.Judgements
         internal double? RawTime { get; set; }
 
         /// <summary>
+        /// Rewind Trainer: going back before this time undoes the result. That's when it was judged, unless a rewind decided otherwise (see <see cref="UI.Playfield.PlayAgainFrom"/>).
+        /// </summary>
+        internal double? UndoneBefore
+        {
+            get => undoneBefore ?? RawTime;
+            set => undoneBefore = value;
+        }
+
+        private double? undoneBefore;
+
+        /// <summary>
         /// The offset of <see cref="TimeAbsolute"/> from the end time of <see cref="HitObject"/>, clamped by <see cref="osu.Game.Rulesets.Objects.HitObject.MaximumJudgementOffset"/>.
         /// </summary>
         public double TimeOffset
@@ -120,6 +131,7 @@ namespace osu.Game.Rulesets.Judgements
         {
             Type = HitResult.None;
             RawTime = null;
+            undoneBefore = null;
         }
 
         /// <summary>

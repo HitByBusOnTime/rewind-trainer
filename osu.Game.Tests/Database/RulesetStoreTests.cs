@@ -28,8 +28,8 @@ namespace osu.Game.Tests.Database
             {
                 using var rulesets = new RealmRulesetStore(realm, storage);
 
-                ClassicAssert.AreEqual(4, rulesets.AvailableRulesets.Count());
-                ClassicAssert.AreEqual(4, realm.Realm.All<RulesetInfo>().Count());
+                ClassicAssert.AreEqual(5, rulesets.AvailableRulesets.Count());
+                ClassicAssert.AreEqual(5, realm.Realm.All<RulesetInfo>().Count());
             });
         }
 
@@ -41,11 +41,11 @@ namespace osu.Game.Tests.Database
                 using var rulesets = new RealmRulesetStore(realm, storage);
                 using var rulesets2 = new RealmRulesetStore(realm, storage);
 
-                ClassicAssert.AreEqual(4, rulesets.AvailableRulesets.Count());
-                ClassicAssert.AreEqual(4, rulesets2.AvailableRulesets.Count());
+                ClassicAssert.AreEqual(5, rulesets.AvailableRulesets.Count());
+                ClassicAssert.AreEqual(5, rulesets2.AvailableRulesets.Count());
 
                 ClassicAssert.AreEqual(rulesets.AvailableRulesets.First(), rulesets2.AvailableRulesets.First());
-                ClassicAssert.AreEqual(4, realm.Realm.All<RulesetInfo>().Count());
+                ClassicAssert.AreEqual(5, realm.Realm.All<RulesetInfo>().Count());
             });
         }
 

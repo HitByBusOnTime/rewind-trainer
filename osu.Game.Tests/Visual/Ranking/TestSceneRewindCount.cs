@@ -9,13 +9,20 @@ using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Testing;
+using osu.Game.Online.Leaderboards;
 using osu.Game.Overlays;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Scoring;
+using osu.Game.Rulesets.UI;
 using osu.Game.Screens.Ranking;
+using osu.Game.Screens.Ranking.Contracted;
+using osu.Game.Screens.Ranking.Expanded;
+using osu.Game.Screens.Ranking.Expanded.Accuracy;
+using osu.Game.Screens.Ranking.Expanded.Statistics;
 using osu.Game.Screens.Select;
 using osu.Game.Tests.Resources;
+using osu.Game.Users.Drawables;
 using osuTK;
 
 namespace osu.Game.Tests.Visual.Ranking
@@ -35,6 +42,8 @@ namespace osu.Game.Tests.Visual.Ranking
             return score;
         }
 
+        private static ScoreInfo playedAt(double topSpeed) => played(new OsuModRewindOverloadOnMiss { Rewinds = 22, TopSpeed = topSpeed }, new OsuModOverlapColours());
+
         private static ScoreInfo rewound(int rewinds) => played(new OsuModRewindOnMiss { Rewinds = rewinds });
 
         private bool says(string text) => this.ChildrenOfType<SpriteText>().Any(t => string.Equals(t.Text.ToString(), text, StringComparison.OrdinalIgnoreCase));
@@ -51,6 +60,73 @@ namespace osu.Game.Tests.Visual.Ranking
         {
             showPanel(rewound(3), PanelState.Expanded);
             AddUntilStep("says rewinds", () => says("rewinds"));
+        }
+
+        [Test]
+        public void TestExpandedPanelWithSpeed()
+        {
+            showPanel(playedAt(0.64), PanelState.Expanded);
+            AddUntilStep("says the speed", () => says("top speed") && says("64%"));
+            AddAssert("and rewinds", () => says("rewinds") && says("22"));
+            AddAssert("everything fits above the date", () =>
+            {
+                var date = this.ChildrenOfType<PlayedOnText>().Single().ScreenSpaceDrawQuad;
+                return this.ChildrenOfType<StatisticDisplay>().Max(s => s.ScreenSpaceDrawQuad.BottomLeft.Y) - date.TopLeft.Y;
+            }, () => Is.LessThanOrEqualTo(0.5f));
+            AddAssert("title isn't under the circle", () =>
+            {
+                var circle = this.ChildrenOfType<AccuracyCircle>().Single().ScreenSpaceDrawQuad;
+                return this.ChildrenOfType<ExpandedPanelMiddleContent.ClickableMetadata>().Single().ScreenSpaceDrawQuad.BottomLeft.Y - circle.TopLeft.Y;
+            }, () => Is.LessThanOrEqualTo(0));
+        }
+
+        [Test]
+        public void TestContractedPanelWithSpeed()
+        {
+            showPanel(playedAt(1.2), PanelState.Contracted);
+            AddUntilStep("says the speed", () => says("top speed") && says("120%"));
+            AddAssert("everything fits", () =>
+            {
+                var panel = this.ChildrenOfType<ContractedPanelMiddleContent>().Single().ScreenSpaceDrawQuad;
+                return this.ChildrenOfType<ModIcon>().Max(s => s.ScreenSpaceDrawQuad.BottomLeft.Y) - panel.BottomLeft.Y;
+            }, () => Is.LessThanOrEqualTo(0));
+        }
+
+        [Test]
+        public void TestTooltipWithSpeed()
+        {
+            showTooltip(playedAt(0.64));
+            AddUntilStep("says the speed", () => says("top speed") && says("64%"));
+            AddAssert("and that the score is multiplied by it", () => says("0.64x"));
+        }
+
+        [Test]
+        public void TestNoSpeedForOtherRewindMods()
+        {
+            showTooltip(rewound(12));
+            AddUntilStep("says rewinds", () => says("rewinds"));
+            AddAssert("no speed", () => !says("top speed"));
+        }
+
+        [TestCase(700, true)]
+        [TestCase(660, true)]
+        [TestCase(560, false)]
+        public void TestLeaderboardRowWithSpeed(float width, bool fits)
+        {
+            AddStep("show a row", () => Child = new Container
+            {
+                Anchor = Anchor.Centre,
+                Origin = Anchor.Centre,
+                Width = width,
+                AutoSizeAxes = Axes.Y,
+                Child = new BeatmapLeaderboardScore(playedAt(0.64)) { Shear = Vector2.Zero, Rank = 1 },
+            });
+            AddUntilStep("says rewinds", () => label("REWINDS").IsPresent);
+            AddUntilStep($"speed is {(fits ? "shown" : "left out")}", () => label("TOP SPEED").Parent!.Parent!.Alpha, () => Is.EqualTo(fits ? 1 : 0));
+            AddAssert("statistics stay clear of the avatar", () => label("MAX COMBO").ScreenSpaceDrawQuad.TopLeft.X - this.ChildrenOfType<ClickableAvatar>().Single().ScreenSpaceDrawQuad.TopRight.X,
+                () => fits ? Is.GreaterThan(100) : Is.GreaterThan(0));
+
+            SpriteText label(string text) => this.ChildrenOfType<SpriteText>().Single(t => t.Text.ToString() == text);
         }
 
         [Test]

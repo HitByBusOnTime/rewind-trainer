@@ -74,6 +74,8 @@ namespace osu.Game.Rulesets.Osu.Objects.Drawables.Connections
 
                 GetFadeTimes(start, end, (float)d / distance, out double fadeInTime, out double fadeOutTime);
 
+                fadeInTime = Math.Max(fadeInTime, entry.EarliestFadeIn);
+
                 FollowPoint fp;
 
                 AddInternal(fp = Pool.Get());
@@ -97,7 +99,7 @@ namespace osu.Game.Rulesets.Osu.Objects.Drawables.Connections
                     fp.FadeIn(duration);
                     fp.ScaleTo(end.Scale, duration, Easing.Out);
                     fp.MoveTo(pointEndPosition, duration, Easing.Out);
-                    fp.Delay(fadeOutTime - fadeInTime).FadeOut(duration).Expire();
+                    fp.Delay(Math.Max(0, fadeOutTime - fadeInTime)).FadeOut(duration).Expire();
 
                     finalTransformEndTime = fp.LifetimeEnd;
                 }

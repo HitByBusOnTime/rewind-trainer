@@ -86,6 +86,10 @@ namespace osu.Game.Rulesets.Scoring
                     result *= multiplier(allModsByType[modType]);
             }
 
+            // Rewind Trainer: in every ruleset, a play at 65% of the map's speed is worth 65%, and one at 120% is worth 120%.
+            foreach (var rewind in allModsByType.Values.OfType<ModRewind>())
+                result *= rewind.TopSpeed ?? 1;
+
             return result;
         }
     }

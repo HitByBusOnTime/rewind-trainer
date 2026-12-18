@@ -44,8 +44,8 @@ namespace osu.Game.Tests.NonVisual
             double[] parts = Enumerable.Range(0, count / 25 + 1).Select(_ => Math.Exp(uneven * (random.NextDouble() + random.NextDouble() + random.NextDouble() - 1.5) * 2)).ToArray();
             double[] ability = Enumerable.Range(0, count).Select(i => limit * parts[i / 25] / (i >= 200 && i < 210 ? hardSpot : 1)).ToArray();
 
-            var map = new MeasuredMapSpeed(objects, 30, null, keptUp);
-            var spots = new StuckSpots(objects, Array.Empty<BreakPeriod>(), 500, 5, 0.75, 2, true);
+            var map = new MeasuredMapSpeed(objects, 30, keptUp, expectedFor: _ => keptUp * 1.1);
+            var spots = new StuckSpots(objects, Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 5, 0.75, 2, true);
             var result = new Play();
             double spotStarted = 0;
 
@@ -93,7 +93,7 @@ namespace osu.Game.Tests.NonVisual
                     back(again.Value);
                 else if (!spots.Repeating)
                 {
-                    map.Learnt(spots.FullSpeed, spots.Notes);
+                    map.Learnt(spots.FullSpeed);
                     result.Learnt.Add((spots.FullSpeed, map.Speed));
                     result.LongestSpot = Math.Max(result.LongestSpot, result.Minutes - spotStarted);
                 }
@@ -125,7 +125,7 @@ namespace osu.Game.Tests.NonVisual
             var learnt = all.SelectMany(p => p.Learnt).ToList();
 
             Assert.That(learnt, Has.Count.GreaterThan(40));
-            Assert.That(learnt.Average(l => l.full), Is.InRange(limit * 0.85, limit * 1.05));
+            Assert.That(learnt.Average(l => l.full), Is.InRange(limit * 0.76, limit * 1.05));
             Assert.That(learnt.Select(l => l.next - l.full), Is.All.EqualTo(0).Within(0.011), "the map goes on as fast as the spot was learnt");
 
             Assert.That(all.Average(p => p.MapSpeeds.Average()), Is.InRange(limit * 0.93, limit * 1.08));

@@ -47,7 +47,8 @@ namespace osu.Game.Beatmaps.Formats
             if (storyboard != null)
                 storyboardEncoder = new LegacyStoryboardEncoder(storyboard);
 
-            onlineRulesetID = beatmap.BeatmapInfo.Ruleset.OnlineID;
+            // The ruleset for all modes has no number. What's outside of its maps for each mode is only there to know when there's something to hit.
+            onlineRulesetID = beatmap.ModeBeatmaps.Count > 0 ? 0 : beatmap.BeatmapInfo.Ruleset.OnlineID;
 
             if (onlineRulesetID < 0 || onlineRulesetID > 3)
                 throw new ArgumentException("Only beatmaps in the osu, taiko, catch, or mania rulesets can be encoded to the legacy beatmap format.", nameof(beatmap));
@@ -68,6 +69,18 @@ namespace osu.Game.Beatmaps.Formats
 
             writer.WriteLine();
             handleDifficulty(writer);
+
+            if (beatmap.PracticeParts.Count > 0)
+            {
+                writer.WriteLine();
+                handlePracticeParts(writer);
+            }
+
+            if (beatmap.ModeBeatmaps.Count > 0)
+            {
+                writer.WriteLine();
+                handleModes(writer);
+            }
 
             writer.WriteLine();
             handleEvents(writer);
@@ -159,6 +172,28 @@ namespace osu.Game.Beatmaps.Formats
 
             writer.WriteLine(FormattableString.Invariant($"SliderMultiplier: {beatmap.Difficulty.SliderMultiplier}"));
             writer.WriteLine(FormattableString.Invariant($"SliderTickRate: {beatmap.Difficulty.SliderTickRate}"));
+        }
+
+        private void handlePracticeParts(TextWriter writer)
+        {
+            writer.WriteLine("[Practice]");
+
+            foreach (var part in beatmap.PracticeParts)
+                writer.WriteLine(part.Encode());
+        }
+
+        private void handleModes(TextWriter writer)
+        {
+            writer.WriteLine("[Modes]");
+
+            foreach (var mode in beatmap.ModeBeatmaps)
+            {
+                var text = new StringWriter();
+                new LegacyBeatmapEncoder(mode, null, null).Encode(text);
+
+                // Two slashes would start a comment.
+                writer.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(text.ToString())).Replace('+', '-').Replace('/', '_'));
+            }
         }
 
         private void handleEvents(TextWriter writer)

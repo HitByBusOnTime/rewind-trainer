@@ -130,6 +130,15 @@ namespace osu.Game.Rulesets.Osu.Objects.Drawables.Connections
             return connection;
         }
 
+        /// <summary>
+        /// Rewind Trainer: shows only what connects objects that are played again (see <see cref="FollowPointLifetimeEntry.PlayAgainFrom"/>).
+        /// </summary>
+        public void PlayAgainFrom(double start, double time)
+        {
+            foreach (var entry in lifetimeEntries)
+                entry.PlayAgainFrom(start, time);
+        }
+
         private void onStartTimeChanged(OsuHitObject hitObject)
         {
             removeEntry(hitObject);

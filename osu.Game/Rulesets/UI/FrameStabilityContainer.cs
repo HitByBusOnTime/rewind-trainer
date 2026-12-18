@@ -72,6 +72,11 @@ namespace osu.Game.Rulesets.UI
         /// </summary>
         public static bool StrictClockJumpsInTests { get; set; }
 
+        /// <summary>
+        /// Going back by less than this while the music plays, in milliseconds, isn't a rewind.
+        /// </summary>
+        private const double least_step_back = 1;
+
         private readonly Stopwatch stopwatch = new Stopwatch();
 
         /// <summary>
@@ -148,7 +153,14 @@ namespace osu.Game.Rulesets.UI
                 state = PlaybackState.Valid;
             }
 
-            double proposedTime = referenceClock.CurrentTime;
+            double aimTime = referenceClock.CurrentTime;
+
+            // Rewind Trainer: music that plays doesn't go back. While its speed changes the time still can by a hair, as the audio offset is a share of the speed,
+            // and that counted as rewinding, which undid a note hit at that very moment.
+            if (parentGameplayClock?.IsRunning == true && !hasReplayAttached && aimTime < manualClock.CurrentTime && manualClock.CurrentTime - aimTime < least_step_back)
+                aimTime = manualClock.CurrentTime;
+
+            double proposedTime = aimTime;
 
             if (FrameStablePlayback)
                 // if we require frame stability, the proposed time will be adjusted to move at most one known
@@ -195,7 +207,7 @@ namespace osu.Game.Rulesets.UI
             if (state == PlaybackState.Valid && proposedTime != manualClock.CurrentTime)
                 direction = proposedTime >= manualClock.CurrentTime ? 1 : -1;
 
-            double timeBehind = Math.Abs(proposedTime - referenceClock.CurrentTime);
+            double timeBehind = Math.Abs(proposedTime - aimTime);
 
             isCatchingUp.Value = timeBehind > 200;
             waitingOnFrames.Value = hasReplayAttached && state == PlaybackState.NotValid;

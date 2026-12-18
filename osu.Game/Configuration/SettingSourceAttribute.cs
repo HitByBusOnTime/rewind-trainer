@@ -262,8 +262,13 @@ namespace osu.Game.Configuration
 
         private static IEnumerable<(SettingSourceAttribute, PropertyInfo)> getSettingsSourceProperties(Type type)
         {
+            string? hidden = type.GetCustomAttribute<HidesSettingAttribute>(true)?.Property;
+
             foreach (var property in type.GetProperties(BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance))
             {
+                if (property.Name == hidden)
+                    continue;
+
                 var attr = property.GetCustomAttribute<SettingSourceAttribute>(true);
 
                 if (attr == null)

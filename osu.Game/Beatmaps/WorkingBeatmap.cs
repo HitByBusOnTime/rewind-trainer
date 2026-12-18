@@ -312,6 +312,20 @@ namespace osu.Game.Beatmaps
                     token.ThrowIfCancellationRequested();
                     mod.ApplyToDifficulty(converted.Difficulty);
                 }
+
+                // Copies, as the map itself stays as it is without mods.
+                if (converted.PracticeParts.Count > 0 && converted is IBeatmapWithParts withParts)
+                {
+                    withParts.PracticeParts = converted.PracticeParts.Select(p =>
+                    {
+                        var difficulty = p.Difficulty.Clone();
+
+                        foreach (var mod in mods.OfType<IApplicableToDifficulty>())
+                            mod.ApplyToDifficulty(difficulty);
+
+                        return p with { Difficulty = difficulty };
+                    }).ToArray();
+                }
             }
 
             var processor = rulesetInstance.CreateBeatmapProcessor(converted);
@@ -328,7 +342,7 @@ namespace osu.Game.Beatmaps
             foreach (var obj in converted.HitObjects)
             {
                 token.ThrowIfCancellationRequested();
-                obj.ApplyDefaults(converted.ControlPointInfo, converted.Difficulty, token);
+                obj.ApplyDefaults(converted.ControlPointInfo, converted.DifficultyAt(obj.StartTime), token);
             }
 
             foreach (var mod in mods.OfType<IApplicableToHitObject>())

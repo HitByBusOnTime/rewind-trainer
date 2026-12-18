@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Game.Beatmaps;
@@ -30,6 +31,11 @@ namespace osu.Game.Rulesets.Mods
         public const string FILENAME = "practice-log.jsonl";
 
         /// <summary>
+        /// Every first try of every play, with when the map's notes are. Kept apart, as the game never reads it: only to look for what goes wrong in every game mode.
+        /// </summary>
+        public const string NOTES_FILENAME = "practice-notes.jsonl";
+
+        /// <summary>
         /// Lines still to be written. Something else reading the file can refuse a write, which then waits for the next one.
         /// </summary>
         private readonly List<string> unwritten = new List<string>();
@@ -38,6 +44,7 @@ namespace osu.Game.Rulesets.Mods
 
         private readonly Storage storage;
         private readonly IBeatmap beatmap;
+        private readonly string rulesetName;
         private readonly string id = Guid.NewGuid().ToString("N").Substring(0, 12);
 
         private readonly HashSet<HitObject> tried = new HashSet<HitObject>();
@@ -93,10 +100,16 @@ namespace osu.Game.Rulesets.Mods
 
         private double tryFrom = double.NegativeInfinity;
 
-        public PracticeLog(Storage storage, IBeatmap beatmap, Ruleset ruleset, IEnumerable<Mod> mods, bool speedsUp = false)
+        /// <summary>
+        /// Each first try: when, how early (-) or late (+) in real milliseconds if the mode has timing, 1 if missed, and the speed.
+        /// </summary>
+        private readonly List<object?[]> firstTryResults = new List<object?[]>();
+
+        public PracticeLog(Storage storage, IBeatmap beatmap, Ruleset ruleset, IEnumerable<Mod> mods, bool speedsUp = false, int? notesBetweenMisses = null)
         {
             this.storage = storage;
             this.beatmap = beatmap;
+            rulesetName = ruleset.ShortName;
             starts = beatmap.HitObjects.Select(h => h.StartTime).Distinct().Order().ToArray();
             lastStart = starts.LastOrDefault();
 
@@ -105,7 +118,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 5,
+                v = 20,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -120,6 +133,10 @@ namespace osu.Game.Rulesets.Mods
                 interval = roundOrNull(MeasuredMapSpeed.MedianInterval(starts)),
                 // Whether easy parts speed up.
                 speedsUp,
+                // How many notes there should be between misses.
+                between = notesBetweenMisses,
+                // Where each part of a map made of other maps comes from, so what happens counts there too.
+                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, pattern = p.Pattern?.ToString(), random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
             });
         }
 
@@ -153,12 +170,23 @@ namespace osu.Game.Rulesets.Mods
                 part.Tried++;
                 part.Speeds += speed;
 
-                if (HitEventExtensions.AffectsUnstableRate(hitObject, result.Type))
+                bool timed = HitEventExtensions.AffectsUnstableRate(hitObject, result.Type);
+
+                if (timed)
                     part.Offsets.Add(result.TimeOffset / speed);
+
+                // Notes and the ends of held ones, not ticks or bonuses.
+                if (result.Judgement.MaxResult.IsBasic())
+                    firstTryResults.Add(new object?[] { round(hitObject.StartTime), timed ? round(result.TimeOffset / speed) : null, result.IsHit ? 0 : 1, Math.Round(speed, 4) });
             }
 
             return true;
         }
+
+        /// <summary>
+        /// How long the next pause after a rewind is, if that changes (see <see cref="GetReadyPause"/>).
+        /// </summary>
+        public double? Hold { get; set; }
 
         /// <summary>
         /// Whether the whole map has been tried.
@@ -171,18 +199,22 @@ namespace osu.Game.Rulesets.Mods
         public bool IsNew(double time) => time > furthest;
 
         /// <param name="from">When the miss happened.</param>
-        /// <param name="missed">The time of what was missed.</param>
+        /// <param name="missed">The time of what was missed. When a note is clicked too early, that's later than <paramref name="from"/>.</param>
         /// <param name="to">Where it rewinds to.</param>
         /// <param name="speed">The speed it was played at.</param>
         /// <param name="first">Whether it was the first try in this play.</param>
         /// <param name="halfClean">The estimated speed of <see cref="StuckSpots.HalfCleanSpeed"/>, if a spot is being repeated.</param>
         /// <param name="repeating">Whether a spot was already being repeated.</param>
-        public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean, bool repeating)
+        /// <param name="onlyFirstNote">Whether it didn't count, as the first note after a rewind (see <see cref="FirstNote"/>).</param>
+        /// <param name="aim">How many notes it was meant to go back (see <see cref="RunUpChoice"/>). The song's start, long notes or a spot being repeated can make it another number.</param>
+        public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean, bool repeating, bool onlyFirstNote = false, int? aim = null)
         {
             // Raw facts only. What they say about how much time the player needs is worked out from this file afterwards, so that can change without changing the game.
             int hit = starts.Count(s => s >= tryFrom && s < missed);
             double gap = missed - starts.Where(s => s < missed).DefaultIfEmpty(missed).Max();
             tryFrom = to;
+
+            int run = starts.Count(s => s >= to && s < missed);
 
             rewinds++;
 
@@ -192,7 +224,27 @@ namespace osu.Game.Rulesets.Mods
                 partAt(missed).Missed++;
             }
 
-            write(new { t = "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating });
+            // What's practised after the map isn't part of the play, so it has names of its own.
+            write(new { t = ended ? "backRewind" : "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), run, aim, speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating, onlyFirstNote, hold = roundOrNull(Hold) });
+        }
+
+        /// <summary>
+        /// Something went wrong without missing a note, and the map played on (see <see cref="Slips"/>). It counts as a miss for how the notes went.
+        /// </summary>
+        /// <param name="from">When it happened.</param>
+        /// <param name="missed">The time of the note.</param>
+        /// <param name="speed">The speed it was played at.</param>
+        /// <param name="first">Whether it was the first try in this play.</param>
+        /// <param name="repeating">Whether a spot is being repeated.</param>
+        public void Slipped(double from, double missed, double speed, bool first, bool repeating)
+        {
+            if (first && !repeating)
+            {
+                firstMisses++;
+                partAt(missed).Missed++;
+            }
+
+            write(new { t = ended ? "backSlip" : "slip", id, real = round(seconds), from = round(from), missed = round(missed), speed, first, tried = firstTries, repeating });
         }
 
         /// <summary>
@@ -202,9 +254,44 @@ namespace osu.Game.Rulesets.Mods
             => write(new { t = "speed", id, real = round(seconds), at = round(at), speed, tried = firstTries });
 
         /// <summary>
+        /// The places which the map slows down for because of earlier plays, and the share of its speed there.
+        /// </summary>
+        public void SlowsDownAt(IEnumerable<(double start, double end, double share)> places)
+        {
+            double[][] all = places.Select(p => new[] { round(p.start), round(p.end), Math.Round(p.share, 3) }).ToArray();
+
+            if (all.Length > 0)
+                write(new { t = "hard", id, places = all });
+        }
+
+        /// <summary>
+        /// Call with the other maps whose plays counted, because they have a part in common with this one (see <see cref="SharedNotes"/>).
+        /// </summary>
+        public void Shares(IReadOnlyDictionary<string, SharedNotes> maps)
+        {
+            if (maps.Count > 0)
+                write(new { t = "shares", id, with = maps.Keys.ToArray() });
+        }
+
+        /// <summary>
+        /// How hard each note is next to the rest of the map (see <see cref="MeasuredMapSpeed.Demands"/>). With mods like Random that can't be told from the map later.
+        /// </summary>
+        /// <param name="demands">The demand of each note.</param>
+        /// <param name="effort">How much effort the whole map takes (see <see cref="MeasuredMapSpeed.Effort"/>), to compare it with other maps.</param>
+        /// <param name="rate">How fast the mods play it when the speed is 1.</param>
+        public void Demands(IEnumerable<double> demands, double? effort, double rate)
+            => write(new { t = "demands", id, effort = effort == null ? (double?)null : Math.Round(effort.Value, 3), rate, of = demands.Select(d => Math.Round(d, 2)).ToArray() });
+
+        /// <summary>
         /// A spot starts being repeated. Its intervals are between the starts of notes one after another, at the music's normal speed.
         /// </summary>
-        public void Stuck(double start, double end, double nextSpeed, double? halfClean, double fullSpeed)
+        /// <param name="start">Where each pass starts.</param>
+        /// <param name="end">Where each pass ends.</param>
+        /// <param name="nextSpeed">The speed of the next pass.</param>
+        /// <param name="halfClean">The <see cref="StuckSpots.HalfCleanSpeed"/>.</param>
+        /// <param name="fullSpeed">The <see cref="StuckSpots.FullSpeed"/>.</param>
+        /// <param name="later">Whether it's left early, to come back to after the map (<see cref="StuckSpots.ForLater"/>).</param>
+        public void Stuck(double start, double end, double nextSpeed, double? halfClean, double fullSpeed, bool? later = null)
         {
             var notes = starts.Where(s => s >= start && s < end).ToList();
             double? tightest = notes.Count < 2 ? null : notes.Zip(notes.Skip(1), (a, b) => b - a).Min();
@@ -222,30 +309,74 @@ namespace osu.Game.Rulesets.Mods
                 next = nextSpeed,
                 halfClean = percent(halfClean),
                 full = fullSpeed,
+                later,
             });
         }
 
         /// <summary>
+        /// A spot is left early. It counts as still to be learnt until <see cref="DoneComingBack"/> says otherwise, or a later play gets past it.
+        /// </summary>
+        public void Left(double start, double end)
+            => write(new { t = "left", id, real = round(seconds), start = round(start), end = round(end) });
+
+        /// <summary>
+        /// After the map, a spot that was left early is played again.
+        /// </summary>
+        public void CameBack(double start, double end, double nextSpeed, double? halfClean, double fullSpeed)
+        {
+            tryFrom = start;
+            write(new { t = "back", id, real = round(seconds), start = round(start), end = round(end), next = nextSpeed, halfClean = percent(halfClean), full = fullSpeed });
+        }
+
+        /// <summary>
+        /// That's enough of a spot that was come back to.
+        /// </summary>
+        public void DoneComingBack(double start, double end, bool learnt)
+            => write(new { t = "backDone", id, real = round(seconds), start = round(start), end = round(end), learnt });
+
+        /// <summary>
         /// A clean pass at a spot being repeated. The next speed is null once it's learnt and the map goes on.
         /// </summary>
-        public void Passed(double from, double? to, double speed, double? nextSpeed, double? halfClean)
+        /// <param name="from">How far it had got.</param>
+        /// <param name="to">Where the next pass starts.</param>
+        /// <param name="speed">The speed it was played at.</param>
+        /// <param name="nextSpeed">The speed of the next pass.</param>
+        /// <param name="halfClean">The estimated speed of <see cref="StuckSpots.HalfCleanSpeed"/>.</param>
+        /// <param name="inARow">How many clean passes in a row there have been at full speed.</param>
+        /// <param name="needed">How many the spot needs, if that was chosen (see <see cref="CleanPassChoice"/>).</param>
+        /// <param name="chance">How likely a clean pass at full speed was then.</param>
+        public void Passed(double from, double? to, double speed, double? nextSpeed, double? halfClean, int inARow, int? needed, double? chance)
         {
             tryFrom = to ?? from;
-            write(new { t = "clean", id, real = round(seconds), from = round(from), to = to == null ? (double?)null : round(to.Value), speed, next = nextSpeed, halfClean = percent(halfClean) });
+            write(new { t = ended ? "backClean" : "clean", id, real = round(seconds), from = round(from), to = to == null ? (double?)null : round(to.Value), speed, next = nextSpeed, halfClean = percent(halfClean), inARow, needed, chance = percent(chance) });
         }
 
         /// <param name="finished">Whether the map was played to its end.</param>
         /// <param name="mapSpeed">The <see cref="MeasuredMapSpeed.Estimate"/>, if easy parts were sped up.</param>
         /// <param name="topSpeed">The <see cref="MeasuredMapSpeed.KeptUp"/>, if easy parts were sped up.</param>
         /// <param name="usualSpeed">The <see cref="MeasuredMapSpeed.UsualSpeed"/>, if easy parts were sped up.</param>
-        public void End(bool finished, double? mapSpeed = null, double? topSpeed = null, double? usualSpeed = null)
+        /// <param name="predictedMisses">The <see cref="MeasuredMapSpeed.PredictedMisses"/>.</param>
+        /// <param name="misses">The <see cref="MeasuredMapSpeed.Misses"/> there really were.</param>
+        /// <param name="maps">The <see cref="PracticeMapSpeed.KeptUpOn"/> of a map made of parts of others.</param>
+        public void End(bool finished, double? mapSpeed = null, double? topSpeed = null, double? usualSpeed = null, double? predictedMisses = null, int? misses = null,
+                        IEnumerable<(string map, double speed, int notesBetweenMisses)>? maps = null)
         {
             if (ended)
                 return;
 
             ended = true;
 
-            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), usualSpeed = percent(usualSpeed), parts = parts.Select(p => describe(p.Key, p.Value)) });
+            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), usualSpeed = percent(usualSpeed), predictedMisses = roundOrNull(predictedMisses), misses, maps = maps?.Select(m => new { m.map, topSpeed = percent(m.speed), between = m.notesBetweenMisses }), hold = roundOrNull(Hold), parts = parts.Select(p => describe(p.Key, p.Value)) });
+
+            write(new
+            {
+                t = "notes",
+                id,
+                ruleset = rulesetName,
+                // When each note starts and ends, so what's around a try can be told: a held one, a pause, the rhythm changing.
+                objects = beatmap.HitObjects.Select(h => new[] { round(h.StartTime), round(h.GetEndTime()) }),
+                tries = firstTryResults,
+            }, NOTES_FILENAME);
         }
 
         private object describe(int index, Part part)
@@ -266,18 +397,27 @@ namespace osu.Game.Rulesets.Mods
             };
         }
 
-        private static double? percent(double? speed) => speed == null ? null : Math.Round(speed.Value, 3);
+        private static double? percent(double? speed) => speed == null ? null : Math.Round(speed.Value, 6);
 
         private static double? roundOrNull(double? value) => value == null ? null : round(value.Value);
 
         private static double round(double value) => Math.Round(value, 1);
 
-        private void write(object line)
+        private void write(object line, string file = FILENAME)
         {
             try
             {
                 lock (write_lock)
                 {
+                    if (file != FILENAME)
+                    {
+                        using (var notesStream = storage.GetStream(file, FileAccess.Write, FileMode.Append))
+                        using (var notesWriter = new StreamWriter(notesStream))
+                            notesWriter.Write(JsonConvert.SerializeObject(line, Formatting.None) + "\n");
+
+                        return;
+                    }
+
                     unwritten.Add(JsonConvert.SerializeObject(line, Formatting.None) + "\n");
 
                     using (var stream = storage.GetStream(FILENAME, FileAccess.Write, FileMode.Append))

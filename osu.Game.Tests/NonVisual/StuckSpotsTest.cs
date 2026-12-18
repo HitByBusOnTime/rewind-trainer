@@ -5,10 +5,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Beatmaps.Timing;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.Osu.Objects;
+using osuTK;
 
 namespace osu.Game.Tests.NonVisual
 {
@@ -16,6 +20,7 @@ namespace osu.Game.Tests.NonVisual
     /// Slowing down the spots a play gets stuck at: when it starts, how it speeds up again, and when the map goes on.
     /// </summary>
     [TestFixture]
+    [DefaultFloatingPointTolerance(0.0051)]
     public class StuckSpotsTest
     {
         /// <summary>
@@ -24,7 +29,7 @@ namespace osu.Game.Tests.NonVisual
         private static List<HitObject> circles() => Enumerable.Range(1, 20).Select(i => (HitObject)new HitCircle { StartTime = i * 1000 }).ToList();
 
         private static StuckSpots create(int rewinds = 3, double slow = 0.75, int clean = 2, List<HitObject>? objects = null, params BreakPeriod[] breaks)
-            => new StuckSpots(objects ?? circles(), breaks, 500, rewinds, slow, clean);
+            => new StuckSpots(objects ?? circles(), breaks, (missed, _) => missed - 500, rewinds, slow, clean);
 
         private static StuckSpots stuckAt(double time, int rewinds = 3, double slow = 0.75, int clean = 2)
         {
@@ -50,6 +55,51 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
+        /// What went wrong is what there is to practise, not holding a long note for seconds after it.
+        /// </summary>
+        /// <param name="missed">How long after the start of the long note what was missed is.</param>
+        /// <param name="judged">How long after its start that was noticed.</param>
+        [TestCase(0, 150)] // Its start.
+        [TestCase(0, 1500)] // Let go of on the way.
+        [TestCase(1200, 1300)] // Another note meanwhile.
+        [TestCase(-1, -1)] // Let go of at the wrong time.
+        public void TestDoesntWaitForTheEndOfALongNote(double missed, double judged)
+        {
+            var longNote = new Slider { StartTime = 3000, Path = new SliderPath(PathType.LINEAR, new[] { Vector2.Zero, new Vector2(100, 0) }), SliderVelocityMultiplier = 1 };
+            longNote.ApplyDefaults(new ControlPointInfo(), new BeatmapDifficulty());
+            longNote.RepeatCount = (int)Math.Ceiling(3000 / longNote.SpanDuration) - 1;
+
+            missed = missed < 0 ? longNote.EndTime : longNote.StartTime + missed;
+            judged = judged < 0 ? longNote.EndTime : longNote.StartTime + judged;
+
+            var objects = circles().Where(o => o.StartTime < 3000 || o.StartTime > 8000).Append(longNote).ToList();
+
+            // On its own there's nothing to practise.
+            var alone = create(objects: objects);
+            alone.IsOnlyHeld = o => o == longNote;
+
+            for (int i = 0; i < 20; i++)
+                Assert.That(alone.Missed(missed, judgedAt: judged), Is.Null);
+
+            Assert.That(alone.Repeating, Is.False);
+
+            objects.Add(new HitCircle { StartTime = 2800 });
+
+            foreach (bool held in new[] { true, false })
+            {
+                var spots = create(objects: objects);
+                spots.IsOnlyHeld = o => held && o == longNote;
+
+                for (int i = 0; i < 3; i++)
+                    spots.Missed(missed, judgedAt: judged);
+
+                Assert.That(spots.Repeating);
+                Assert.That(spots.Spot.start, Is.LessThan(longNote.StartTime));
+                Assert.That(spots.Spot.end, held ? Is.InRange(judged + 200, judged + 800) : Is.GreaterThan(longNote.EndTime));
+            }
+        }
+
+        /// <summary>
         /// For someone who keeps up 140%, a spot goes slower than that and back up to it, just as it does with 100% for others.
         /// </summary>
         [TestCase(true)]
@@ -58,7 +108,7 @@ namespace osu.Game.Tests.NonVisual
         {
             List<double> repeat(double own)
             {
-                var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), 500, 3, 0.75, 2, measureSpeed);
+                var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, measureSpeed);
                 var speeds = new List<double>();
 
                 for (int i = 0; i < 3; i++)
@@ -84,6 +134,312 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(fast, Is.EqualTo(normal.Select(s => s * 1.4)).Within(0.0051));
         }
 
+        /// <summary>
+        /// Someone who can play the spot clean at up to 80% of full speed, and not faster, isn't kept there for long.
+        /// </summary>
+        [TestCase(1.2)]
+        [TestCase(0.9)]
+        public void TestGoesOnWithWhatThePlayerCanDo(double own)
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, own, own);
+
+            double fastest = 0;
+            int passes = 0;
+
+            for (; passes < 100 && spots.Repeating; passes++)
+            {
+                if (spots.Speed <= own * 0.8)
+                {
+                    fastest = Math.Max(fastest, spots.Speed);
+                    spots.Played(5800);
+                }
+                else
+                    spots.Missed(5000);
+            }
+
+            Assert.That(spots.Repeating, Is.False);
+            Assert.That(passes, Is.InRange(15, 25));
+            Assert.That(spots.FullSpeed, Is.InRange(own * 0.65, own * 0.8 + 0.001), "two clean passes at what they could do");
+            Assert.That(fastest, Is.GreaterThan(own * 0.65));
+        }
+
+        /// <summary>
+        /// Small steps after a miss, bigger ones for every clean pass in a row.
+        /// </summary>
+        [Test]
+        public void TestStepsGrowWithCleanPasses()
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, 1.2, 1.2);
+
+            for (int i = 0; i < 4; i++)
+                spots.Missed(5000);
+
+            var speeds = new List<double> { spots.Speed };
+
+            while (spots.Speed < spots.FullSpeed)
+            {
+                spots.Played(5800);
+                speeds.Add(spots.Speed);
+            }
+
+            Assert.That(speeds[1] - speeds[0], Is.InRange(0.04, 0.09));
+            Assert.That(speeds[2] - speeds[1], Is.GreaterThan(speeds[1] - speeds[0]));
+            Assert.That(speeds, Has.Count.LessThanOrEqualTo(6));
+        }
+
+        /// <summary>
+        /// Slowing down makes no difference at a spot with only a few notes, so it's soon back.
+        /// </summary>
+        [Test]
+        public void TestShortSpotIsSoonBackAtFullSpeed()
+        {
+            Assert.That(shareOfTheWayBack(300), Is.EqualTo(shareOfTheWayBack(300, 0)).Within(0.02), "a long one goes in small steps");
+            Assert.That(shareOfTheWayBack(1000), Is.GreaterThan(0.95), "nothing but the run-up");
+            Assert.That(shareOfTheWayBack(600), Is.InRange(shareOfTheWayBack(300) + 0.1, shareOfTheWayBack(1000)));
+
+            static double shareOfTheWayBack(double interval, int runUp = 2)
+            {
+                var objects = Enumerable.Range(0, 60).Select(i => (HitObject)new HitCircle { StartTime = i * interval }).ToList();
+                double missed = objects.First(o => o.StartTime >= 4000).StartTime;
+                var spots = new StuckSpots(objects, Array.Empty<BreakPeriod>(), (time, _) => time - 1600, 3, 0.75, 2, true) { RunUpNotes = runUp };
+
+                for (int i = 0; i < 9; i++)
+                    spots.Missed(missed, ownSpeed: 1);
+
+                double slow = spots.Speed;
+                Assert.That(slow, Is.LessThan(spots.FullSpeed - 0.1));
+                spots.Played(spots.Spot.end);
+
+                return (spots.Speed - slow) / (spots.FullSpeed - slow);
+            }
+        }
+
+        private static StuckSpots forLater()
+            => new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true) { IsForLater = (_, _) => true };
+
+        private static void getStuck(StuckSpots spots, double time)
+        {
+            for (int i = 0; i < 3; i++)
+                spots.Missed(time, 1.2, 1.2);
+        }
+
+        /// <summary>
+        /// Left at the first clean pass after enough of them, whatever the speed, and gone on with after the map for about as many as it takes in one go.
+        /// </summary>
+        [Test]
+        public void TestLeftEarlyThenComeBackTo()
+        {
+            var spots = forLater();
+            getStuck(spots, 5000);
+            Assert.That(spots.Repeating);
+            Assert.That(spots.ForLater, Is.True);
+
+            for (int i = 0; i < 9; i++)
+                Assert.That(spots.Missed(5000), Is.Not.Null);
+
+            double speed = spots.Speed;
+            Assert.That(speed, Is.LessThan(1));
+            Assert.That(spots.Played(5800), Is.Null, "left at the first clean pass");
+            Assert.That(spots.Repeating, Is.False);
+            Assert.That(spots.WasLearnt, Is.False);
+            Assert.That(spots.LeftForLater, Is.EqualTo(1));
+
+            Assert.That(spots.ComeBack(), Is.EqualTo(spots.Spot.start));
+            Assert.That(spots.Repeating);
+            Assert.That(spots.ComingBack);
+            Assert.That(spots.LeftForLater, Is.Zero);
+            Assert.That(spots.Speed, Is.EqualTo(speed).Within(0.2), "goes on from what was measured");
+
+            int passes = 10;
+
+            for (; spots.Repeating; passes++)
+            {
+                if (passes % 2 == 0)
+                    spots.Missed(5000);
+                else
+                    spots.Played(5800);
+            }
+
+            Assert.That(passes, Is.InRange(15, 17));
+            Assert.That(spots.WasLearnt, Is.False);
+            Assert.That(spots.ComeBack(), Is.Null);
+        }
+
+        [Test]
+        public void TestNotLeftIfLearntBefore()
+        {
+            var spots = forLater();
+            getStuck(spots, 5000);
+
+            int passes = 0;
+            for (; spots.Repeating; passes++)
+                spots.Played(5800);
+
+            Assert.That(passes, Is.LessThanOrEqualTo(8));
+            Assert.That(spots.WasLearnt);
+            Assert.That(spots.LeftForLater, Is.Zero);
+            Assert.That(spots.ComeBack(), Is.Null);
+        }
+
+        /// <summary>
+        /// Only ever back in time, and a spot that was got stuck at again isn't come back to twice.
+        /// </summary>
+        [Test]
+        public void TestComesBackToTheLatestFirst()
+        {
+            var spots = forLater();
+
+            foreach (double time in new[] { 5000, 12000, 5000 })
+            {
+                getStuck(spots, time);
+                for (int i = 0; i < 9; i++)
+                    spots.Missed(time);
+                spots.Played(time + 800);
+            }
+
+            Assert.That(spots.LeftForLater, Is.EqualTo(2));
+            double? first = spots.ComeBack();
+            Assert.That(first, Is.InRange(11000, 12000));
+
+            while (spots.Repeating)
+                spots.Played(12800);
+
+            Assert.That(spots.ComeBack(), Is.InRange(4000, 5000));
+        }
+
+        /// <summary>
+        /// Without a speed of their own the map always plays at normal speed, and there the spots have to be learnt at that.
+        /// </summary>
+        [Test]
+        public void TestNeverLeftWithoutAnOwnSpeed()
+        {
+            var spots = forLater();
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000);
+
+            Assert.That(spots.ForLater, Is.Null);
+
+            for (int i = 0; i < 9; i++)
+                spots.Missed(5000);
+
+            Assert.That(spots.Played(5800), Is.Not.Null);
+        }
+
+        [Test]
+        public void TestUnfinishedPlaceIsRepeatedAtTheFirstMiss()
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 5, 0.75, 2, true) { IsUnfinishedPlace = time => time == 5000, IsHardPlace = _ => true };
+
+            spots.Missed(3000, 1.2, 1.2);
+            Assert.That(spots.Repeating, Is.False);
+            spots.Missed(5000, 1.2, 1.2);
+            Assert.That(spots.Repeating);
+        }
+
+        /// <summary>
+        /// Once five misses in a row at full speed were needed to slow down at all, and eleven more to get slow enough. One can be just a slip.
+        /// </summary>
+        [TestCase(1.2)]
+        [TestCase(0.9)]
+        public void TestEveryMissInARowSlowsDownMore(double own)
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, own, own);
+
+            for (int i = 0; i < 20 && spots.Speed < spots.FullSpeed; i++)
+                spots.Played(5800);
+
+            Assert.That(spots.Speed, Is.EqualTo(own));
+
+            spots.Missed(5000);
+            Assert.That(spots.Speed, Is.EqualTo(own), "one miss can be just a slip");
+
+            double last = spots.Speed;
+
+            for (int miss = 2; miss <= 5; miss++)
+            {
+                spots.Missed(5000);
+                Assert.That(spots.Speed, Is.LessThanOrEqualTo(last - 0.02 * (miss - 1) * own + 0.011), $"miss {miss}");
+                last = spots.Speed;
+            }
+
+            Assert.That(last, Is.InRange(StuckSpots.SLOWEST_SPEED, own * 0.82));
+        }
+
+        /// <summary>
+        /// One lucky pass at full speed used to keep that the goal for as long as it took, which was 81 tries once.
+        /// </summary>
+        [TestCase(1.2)]
+        [TestCase(0.86)]
+        public void TestLuckyPassDoesntKeepFullSpeedTheGoal(double own)
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, own, own);
+
+            bool lucky = false;
+            int passes = 0;
+
+            for (; passes < 100 && spots.Repeating; passes++)
+            {
+                if (spots.Speed <= own * 0.8 || (!lucky && spots.Speed >= own - 0.001))
+                {
+                    lucky |= spots.Speed >= own - 0.001;
+                    spots.Played(5800);
+                }
+                else
+                    spots.Missed(5000);
+            }
+
+            Assert.That(spots.Repeating, Is.False);
+            Assert.That(passes, Is.LessThanOrEqualTo(30));
+        }
+
+        [Test]
+        public void TestPlaceFromEarlierPlaysIsRepeatedSooner()
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 5, 0.75, 2, true) { IsHardPlace = time => time == 5000 };
+
+            spots.Missed(3000, 1.2, 1.2);
+            spots.Missed(3000, 1.2, 1.2);
+            spots.Missed(5000, 1.2, 1.2);
+            Assert.That(spots.Repeating, Is.False);
+
+            spots.Missed(5000, 1.2, 1.2);
+            Assert.That(spots.Repeating);
+            Assert.That(spots.FullSpeed, Is.EqualTo(1.2));
+        }
+
+        [Test]
+        public void TestNormalSpeedStaysTheGoalWithoutAnOwnSpeed()
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000);
+
+            for (int i = 0; i < 100; i++)
+            {
+                if (spots.Speed <= 0.8)
+                    spots.Played(5800);
+                else
+                    spots.Missed(5000);
+            }
+
+            Assert.That(spots.Repeating);
+            Assert.That(spots.FullSpeed, Is.EqualTo(1));
+        }
+
         [Test]
         public void TestFullSpeedIsNoFasterThanThePlayerCameThereOrKeepsUp()
         {
@@ -102,8 +458,8 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.FullSpeed, Is.EqualTo(1.3));
         }
 
-        [TestCase(1.2, 0.5)]
-        [TestCase(1, 0.5)]
+        [TestCase(1.2, 0.01)]
+        [TestCase(1, 0.01)]
         [TestCase(null, 1)]
         public void TestFullSpeedComesDownIfItStaysTooHard(double? own, double lowest)
         {
@@ -123,7 +479,7 @@ namespace osu.Game.Tests.NonVisual
 
             Assert.That(spots.Repeating);
             Assert.That(spots.FullSpeed, Is.EqualTo(lowest));
-            Assert.That(spots.Speed, Is.InRange(0.5, 1));
+            Assert.That(spots.Speed, Is.InRange(0.01, 1));
         }
 
         [Test]
@@ -182,6 +538,94 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.Speed, Is.EqualTo(1));
         }
 
+        /// <summary>
+        /// The spot stays where it is, whatever comes up from before it.
+        /// </summary>
+        [Test]
+        public void TestStartStaysWhereItIs()
+        {
+            var spots = stuckAt(5000);
+            double speed = spots.Speed;
+
+            for (int i = 0; i < 5; i++)
+                Assert.That(spots.Missed(4000), Is.EqualTo(4500));
+
+            Assert.That(spots.Spot.start, Is.EqualTo(4500));
+            Assert.That(spots.Speed, Is.EqualTo(speed));
+        }
+
+        /// <summary>
+        /// Something long that was let go of inside the spot has to be held from its start again.
+        /// </summary>
+        [Test]
+        public void TestLongObjectFromBeforeTheSpotIsPlayedFromItsStart()
+        {
+            var slider = new Slider { StartTime = 4100, Path = new SliderPath(PathType.LINEAR, new[] { Vector2.Zero, new Vector2(100, 0) }) };
+            slider.ApplyDefaults(new ControlPointInfo(), new BeatmapDifficulty());
+            Assert.That(slider.EndTime, Is.InRange(4600, 4990));
+
+            var spots = create(objects: circles().Append(slider).OrderBy(o => o.StartTime).ToList());
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000);
+
+            Assert.That(spots.Spot.start, Is.EqualTo(4500));
+            Assert.That(spots.Missed(4600), Is.EqualTo(3600));
+            Assert.That(spots.Spot.start, Is.EqualTo(3600));
+        }
+
+        /// <summary>
+        /// Missing a note while something long is held elsewhere isn't missing the long one.
+        /// </summary>
+        [Test]
+        public void TestNoteDuringALongOne()
+        {
+            var longNote = new Slider { StartTime = 4100, Path = new SliderPath(PathType.LINEAR, new[] { Vector2.Zero, new Vector2(100, 0) }) };
+            longNote.ApplyDefaults(new ControlPointInfo(), new BeatmapDifficulty());
+            longNote.RepeatCount = (int)Math.Ceiling(3000 / longNote.SpanDuration) - 1;
+
+            var spots = create(objects: circles().Append(longNote).OrderBy(o => o.StartTime).ToList());
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(6000);
+
+            Assert.That(spots.Spot.start, Is.EqualTo(5500));
+            Assert.That(spots.Missed(6000), Is.EqualTo(5500));
+        }
+
+        /// <summary>
+        /// Missing the first note after a rewind changes nothing: not the speed, not the clean passes so far, and it doesn't make a spot either.
+        /// </summary>
+        [Test]
+        public void TestMissThatDoesntCount([Values] bool measureSpeed)
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 2500, 3, 0.75, 2, measureSpeed);
+
+            for (int i = 0; i < 10; i++)
+                Assert.That(spots.Missed(10000, 1, 1, counts: false), Is.Null);
+
+            Assert.That(spots.Repeating, Is.False);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(10000, 1, 1);
+
+            Assert.That(spots.Repeating);
+
+            for (int pass = 0; spots.Repeating; pass++)
+            {
+                Assert.That(pass, Is.LessThan(30));
+                var before = (spots.Speed, spots.CleanPasses, spots.HalfCleanSpeed, spots.FullSpeed);
+
+                for (int i = 0; i < 4; i++)
+                    Assert.That(spots.Missed(8000, spots.Speed, 1, counts: false), Is.EqualTo(7500));
+
+                Assert.That((spots.Speed, spots.CleanPasses, spots.HalfCleanSpeed, spots.FullSpeed), Is.EqualTo(before));
+                spots.Played(20000);
+            }
+
+            Assert.That(spots.WasLearnt);
+        }
+
         [Test]
         public void TestMissAtFullSpeedStartsTheCleanPassesAgain()
         {
@@ -201,24 +645,73 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.Repeating, Is.False);
         }
 
+        /// <summary>
+        /// Each spot gets its own number of clean passes once it's back at full speed. A miss there can make it less, but never more.
+        /// </summary>
         [Test]
-        public void TestStillStuckGetsSlowerButNeverBelowHalfSpeed()
+        public void TestCleanPassesAreChosenForTheSpot()
+        {
+            var chosen = new HashSet<int>();
+
+            for (int seed = 0; seed < 40; seed++)
+            {
+                var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true) { CleanPassChoice = new CleanPassChoice(1250, new Random(seed)) };
+
+                for (int i = 0; i < 3; i++)
+                    spots.Missed(5000, 1, 1);
+
+                while (spots.Speed < spots.FullSpeed)
+                    Assert.That(spots.Played(5800), Is.Not.Null, "not before it's back at full speed");
+
+                int needed = spots.CleanPassesNeeded;
+                chosen.Add(needed);
+                Assert.That(needed, Is.InRange(1, CleanPassChoice.MOST));
+
+                if (needed > 1)
+                {
+                    Assert.That(spots.Played(5800), Is.Not.Null);
+                    Assert.That(spots.CleanPassesNeeded, Is.EqualTo(needed), "it doesn't change while it goes well");
+                    Assert.That(spots.CleanPassesSoFar, Is.EqualTo(1));
+                }
+
+                spots.Missed(5000, 1, 1);
+                Assert.That(spots.CleanPasses, Is.Zero);
+
+                while (spots.Speed < spots.FullSpeed)
+                    spots.Played(5800);
+
+                Assert.That(spots.CleanPassesNeeded, Is.LessThanOrEqualTo(needed));
+                needed = spots.CleanPassesNeeded;
+
+                for (int i = 1; i < needed; i++)
+                    Assert.That(spots.Played(5800), Is.Not.Null);
+
+                Assert.That(spots.Played(5800), Is.Null);
+                Assert.That(spots.CleanPassesSoFar, Is.EqualTo(needed), "for the record");
+                Assert.That(spots.Repeating, Is.False);
+            }
+
+            Assert.That(chosen, Has.Count.GreaterThan(2));
+        }
+
+        [Test]
+        public void TestStillStuckGetsSlowerButNeverBelowOnePercent()
         {
             var spots = stuckAt(5000);
             var speeds = new List<double>();
 
-            for (int i = 0; i < 30; i++)
+            for (int i = 0; i < 60; i++)
             {
                 spots.Missed(5000);
                 if (speeds.LastOrDefault() != spots.Speed)
                     speeds.Add(spots.Speed);
             }
 
-            Assert.That(speeds, Is.EqualTo(new[] { 0.75, 0.65, 0.55, 0.5 }));
+            Assert.That(speeds, Is.EqualTo(new[] { 0.75, 0.65, 0.55, 0.45, 0.35, 0.25, 0.15, 0.05, 0.01 }));
 
             // And one clean pass is enough to get faster again, however long it was stuck for.
             spots.Played(5500);
-            Assert.That(spots.Speed, Is.EqualTo(0.55));
+            Assert.That(spots.Speed, Is.EqualTo(0.05));
         }
 
         [Test]
@@ -248,6 +741,32 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.FromStartOfLearnt(5200), Is.EqualTo(4500));
             Assert.That(spots.FromStartOfLearnt(5600), Is.EqualTo(5600), "after the spot");
             Assert.That(spots.FromStartOfLearnt(3000), Is.EqualTo(3000), "before the spot");
+        }
+
+        /// <summary>
+        /// The last notes of one part and the first of the next can be close together, but what was practised before has nothing to do with what comes after.
+        /// </summary>
+        [Test]
+        public void TestSpotStaysInItsPart()
+        {
+            // The first part has the notes up to 5 s.
+            var spots = create(rewinds: 2, clean: 1);
+            spots.IsSamePart = (a, b) => a < 5500 == b < 5500;
+
+            Assert.That(spots.Missed(5000), Is.Null);
+            Assert.That(spots.Missed(6000), Is.Null);
+            Assert.That(spots.Repeating, Is.False, "one miss in each part");
+
+            Assert.That(spots.Missed(5000), Is.EqualTo(4500));
+            Assert.That(spots.Repeating);
+
+            while (spots.Repeating)
+                spots.Played(spots.Spot.end);
+
+            Assert.That(spots.FromStartOfLearnt(4800), Is.EqualTo(4500), "in the part");
+            Assert.That(spots.FromStartOfLearnt(5200), Is.EqualTo(5200), "before the first note of the next one");
+
+            Assert.That(spots.Missed(6000), Is.EqualTo(5500), "not back to what was learnt");
         }
 
         [Test]

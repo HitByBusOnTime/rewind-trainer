@@ -75,10 +75,8 @@ namespace osu.Game.Beatmaps
 
             // An interpolating clock is used to ensure precise time values even when the host audio subsystem is not reporting
             // high precision times (on windows there's generally only 5-10ms reporting intervals, as an example).
-            interpolatedTrack = new InterpolatingFramedClock(decoupledTrack)
-            {
-                DriftRecoveryHalfLife = 80,
-            };
+            interpolatedTrack = new InterpolatingFramedClock(decoupledTrack);
+            followTrack();
 
             if (applyOffsets)
             {
@@ -165,10 +163,30 @@ namespace osu.Game.Beatmaps
         {
             base.Update();
 
+            smoothTime = interpolatedTrack.IsRunning && interpolatedTrack.IsInterpolating ? smoothTime + Time.Elapsed : 0;
+            followTrack();
+
             finalClockSource.ProcessFrame();
 
             if (Clock.ElapsedFrameTime != 0)
                 IsRewinding = Clock.ElapsedFrameTime < 0;
+        }
+
+        /// <summary>
+        /// Rewind Trainer: how long the track has been playing on without a break, in real milliseconds.
+        /// </summary>
+        private double smoothTime;
+
+        /// <summary>
+        /// Rewind Trainer: sets how closely to follow the time the track says it's at. That only moves every few milliseconds, and sometimes stands still for longer,
+        /// so following it closely all the time made everything move unevenly. It's only needed at first, to find out where the track is. From then on, small differences can wait.
+        /// </summary>
+        private void followTrack()
+        {
+            double settled = Math.Clamp(smoothTime / 1000, 0, 1);
+
+            interpolatedTrack.DriftRecoveryHalfLife = 80 + settled * 220;
+            interpolatedTrack.AllowableErrorMilliseconds = (2 + settled * 4) * 1000 / 60;
         }
 
         public double TotalAppliedOffset
@@ -220,6 +238,10 @@ namespace osu.Game.Beatmaps
             }
 
             bool success = decoupledTrack.Seek(position - TotalAppliedOffset);
+
+            smoothTime = 0;
+            followTrack();
+
             finalClockSource.ProcessFrame();
 
             return success;

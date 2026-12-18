@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 #nullable disable
@@ -284,7 +284,7 @@ namespace osu.Game.Rulesets.UI
                 var result = judgedEntries.Peek().Result;
                 Debug.Assert(result?.RawTime != null);
 
-                if (Time.Current >= result.RawTime.Value)
+                if (Time.Current >= result.UndoneBefore.Value)
                     break;
 
                 revertResult(judgedEntries.Pop());
@@ -500,7 +500,93 @@ namespace osu.Game.Rulesets.UI
             entry.OnRevertResult();
 
             result.Reset();
+
+            // Something hit so early that it had gone by now has to be there again. So does what an earlier rewind had hidden.
+            if (hiddenEntries.Remove(entry) || entry.LifetimeEnd <= Time.Current)
+                entry.LifetimeEnd = double.MaxValue;
         }
+
+        /// <summary>
+        /// Rewind Trainer: how far from where a rewind goes back to its results are undone or kept, as the clock can be a little off.
+        /// </summary>
+        private const double undo_margin = 5;
+
+        /// <summary>
+        /// Rewind Trainer: anything that was gone for this long at the time a rewind goes back to doesn't have to be hidden.
+        /// </summary>
+        private const double long_gone = 1000;
+
+        /// <summary>
+        /// Rewind Trainer: objects from before the place to play on from, which never show until their result is undone.
+        /// </summary>
+        private readonly HashSet<HitObjectLifetimeEntry> hiddenEntries = new HashSet<HitObjectLifetimeEntry>();
+
+        /// <summary>
+        /// Rewind Trainer: decides what going back undoes by where each object is in the map. By default it's when it was judged, so an object hit early would stay hit although it comes
+        /// after the place to play on from, like a slider that goes on by itself, and one hit late would be back although it comes before.
+        /// </summary>
+        /// <param name="start">Objects from here on are played again. Ones which are done by then stay done, and don't show any more.</param>
+        /// <param name="time">The time which is gone back to, no later than <paramref name="start"/>.</param>
+        /// <param name="isOnlyHeld">Whether there's nothing to do for an object but hold a key once it has started. If it was done, it stays so although <paramref name="start"/> is inside it.</param>
+        internal void PlayAgainFrom(double start, double time, Func<HitObject, bool> isOnlyHeld)
+        {
+            foreach (var nested in nestedPlayfields)
+                nested.PlayAgainFrom(start, time, isOnlyHeld);
+
+            foreach (var entry in entryManager.TopLevelEntries)
+            {
+                if (entry.HitObject.StartTime >= start)
+                    undoBefore(entry, judged => Math.Max(judged, time + undo_margin));
+                else if (IsDoneBefore(entry, start, isOnlyHeld))
+                {
+                    // Wherever the clock ends up. A new speed moves it, by more than any small margin with a large audio offset, and what came back then was missed straight away.
+                    // It also mustn't show for a single frame, as it would stay then, waiting to be hit by itself.
+                    undoBefore(entry, _ => double.NegativeInfinity);
+
+                    if (entry.LifetimeEnd > time - long_gone)
+                    {
+                        hiddenEntries.Add(entry);
+                        entry.LifetimeEnd = entry.LifetimeStart;
+                    }
+                }
+                else
+                    undoBefore(entry, judged => judged);
+            }
+
+            // Results are undone from the top, so the ones to keep have to be below the ones to undo.
+            var ordered = judgedEntries.Reverse().OrderBy(e => e.Result.UndoneBefore).ToList();
+
+            judgedEntries.Clear();
+
+            foreach (var entry in ordered)
+                judgedEntries.Push(entry);
+
+            OnPlayAgainFrom(start, time);
+
+            static void undoBefore(HitObjectLifetimeEntry entry, Func<double, double> change)
+            {
+                if (entry.Judged)
+                    entry.Result.UndoneBefore = change(entry.Result.RawTime.Value);
+
+                foreach (var nested in entry.NestedEntries)
+                    undoBefore(nested, change);
+            }
+        }
+
+        /// <summary>
+        /// Rewind Trainer: called when a rewind goes back to a time, for anything shown that belongs to objects which stay done.
+        /// </summary>
+        /// <param name="start">Objects from here on are played again.</param>
+        /// <param name="time">The time which is gone back to, no later than <paramref name="start"/>.</param>
+        protected virtual void OnPlayAgainFrom(double start, double time)
+        {
+        }
+
+        /// <summary>
+        /// Rewind Trainer: whether an object ends before a time, or is only held by then, and has nothing left to judge.
+        /// </summary>
+        internal static bool IsDoneBefore(HitObjectLifetimeEntry entry, double time, Func<HitObject, bool> isOnlyHeld)
+            => entry.HitObject.StartTime < time && (entry.HitObject.GetEndTime() <= time || isOnlyHeld(entry.HitObject)) && entry.AllJudged;
 
         #region Editor logic
 

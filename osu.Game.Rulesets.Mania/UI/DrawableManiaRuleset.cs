@@ -1,7 +1,8 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Audio.Track;
@@ -10,6 +11,7 @@ using osu.Framework.Extensions.IEnumerableExtensions;
 using osu.Framework.Extensions.ObjectExtensions;
 using osu.Framework.Input;
 using osu.Framework.Threading;
+using osu.Framework.Utils;
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Input.Handlers;
@@ -164,15 +166,34 @@ namespace osu.Game.Rulesets.Mania.UI
             pendingSkinChange = null;
         }
 
+        /// <summary>
+        /// Rewind Trainer: how long it takes the notes to move half of the way to where they belong at another speed, in real milliseconds.
+        /// </summary>
+        private const double glide_half_time = 150;
+
+        /// <summary>
+        /// Rewind Trainer: the speed that the notes are spaced for. They're closer together the faster the music is, so as that changed, all of them jumped.
+        /// With a change at every note it looked like stuttering, so this follows the speed smoothly. They still reach the bottom just when they have to be hit.
+        /// </summary>
+        private double? shownSpeed;
+
+        private long lastUpdate;
+
         private void updateTimeRange()
         {
+            double speed = speedAdjustmentTrack.AggregateTempo.Value * speedAdjustmentTrack.AggregateFrequency.Value;
+
+            // In real time, as the music also stops and goes back.
+            shownSpeed = shownSpeed == null ? speed : Interpolation.DampContinuously(shownSpeed.Value, speed, glide_half_time, Stopwatch.GetElapsedTime(lastUpdate).TotalMilliseconds);
+            lastUpdate = Stopwatch.GetTimestamp();
+
             const float length_to_default_hit_position = 768 - LegacyManiaSkinConfiguration.DEFAULT_HIT_POSITION;
             float lengthToHitPosition = 768 - hitPosition;
 
             // This scaling factor preserves the scroll speed as the scroll length varies from changes to the hit position.
             float scale = lengthToHitPosition / length_to_default_hit_position;
 
-            TimeRange.Value = TargetTimeRange * speedAdjustmentTrack.AggregateTempo.Value * speedAdjustmentTrack.AggregateFrequency.Value * scale;
+            TimeRange.Value = TargetTimeRange * shownSpeed.Value * scale;
         }
 
         /// <summary>

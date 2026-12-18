@@ -83,7 +83,7 @@ namespace osu.Game.Skinning
 
             Debug.Assert(ParentSource != null);
 
-            foreach (var source in ParentSource.AllSources)
+            foreach (var source in SkinsToTransform)
             {
                 switch (source)
                 {
@@ -110,6 +110,11 @@ namespace osu.Game.Skinning
 
             SetSources(sources);
         }
+
+        /// <summary>
+        /// The skins to see as this ruleset does: the parent's.
+        /// </summary>
+        protected virtual IEnumerable<ISkin> SkinsToTransform => ParentSource.AllSources;
 
         protected ISkin GetRulesetTransformedSkin(ISkin skin)
         {

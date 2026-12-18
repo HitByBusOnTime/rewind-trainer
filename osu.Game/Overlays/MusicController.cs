@@ -343,6 +343,43 @@ namespace osu.Game.Overlays
             Scheduler.AddDelayed(duckOperation.Dispose, delayUntilRestore);
         }
 
+        /// <summary>
+        /// Rewind Trainer: fades out the current track, then stops it.
+        /// </summary>
+        /// <param name="duration">How long that takes, in milliseconds.</param>
+        /// <param name="stopped">Called once it has stopped.</param>
+        /// <returns>A <see cref="IDisposable"/> which lets the track play on if it hasn't stopped yet. It has to be disposed before anything else uses the track.</returns>
+        public IDisposable FadeOutAndStop(double duration, Action? stopped = null)
+        {
+            var track = CurrentTrack;
+
+            var fade = Duck(new DuckParameters
+            {
+                DuckVolumeTo = 0,
+                DuckCutoffTo = AudioFilter.MAX_LOWPASS_CUTOFF,
+                DuckDuration = duration,
+                DuckEasing = Easing.None,
+                RestoreDuration = 0,
+            });
+
+            var stop = Scheduler.AddDelayed(() =>
+            {
+                if (track == CurrentTrack)
+                {
+                    Stop();
+                    stopped?.Invoke();
+                }
+
+                fade.Dispose();
+            }, duration);
+
+            return new InvokeOnDisposal(() =>
+            {
+                stop.Cancel();
+                fade.Dispose();
+            });
+        }
+
         private bool next(bool allowProtectedTracks)
         {
             if (beatmap.Disabled || !AllowTrackControl.Value)

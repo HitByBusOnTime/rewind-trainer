@@ -162,7 +162,7 @@ namespace osu.Game.Beatmaps.Formats
             if (hitObject is IHasSliderVelocity hasSliderVelocity)
                 hasSliderVelocity.SliderVelocityMultiplier = difficultyControlPoint.SliderVelocity;
 
-            hitObject.ApplyDefaults(beatmap.ControlPointInfo, beatmap.Difficulty);
+            hitObject.ApplyDefaults(beatmap.ControlPointInfo, beatmap.DifficultyAt(hitObject.StartTime));
         }
 
         private void applySamples(HitObject hitObject)
@@ -225,6 +225,16 @@ namespace osu.Game.Beatmaps.Formats
                     handleDifficulty(line);
                     return;
 
+                case Section.Practice:
+                    beatmap.PracticeParts = beatmap.PracticeParts.Append(PracticePart.Decode(line)).ToArray();
+                    return;
+
+                case Section.Modes:
+                    beatmap.ModeBeatmaps = beatmap.ModeBeatmaps.Append(decodeMode(line)).ToArray();
+                    // Played in the mode that switches between the others.
+                    beatmap.BeatmapInfo.Ruleset = RulesetStore?.GetRuleset(Rulesets.AllModes.AllModesRuleset.SHORT_NAME) ?? beatmap.BeatmapInfo.Ruleset;
+                    return;
+
                 case Section.Events:
                     handleEvent(line);
                     return;
@@ -239,6 +249,15 @@ namespace osu.Game.Beatmaps.Formats
             }
 
             base.ParseLine(beatmap, section, line, isPrimaryStream);
+        }
+
+        /// <summary>
+        /// A whole map for one game mode, written in a single line.
+        /// </summary>
+        private static Beatmap decodeMode(string line)
+        {
+            using var reader = new LineBufferedReader(new MemoryStream(Convert.FromBase64String(line.Replace('-', '+').Replace('_', '/'))));
+            return Decoder.GetDecoder<Beatmap>(reader).Decode(reader);
         }
 
         private void handleGeneral(string line)
@@ -605,7 +624,7 @@ namespace osu.Game.Beatmaps.Formats
         private void handleHitObject(string line)
         {
             var obj = parser.Parse(line);
-            obj.ApplyDefaults(beatmap.ControlPointInfo, beatmap.Difficulty);
+            obj.ApplyDefaults(beatmap.ControlPointInfo, beatmap.DifficultyAt(obj.StartTime));
 
             beatmap.HitObjects.Add(obj);
         }

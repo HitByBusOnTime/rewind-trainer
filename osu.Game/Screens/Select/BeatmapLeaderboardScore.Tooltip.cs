@@ -136,6 +136,10 @@ namespace osu.Game.Screens.Select
                         if (ModRewind.RewindsIn(value) is int rewinds)
                             generalStatistics.Add(new StatisticRow("Rewinds", rewinds.ToLocalisableString("N0")));
 
+                        // How fast it was, which the score is multiplied by.
+                        if (ModRewind.TopSpeedIn(value) is double topSpeed)
+                            generalStatistics.Add(new StatisticRow("Top Speed", $"{topSpeed * 100:0}%"));
+
                         generalStatistics.Add(Empty().With(d => d.Height = 20));
                         generalStatistics.Add(new StatisticRow(ModSelectOverlayStrings.ScoreMultiplier, ModUtils.FormatScoreMultiplier(multiplier)));
 

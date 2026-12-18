@@ -10,7 +10,7 @@ namespace osu.Game.Rulesets.Taiko.Mods
     {
         public override string Name => "Rewind on Not SS";
         public override string Acronym => "RS";
-        public override LocalisableString Description => "Rewinds half a second before anything that isn't perfect.";
+        public override LocalisableString Description => "Goes back a few notes when anything isn't perfect, so you can try again.";
 
         // The drumroll check runs first: it keeps track of every tick.
         public override bool ShouldRewind(JudgementResult result) => DrumRollWasSkipped(result) || CostsSS(result);

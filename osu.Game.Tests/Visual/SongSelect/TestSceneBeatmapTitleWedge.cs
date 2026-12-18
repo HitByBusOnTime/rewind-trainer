@@ -19,6 +19,7 @@ using osu.Framework.Testing;
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Beatmaps.Drawables;
+using osu.Game.Extensions;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Online.API;
 using osu.Game.Online.API.Requests;
@@ -83,7 +84,7 @@ namespace osu.Game.Tests.Visual.SongSelect
 
             AddWaitStep("wait for select", 3);
 
-            foreach (var rulesetInfo in rulesets.AvailableRulesets)
+            foreach (var rulesetInfo in rulesets.AvailableRulesets.Where(r => r.IsLegacyRuleset()))
             {
                 var testBeatmap = createTestBeatmapFromRuleset(rulesetInfo);
 
@@ -272,7 +273,7 @@ namespace osu.Game.Tests.Visual.SongSelect
         {
             AddStep("select heavy beatmap", () => Beatmap.Value = new HeavyWorkingBeatmap(Audio));
 
-            foreach (var rulesetInfo in rulesets.AvailableRulesets)
+            foreach (var rulesetInfo in rulesets.AvailableRulesets.Where(r => r.IsLegacyRuleset()))
                 setRuleset(rulesetInfo);
         }
 

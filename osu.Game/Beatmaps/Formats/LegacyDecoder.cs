@@ -183,6 +183,8 @@ namespace osu.Game.Beatmaps.Formats
             Fonts,
             CatchTheBeat,
             Mania,
+            Practice,
+            Modes,
         }
 
         internal class LegacySampleControlPoint : SampleControlPoint, IEquatable<LegacySampleControlPoint>

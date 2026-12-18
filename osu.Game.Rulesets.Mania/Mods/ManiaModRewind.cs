@@ -194,17 +194,21 @@ namespace osu.Game.Rulesets.Mania.Mods
 
         protected override int? LaneOf(HitObject hitObject) => (hitObject as ManiaHitObject)?.Column;
 
+        protected override bool IsOnlyHeld(HitObject hitObject) => hitObject is HoldNote;
+
         /// <summary>
         /// Letting go of a hold note too early breaks the hold. The game records that on the hold's body as a bonus-style result,
         /// then only caps the end of the note at a 50, or misses it once the note is over, so on its own it rewinds late or never.
         /// </summary>
         protected static bool HoldBroken(JudgementResult result) => result.HitObject is HoldNoteBody && !result.IsHit;
 
+        protected override bool IsSlip(JudgementResult result) => !IsMiss(result) && !HoldBroken(result);
+
         /// <summary>
         /// Lights animate on game time. Letting go of a key as the song rewinds schedules its "light off" at a moment
         /// the song has just gone back past, so it stayed lit until that moment came round again.
         /// This finishes those for the light under every key that isn't held, and for the glow classic-style skins add to the
-        /// column while a long note is held (no long note can be held at the moment a rewind lands or resumes).
+        /// column while a long note is held (no long note is held at the moment a rewind lands or resumes: one it lands in the middle of is either done or starts again).
         /// </summary>
         protected override void OnRewindSettled(DrawableRuleset<ManiaHitObject> drawableRuleset)
         {

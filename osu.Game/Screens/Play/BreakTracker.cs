@@ -27,6 +27,11 @@ namespace osu.Game.Screens.Play
 
         public readonly Bindable<Period?> CurrentPeriod = new Bindable<Period?>();
 
+        /// <summary>
+        /// Rewind Trainer: whether there's still something to play although the score is complete.
+        /// </summary>
+        public bool PlaysOn { get; set; }
+
         public IReadOnlyList<BreakPeriod> Breaks
         {
             set
@@ -63,7 +68,7 @@ namespace osu.Game.Screens.Play
             else
             {
                 CurrentPeriod.Value = null;
-                isBreakTime.Value = time < gameplayStartTime || scoreProcessor.HasCompleted.Value;
+                isBreakTime.Value = time < gameplayStartTime || (scoreProcessor.HasCompleted.Value && !PlaysOn);
             }
         }
     }

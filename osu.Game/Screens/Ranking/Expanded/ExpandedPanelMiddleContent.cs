@@ -79,9 +79,15 @@ namespace osu.Game.Screens.Ranking.Expanded
                 new PerformanceStatistic(score),
             };
 
-            // Rewind Trainer: how many times the play rewound.
+            // Rewind Trainer: how many times the play rewound, and how fast it was where the mod changes that. Both get their own row then, as five don't fit in one.
+            var rewindStatistics = new List<StatisticDisplay>();
+            double? topSpeed = ModRewind.TopSpeedIn(score);
+
             if (ModRewind.RewindsIn(score) is int rewinds)
-                topStatistics.Add(new CounterStatistic("Rewinds", rewinds));
+                (topSpeed == null ? topStatistics : rewindStatistics).Add(new CounterStatistic("Rewinds", rewinds));
+
+            if (topSpeed != null)
+                rewindStatistics.Add(new SpeedStatistic("Top speed", topSpeed.Value));
 
             var bottomStatistics = new List<HitResultStatistic>();
 
@@ -89,6 +95,7 @@ namespace osu.Game.Screens.Ranking.Expanded
                 bottomStatistics.Add(new HitResultStatistic(result));
 
             statisticDisplays.AddRange(topStatistics);
+            statisticDisplays.AddRange(rewindStatistics);
             statisticDisplays.AddRange(bottomStatistics);
 
             AddInternal(new FillFlowContainer
@@ -112,7 +119,8 @@ namespace osu.Game.Screens.Ranking.Expanded
                             {
                                 Anchor = Anchor.TopCentre,
                                 Origin = Anchor.TopCentre,
-                                Margin = new MarginPadding { Top = 40 },
+                                // Rewind Trainer: makes room for the extra row.
+                                Margin = new MarginPadding { Top = rewindStatistics.Count > 0 ? 5 : 40 },
                                 RelativeSizeAxes = Axes.X,
                                 Height = 230,
                                 Child = new AccuracyCircle(score, withFlair)
@@ -207,6 +215,17 @@ namespace osu.Game.Screens.Ranking.Expanded
                                 RelativeSizeAxes = Axes.X,
                                 AutoSizeAxes = Axes.Y,
                                 Content = new[] { topStatistics.Cast<Drawable>().ToArray() },
+                                RowDimensions = new[]
+                                {
+                                    new Dimension(GridSizeMode.AutoSize),
+                                }
+                            },
+                            new GridContainer
+                            {
+                                RelativeSizeAxes = Axes.X,
+                                AutoSizeAxes = Axes.Y,
+                                Alpha = rewindStatistics.Count > 0 ? 1 : 0,
+                                Content = new[] { rewindStatistics.Cast<Drawable>().ToArray() },
                                 RowDimensions = new[]
                                 {
                                     new Dimension(GridSizeMode.AutoSize),

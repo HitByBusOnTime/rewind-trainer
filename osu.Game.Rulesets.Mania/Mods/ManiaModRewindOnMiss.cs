@@ -10,7 +10,7 @@ namespace osu.Game.Rulesets.Mania.Mods
     {
         public override string Name => "Rewind on Miss";
         public override string Acronym => "RW";
-        public override LocalisableString Description => "Rewinds half a second before a miss.";
+        public override LocalisableString Description => "Goes back a few notes when you miss, so you can try again.";
 
         public override bool ShouldRewind(JudgementResult result) => HoldBroken(result) || IsMiss(result) || ChordSplit(result) || PressedTogether(result);
     }

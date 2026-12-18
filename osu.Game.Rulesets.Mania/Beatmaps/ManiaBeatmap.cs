@@ -11,7 +11,7 @@ using osu.Game.Rulesets.Mania.UI;
 
 namespace osu.Game.Rulesets.Mania.Beatmaps
 {
-    public class ManiaBeatmap : Beatmap<ManiaHitObject>
+    public class ManiaBeatmap : Beatmap<ManiaHitObject>, IBeatmapWithColumns
     {
         /// <summary>
         /// The definitions for each stage in a <see cref="ManiaPlayfield"/>.

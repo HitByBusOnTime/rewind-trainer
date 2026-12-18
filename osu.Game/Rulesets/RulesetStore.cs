@@ -32,6 +32,9 @@ namespace osu.Game.Rulesets
             // We cannot read assemblies from cwd, so should check loaded assemblies instead.
             loadFromAppDomain();
 
+            // Rewind Trainer: the mode that switches between the others is part of the game itself.
+            LoadedAssemblies[typeof(AllModes.AllModesRuleset).Assembly] = typeof(AllModes.AllModesRuleset);
+
             // This null check prevents Android from attempting to load the rulesets from disk,
             // as the underlying path "AppContext.BaseDirectory", despite being non-nullable, it returns null on android.
             // See https://github.com/xamarin/xamarin-android/issues/3489.

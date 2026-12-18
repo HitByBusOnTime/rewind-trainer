@@ -11,7 +11,7 @@ namespace osu.Game.Rulesets.Catch.Mods
     {
         public override string Name => "Rewind on Miss";
         public override string Acronym => "RW";
-        public override LocalisableString Description => "Rewinds half a second before a miss.";
+        public override LocalisableString Description => "Goes back a few notes when you miss, so you can try again.";
 
         // Tiny droplets don't count as misses in catch, only as lost accuracy, so those are left to Rewind on Not SS.
         public override bool ShouldRewind(JudgementResult result) => IsMiss(result) && result.Judgement.MaxResult != HitResult.SmallTickHit;

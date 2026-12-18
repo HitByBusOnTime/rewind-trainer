@@ -310,6 +310,10 @@ namespace osu.Game.Screens.Edit
 
         public int BeatmapVersion { get; set; }
 
+        public IReadOnlyList<PracticePart> PracticeParts => PlayableBeatmap.PracticeParts;
+
+        public IReadOnlyList<Beatmap> ModeBeatmaps => PlayableBeatmap.ModeBeatmaps;
+
         public IBeatmap Clone() => (EditorBeatmap)MemberwiseClone();
 
         private IList mutableHitObjects => (IList)PlayableBeatmap.HitObjects;
@@ -518,7 +522,7 @@ namespace osu.Game.Screens.Edit
         /// </summary>
         public void Clear() => RemoveRange(HitObjects.ToArray());
 
-        private void processHitObject(HitObject hitObject) => hitObject.ApplyDefaults(ControlPointInfo, PlayableBeatmap.Difficulty);
+        private void processHitObject(HitObject hitObject) => hitObject.ApplyDefaults(ControlPointInfo, PlayableBeatmap.DifficultyAt(hitObject.StartTime));
 
         private void trackStartTime(HitObject hitObject)
         {

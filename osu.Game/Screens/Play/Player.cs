@@ -413,6 +413,9 @@ namespace osu.Game.Screens.Play
 
             DrawableRuleset.NewResult += r =>
             {
+                if (scoreIsFinal)
+                    return;
+
                 HealthProcessor.ApplyResult(r);
                 ScoreProcessor.ApplyResult(r);
                 GameplayState.ApplyResult(r);
@@ -420,9 +423,15 @@ namespace osu.Game.Screens.Play
 
             DrawableRuleset.RevertResult += r =>
             {
+                if (scoreIsFinal)
+                    return;
+
                 HealthProcessor.RevertResult(r);
                 ScoreProcessor.RevertResult(r);
             };
+
+            foreach (var rewind in ModRewind.In(GameplayState.Mods))
+                rewind.ComesBack.BindValueChanged(e => onComesBackChanged(e.NewValue));
 
             DimmableStoryboard.HasStoryboardEnded.ValueChanged += _ => checkScoreCompleted();
 
@@ -562,7 +571,7 @@ namespace osu.Game.Screens.Play
 
         private void updateGameplayState()
         {
-            bool inGameplay = !DrawableRuleset.HasReplayLoaded.Value && !GameplayState.HasPassed && !GameplayState.HasFailed;
+            bool inGameplay = !DrawableRuleset.HasReplayLoaded.Value && (!GameplayState.HasPassed || breakTracker.PlaysOn) && !GameplayState.HasFailed;
             bool inBreak = breakTracker.IsBreakTime.Value || DrawableRuleset.IsPaused.Value;
 
             if (inGameplay)
@@ -622,7 +631,9 @@ namespace osu.Game.Screens.Play
 
                 if (playable.HitObjects.Count == 0)
                 {
-                    Logger.Log("Beatmap contains no hit objects!", level: LogLevel.Important);
+                    Logger.Log(playable.BeatmapInfo.BeatmapSet?.ID == PracticeMapUpdater.SET_ID
+                        ? "Nothing to learn yet. Play some maps with Rewind or Rewind Overload: the parts you fail at will be here."
+                        : "Beatmap contains no hit objects!", level: LogLevel.Important);
                     return null;
                 }
             }
@@ -698,6 +709,10 @@ namespace osu.Game.Screens.Play
             // show the results instead.
             if (GameplayState.HasPassed && !isRestarting)
             {
+                // Rewind Trainer: the same for spots that are still to be come back to after the map.
+                foreach (var rewind in ModRewind.In(GameplayState.Mods))
+                    rewind.ComesBack.Value = ModRewind.ComingBack.Nothing;
+
                 progressToResults(false);
                 return false;
             }
@@ -815,6 +830,39 @@ namespace osu.Game.Screens.Play
         private Task<ScoreInfo> prepareScoreForDisplayTask;
 
         /// <summary>
+        /// Rewind Trainer: the map is over and the score is saved, but the rewind mod goes back to what's still to be learnt before the results show. That changes nothing about the score.
+        /// </summary>
+        private bool scoreIsFinal;
+
+        private void onComesBackChanged(ModRewind.ComingBack state)
+        {
+            breakTracker.PlaysOn = state == ModRewind.ComingBack.Now;
+
+            switch (state)
+            {
+                case ModRewind.ComingBack.Now:
+                    scoreIsFinal = true;
+                    ScoreProcessor.Finish();
+
+                    // Already now, so the score is safe whatever happens from here, and nothing more is recorded into its replay.
+                    // This comes from the middle of gameplay updating, where the recorder can't just be taken away.
+                    Schedule(() => prepareAndImportScoreAsync());
+                    break;
+
+                case ModRewind.ComingBack.Nothing when scoreIsFinal && this.IsCurrentScreen():
+                    progressToResults(true);
+                    break;
+
+                case ModRewind.ComingBack.Nothing:
+                    // All of them were learnt before the map was over.
+                    checkScoreCompleted();
+                    break;
+            }
+
+            updateGameplayState();
+        }
+
+        /// <summary>
         /// Handles changes in player state which may progress the completion of gameplay / this screen's lifetime.
         /// </summary>
         private void checkScoreCompleted()
@@ -850,6 +898,10 @@ namespace osu.Game.Screens.Play
             // Setting this early in the process means that even if something were to go wrong in the order of events following, there
             // is no chance that a user could return to the (already completed) Player instance from a child screen.
             ValidForResume = false;
+
+            // Rewind Trainer: shown once the rewind mod is done, see onComesBackChanged.
+            if (ModRewind.In(GameplayState.Mods).Any(m => m.ComesBack.Value != ModRewind.ComingBack.Nothing))
+                return;
 
             bool storyboardStillRunning = DimmableStoryboard.ContentDisplayed && !DimmableStoryboard.HasStoryboardEnded.Value;
 
@@ -934,8 +986,8 @@ namespace osu.Game.Screens.Play
             if (!canShowResults && !forceImport)
                 return Task.FromResult<ScoreInfo>(null);
 
-            // Rewind Trainer: the rewind count goes with the score, among the rewind mod's saved settings.
-            if (Score.ScoreInfo.Mods.OfType<ModRewind>().Any())
+            // Rewind Trainer: the rewind count and top speed go with the score, among the rewind mod's saved settings. Watching a replay rewinds nothing.
+            if (Score.ScoreInfo.Mods.OfType<ModRewind>().Any() && !DrawableRuleset.HasReplayLoaded.Value)
                 Score.ScoreInfo.APIMods = ModRewind.WithRewindCounts(Score.ScoreInfo.Mods);
 
             // Clone score before beginning any async processing.
@@ -1306,13 +1358,25 @@ namespace osu.Game.Screens.Play
             retryOverlay?.RemoveAndDisposeImmediately();
             exitOverlay?.RemoveAndDisposeImmediately();
 
+            // Rewind Trainer: the song can go on for long after the map. Song select goes on with it from there.
+            if (GameplayClockContainer is MasterGameplayClockContainer)
+                songFadingOut = musicController.FadeOutAndStop(song_fade_out, () => GameplayClockContainer.HoldClock());
+
             fadeOut();
             base.OnSuspending(e);
         }
 
+        /// <summary>
+        /// Rewind Trainer: how long the song takes to fade out once the results show, in milliseconds.
+        /// </summary>
+        private const double song_fade_out = 1000;
+
+        private IDisposable songFadingOut;
+
         public override bool OnExiting(ScreenExitEvent e)
         {
             screenSuspension?.RemoveAndDisposeImmediately();
+            songFadingOut?.Dispose();
 
             // Eagerly clean these up as disposal of child components is asynchronous and may leave sounds playing beyond user expectations.
             failAnimationContainer?.Stop();

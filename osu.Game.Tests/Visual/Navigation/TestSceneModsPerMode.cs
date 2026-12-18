@@ -25,11 +25,11 @@ namespace osu.Game.Tests.Visual.Navigation
 
             AddStep("switch to osu!", () => Game.Ruleset.Value = new OsuRuleset().RulesetInfo);
             AddStep("pick osu! mods", () => Game.SelectedMods.Value = new Mod[] { new OsuModHidden(), new OsuModRewindOnMiss() });
-            AddStep("change a setting", () => Game.SelectedMods.Value.OfType<ModRewind>().Single().RewindSeconds.Value = 2);
+            AddStep("change a setting", () => Game.SelectedMods.Value.OfType<ModRewind>().Single().RunUpNotes.Value = 2);
 
             AddStep("switch to mania", () => Game.Ruleset.Value = new ManiaRuleset().RulesetInfo);
             AddAssert("the first time, osu!'s mods are carried across", () => Game.SelectedMods.Value.Select(m => m.Acronym).OrderBy(a => a), () => Is.EqualTo(new[] { "HD", "RW" }));
-            AddStep("pick mania mods", () => Game.SelectedMods.Value = new Mod[] { new ManiaModColumnColours(), new ManiaModRewindOnMiss { RewindSeconds = { Value = 1 } } });
+            AddStep("pick mania mods", () => Game.SelectedMods.Value = new Mod[] { new ManiaModColumnColours(), new ManiaModRewindOnMiss { RunUpNotes = { Value = 1 } } });
 
             AddStep("switch to osu!", () => Game.Ruleset.Value = new OsuRuleset().RulesetInfo);
             checkModsFit();
@@ -63,10 +63,10 @@ namespace osu.Game.Tests.Visual.Navigation
             switch (Game.Ruleset.Value.ShortName)
             {
                 case "osu":
-                    return mods.Count == 2 && mods.Any(m => m is OsuModHidden) && mods.OfType<OsuModRewindOnMiss>().SingleOrDefault()?.RewindSeconds.Value == 2;
+                    return mods.Count == 2 && mods.Any(m => m is OsuModHidden) && mods.OfType<OsuModRewindOnMiss>().SingleOrDefault()?.RunUpNotes.Value == 2;
 
                 case "mania":
-                    return mods.Count == 2 && mods.Any(m => m is ManiaModColumnColours) && mods.OfType<ManiaModRewindOnMiss>().SingleOrDefault()?.RewindSeconds.Value == 1;
+                    return mods.Count == 2 && mods.Any(m => m is ManiaModColumnColours) && mods.OfType<ManiaModRewindOnMiss>().SingleOrDefault()?.RunUpNotes.Value == 1;
 
                 default:
                     return false;

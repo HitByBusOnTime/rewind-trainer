@@ -341,6 +341,7 @@ namespace osu.Game.Rulesets.Difficulty
             public IEnumerable<BeatmapStatistic> GetStatistics() => baseBeatmap.GetStatistics();
             public double GetMostCommonBeatLength() => baseBeatmap.GetMostCommonBeatLength();
             public int BeatmapVersion => baseBeatmap.BeatmapVersion;
+            public IReadOnlyList<PracticePart> PracticeParts => baseBeatmap.PracticeParts;
             public IBeatmap Clone() => new ProgressiveCalculationBeatmap(baseBeatmap.Clone());
 
             public double AudioLeadIn

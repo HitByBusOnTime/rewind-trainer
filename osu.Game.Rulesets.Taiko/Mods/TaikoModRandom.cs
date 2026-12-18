@@ -24,7 +24,7 @@ namespace osu.Game.Rulesets.Taiko.Mods
             Seed.Value ??= RNG.Next();
             var rng = new Random((int)Seed.Value);
 
-            foreach (var obj in taikoBeatmap.HitObjects)
+            foreach (var obj in ToShuffle(taikoBeatmap, taikoBeatmap.HitObjects))
             {
                 if (obj is Hit hit)
                     hit.Type = rng.Next(2) == 0 ? HitType.Centre : HitType.Rim;

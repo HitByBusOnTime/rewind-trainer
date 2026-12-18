@@ -72,6 +72,11 @@ namespace osu.Game.Beatmaps
             if (beatmap.Ruleset.ShortName == ruleset.ShortName)
                 return true;
 
+            // The mode that switches between the others plays every map of the four, played through in each mode in turn.
+            // Not the Practice map's own modes: its all-modes difficulty already has their parts, each in its mode.
+            if (ruleset.ShortName == Rulesets.AllModes.AllModesRuleset.SHORT_NAME)
+                return beatmap.Ruleset.OnlineID is >= 0 and <= 3 && (beatmap as BeatmapInfo)?.BeatmapSet?.ID != Database.PracticeMapUpdater.SET_ID;
+
             if (allowConversion && beatmap.Ruleset.OnlineID == 0 && ruleset.OnlineID != 0)
                 return true;
 

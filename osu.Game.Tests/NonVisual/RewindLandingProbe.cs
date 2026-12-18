@@ -63,7 +63,7 @@ namespace osu.Game.Tests.NonVisual
 
                 foreach (var missed in objects)
                 {
-                    double landing = ModRewind.GetRewindTarget(objects, missed.StartTime, 500);
+                    double landing = RunUp.GetRewindTarget(objects, missed.StartTime, 4, 1250, 1);
 
                     // The next object which starts at or after the landing.
                     int next = Array.BinarySearch(starts, landing);

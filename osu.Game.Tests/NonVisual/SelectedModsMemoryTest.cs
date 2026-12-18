@@ -51,19 +51,19 @@ namespace osu.Game.Tests.NonVisual
             {
                 SelectedModsMemory.Write(storage, new Dictionary<string, List<APIMod>>
                 {
-                    ["osu"] = remembered(new OsuModRewindOnMiss { RewindSeconds = { Value = 2 } }, new OsuModHidden()),
-                    ["mania"] = remembered(new ManiaModRewindOnMiss { RewindSeconds = { Value = 1 } }, new ManiaModColumnColours()),
+                    ["osu"] = remembered(new OsuModRewindOnMiss { RunUpNotes = { Value = 2 } }, new OsuModHidden()),
+                    ["mania"] = remembered(new ManiaModRewindOnMiss { RunUpNotes = { Value = 1 } }, new ManiaModColumnColours()),
                 });
 
                 var memory = SelectedModsMemory.Read(storage);
 
                 var osu = SelectedModsMemory.ModsFor(memory, new OsuRuleset())!;
                 Assert.That(osu.Select(m => m.Acronym), Is.EquivalentTo(new[] { "RW", "HD" }));
-                Assert.That(osu.OfType<ModRewind>().Single().RewindSeconds.Value, Is.EqualTo(2));
+                Assert.That(osu.OfType<ModRewind>().Single().RunUpNotes.Value, Is.EqualTo(2));
 
                 var mania = SelectedModsMemory.ModsFor(memory, new ManiaRuleset())!;
                 Assert.That(mania.Select(m => m.Acronym), Is.EquivalentTo(new[] { "RW", "CC" }));
-                Assert.That(mania.OfType<ModRewind>().Single().RewindSeconds.Value, Is.EqualTo(1));
+                Assert.That(mania.OfType<ModRewind>().Single().RunUpNotes.Value, Is.EqualTo(1));
             }
         }
 

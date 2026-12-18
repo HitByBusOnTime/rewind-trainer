@@ -118,6 +118,14 @@ namespace osu.Game.Screens.Select
         /// Rewind Trainer: how many times the play rewound. Only in a wide row; stacked under the others it wouldn't fit.
         /// </summary>
         private Drawable rewindsLabel = null!;
+
+        /// <summary>
+        /// Rewind Trainer: how fast the play was. Only if the row has room for it as well.
+        /// </summary>
+        private Drawable topSpeedLabel = null!;
+
+        private const float top_speed_label_width = 60;
+
         private Container highlightGradient = null!;
         private Container rankLabelStandalone = null!;
         private Container rankLabelOverlay = null!;
@@ -336,6 +344,9 @@ namespace osu.Game.Screens.Select
                                                         // Rewind Trainer: how many times the play rewound.
                                                         rewindsLabel = ModRewind.RewindsIn(Score) is int rewinds
                                                             ? new ScoreComponentLabel("REWINDS", $"{rewinds}", rewinds == 0, 55)
+                                                            : Empty(),
+                                                        topSpeedLabel = ModRewind.TopSpeedIn(Score) is double topSpeed
+                                                            ? new ScoreComponentLabel("TOP SPEED", $"{topSpeed * 100:0}%", topSpeed >= 1, top_speed_label_width)
                                                             : Empty(),
                                                     },
                                                     Alpha = 0,
@@ -569,6 +580,9 @@ namespace osu.Game.Screens.Select
             if (currentMode != mode)
                 updateDisplayMode(mode);
 
+            // The username, then four statistics with the spaces between them.
+            topSpeedLabel.Alpha = mode >= DisplayMode.Regular && centreContent.ChildSize.X >= username_min_width + 60 + 55 + 55 + top_speed_label_width + 3 * 20 + 10 ? 1 : 0;
+
             centreContent.Padding = new MarginPadding
             {
                 Left = rankLabelStandalone.DrawWidth,
@@ -629,7 +643,7 @@ namespace osu.Game.Screens.Select
                 List<MenuItem> items = new List<MenuItem>();
 
                 // system mods should never be copied across regardless of anything.
-                var copyableMods = Score.Mods.Where(m => IsValidMod.Invoke(m) && m.Type != ModType.System).ToArray();
+                var copyableMods = Score.Mods.Where(m => IsValidMod.Invoke(m) && m.Type != ModType.System).Select(ModRewind.ForNewPlay).ToArray();
 
                 if (copyableMods.Length > 0)
                     items.Add(new OsuMenuItem(SongSelectStrings.UseTheseMods, MenuItemType.Highlighted, () => SelectedMods.Value = copyableMods));

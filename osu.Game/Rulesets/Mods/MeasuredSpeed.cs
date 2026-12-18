@@ -14,10 +14,12 @@ namespace osu.Game.Rulesets.Mods
     /// <remarks>
     /// Keeps how likely each possible speed is, and updates that with every try (the QUEST method used to measure thresholds in few tries).
     /// Assumed: the chance of a clean pass falls off around that speed with <see cref="slope"/>, and is shared equally by the notes.
+    /// How fast it falls off, how often a slow pass still fails and how much players change were fitted to over a thousand recorded tries at stuck spots.
+    /// Guesses from before that expected half of the passes to be clean when two in five were, so spots were played too fast.
     /// </remarks>
     public class MeasuredSpeed
     {
-        private const double lowest = 0.3;
+        private const double lowest = 0.05;
         private const double highest = 1.5;
         private const double grid = 0.01;
 
@@ -28,25 +30,31 @@ namespace osu.Game.Rulesets.Mods
 
         private const double expected_spread = 0.2;
 
-        private const double slope = 0.08;
+        private const double slope = 0.17;
 
         /// <summary>
-        /// The chance of a clean pass however slow it gets. Everyone slips now and then.
+        /// The chance of a clean pass however slow it gets. Everyone slips now and then, and more at a spot they're stuck at.
         /// </summary>
-        private const double best_chance = 0.97;
+        private const double best_chance = 0.85;
 
         /// <summary>
-        /// How likely a clean pass should be at the speed to play at.
+        /// How likely a clean pass should be at the speed to play at. Hard enough to improve, but not failed over and over.
         /// </summary>
-        private const double wanted_chance = 0.5;
+        private const double wanted_chance = 0.6;
+
+        /// <summary>
+        /// How likely a clean pass should be at the speed which is good enough to go on with the map. A bit harder than practising,
+        /// or the spot would never be learnt at much more than its slow speed. Harder still teaches more, but takes much longer.
+        /// </summary>
+        private const double goal_chance = 0.55;
 
         /// <summary>
         /// Every try teaches something, so the speed rises by about this much with each, and older tries count for less.
         /// </summary>
-        private const double learning = 0.005;
+        private const double learning = 0.0025;
 
-        private const double learning_spread = 0.015;
-        private const int learning_reach = 5;
+        private const double learning_spread = 0.03;
+        private const int learning_reach = 12;
 
         private readonly int notes;
         private readonly double[] likelihood;
@@ -86,7 +94,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// How likely a clean pass is at a speed.
         /// </summary>
-        public double ChanceAt(double speed) => likelihood.Select((l, i) => l * chance(speed, speedAt(i))).Sum();
+        public double ChanceAt(double speed) => likelihood.Select((l, i) => l * ChanceFor(speed, speedAt(i))).Sum();
 
         /// <summary>
         /// The best estimate of the speed at which half of the passes would be clean.
@@ -94,14 +102,40 @@ namespace osu.Game.Rulesets.Mods
         public double HalfCleanSpeed => likelihood.Select((l, i) => l * speedAt(i)).Sum();
 
         /// <summary>
-        /// The fastest speed, in whole percents, with a fair chance of a clean pass.
+        /// The fastest speed with a fair chance of a clean pass.
         /// </summary>
-        public double Best(double slowest)
+        public double Best(double slowest) => fastestWith(wanted_chance, slowest);
+
+        /// <summary>
+        /// The speed that's good enough for someone who has been at the spot for long.
+        /// </summary>
+        public double Goal(double slowest) => fastestWith(goal_chance, slowest);
+
+        private double fastestWith(double wantedChance, double slowest)
         {
             for (int percent = 100; percent > slowest * 100; percent--)
             {
-                if (ChanceAt(percent / 100d) >= wanted_chance)
-                    return percent / 100d;
+                double slower = percent / 100d;
+
+                if (ChanceAt(slower) < wantedChance)
+                    continue;
+
+                if (percent == 100)
+                    return slower;
+
+                double faster = slower + 0.01;
+
+                for (int i = 0; i < 20; i++)
+                {
+                    double middle = (slower + faster) / 2;
+
+                    if (ChanceAt(middle) >= wantedChance)
+                        slower = middle;
+                    else
+                        faster = middle;
+                }
+
+                return slower;
             }
 
             return slowest;
@@ -113,7 +147,7 @@ namespace osu.Game.Rulesets.Mods
 
             for (int i = 0; i < likelihood.Length; i++)
             {
-                double l = likelihood[i] * probability(chance(speed, speedAt(i)));
+                double l = likelihood[i] * probability(ChanceFor(speed, speedAt(i)));
 
                 for (int d = 0; d < drift.Length; d++)
                     updated[Math.Clamp(i + d - learning_reach, 0, updated.Length - 1)] += l * drift[d];
@@ -123,7 +157,10 @@ namespace osu.Game.Rulesets.Mods
             updated.CopyTo(likelihood, 0);
         }
 
-        private static double chance(double speed, double halfCleanSpeed) => best_chance / (1 + Math.Exp((speed - halfCleanSpeed) / slope));
+        /// <summary>
+        /// How likely a clean pass is at a speed for someone who'd play half of them clean at another.
+        /// </summary>
+        public static double ChanceFor(double speed, double halfCleanSpeed) => best_chance / (1 + Math.Exp((speed - halfCleanSpeed) / slope));
 
         private static double speedAt(int index) => lowest + index * grid;
 

@@ -82,6 +82,11 @@ namespace osu.Game.Rulesets.Scoring
             DrainLenience = Math.Clamp(drainLenience, 0, 1);
         }
 
+        /// <summary>
+        /// The gameplay time of the last frame: what's been played since is drained, and a jump back gives it back.
+        /// </summary>
+        protected virtual double PreviousFrameTime => Time.Current - Time.Elapsed;
+
         protected override void Update()
         {
             base.Update();
@@ -90,7 +95,7 @@ namespace osu.Game.Rulesets.Scoring
                 return;
 
             // When jumping in and out of gameplay time within a single frame, health should only be drained for the period within the gameplay time
-            double lastGameplayTime = Math.Clamp(Time.Current - Time.Elapsed, DrainStartTime, gameplayEndTime);
+            double lastGameplayTime = Math.Clamp(PreviousFrameTime, DrainStartTime, gameplayEndTime);
             double currentGameplayTime = Math.Clamp(Time.Current, DrainStartTime, gameplayEndTime);
 
             if (DrainLenience < 1)

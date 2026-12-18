@@ -27,7 +27,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// How long to keep playing after the last thing missed at the spot, so leaving it is practised too.
         /// </summary>
-        private const double follow_through = 500;
+        public const double FOLLOW_THROUGH = 500;
 
         /// <summary>
         /// How late after the end of an object anything in it can still be judged, at the least.
@@ -44,7 +44,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// A spot which stays too hard gets slower still, but never slower than this share of normal speed.
         /// </summary>
-        public const double SLOWEST_SPEED = 0.5;
+        public const double SLOWEST_SPEED = 0.01;
 
         /// <summary>
         /// How much lower full speed gets at a spot which stays too hard at it, if it's the player's own. Otherwise it could be repeated forever
@@ -53,23 +53,52 @@ namespace osu.Game.Rulesets.Mods
         private const double lower_full_speed = 0.05;
 
         /// <summary>
+        /// How much faster a measured speed gets at the least after a clean pass, and as much again for every other one in a row before it.
+        /// So it's careful after a miss, but a spot that's no problem any more is soon back at full speed. Going halfway there each time was failed more often than not.
+        /// </summary>
+        private const double least_faster = 0.05;
+
+        /// <summary>
+        /// From this many passes at a spot, full speed there is no faster than what the player can do by now.
+        /// Staying at one spot for minutes teaches less than coming back to it another time, and takes the time from the rest of the map.
+        /// </summary>
+        private const int passes_until_easier = 15;
+
+        /// <summary>
+        /// A spot that's come back to later is left at the first clean pass from this many on, however fast that was.
+        /// The rest of its passes come after the map: spread out they should stick better than in one go.
+        /// </summary>
+        private const int passes_until_left = 8;
+
+        /// <summary>
         /// Close enough to full speed to just play it at full speed.
         /// </summary>
         private const double nearly_full_speed = 0.97;
 
         /// <summary>
-        /// At full speed, a miss only slows the spot down again when a clean pass has become less likely than this. Otherwise it's tried again.
+        /// At full speed, the first miss only slows the spot down again when a clean pass has become less likely than this. Otherwise it's tried again.
         /// </summary>
         private const double chance_to_stay_at_full_speed = 0.3;
 
         /// <summary>
-        /// How much slower a measured speed gets at the least after being stuck at it.
+        /// How much slower a measured speed gets at the least after a second miss in a row, and as much again for every other one after it.
+        /// The estimate alone came down too slowly: someone who gets nearly to the end every time measures as just unlucky, however often it happens.
         /// </summary>
-        private const double least_slower = 0.05;
+        private const double least_slower = 0.02;
+
+        /// <summary>
+        /// How many rewinds at a place that was hard in earlier plays make it slow down. Practising it is what helps, not running into it again and again.
+        /// </summary>
+        private const int rewinds_at_hard_place = 2;
+
+        /// <summary>
+        /// How many rewinds at a place that was come back to in the last play, and still not learnt. One: practice goes on there.
+        /// </summary>
+        private const int rewinds_at_unfinished_place = 1;
 
         private readonly IReadOnlyList<HitObject> objects;
         private readonly IReadOnlyList<BreakPeriod> breaks;
-        private readonly double rewindBy;
+        private readonly Func<double, double, double> findLanding;
         private readonly int rewindsBeforeSlowing;
         private readonly double slowSpeed;
         private readonly int cleanPassesNeeded;
@@ -83,14 +112,28 @@ namespace osu.Game.Rulesets.Mods
         private double measuredSpeed;
 
         /// <summary>
+        /// What's believed at the spot being repeated about how many clean passes are worth it.
+        /// </summary>
+        private CleanPassChoice.Spot? choice;
+
+        private int? chosenPasses;
+
+        /// <summary>
         /// Every miss that could turn out to be at a spot, with where the try started.
         /// </summary>
         private readonly List<(double from, double missed, double speed)> tries = new List<(double from, double missed, double speed)>();
 
         private double landed = double.NegativeInfinity;
 
-        private readonly List<double> misses = new List<double>();
+        private readonly List<(double start, double wentWrong)> misses = new List<(double start, double wentWrong)>();
         private readonly List<(double start, double end)> learnt = new List<(double start, double end)>();
+
+        /// <summary>
+        /// A spot to come back to, as it was when it was left.
+        /// </summary>
+        private record LeftSpot(double Start, double End, double Whole, double Top, int Passes, int Missed, MeasuredSpeed Measured);
+
+        private readonly List<LeftSpot> left = new List<LeftSpot>();
 
         /// <summary>
         /// Speed steps above the first slow speed. Below zero for a spot that was still too hard at that speed.
@@ -99,6 +142,10 @@ namespace osu.Game.Rulesets.Mods
 
         private int missesAtThisSpeed;
         private int missesAtFullSpeed;
+        private int passes;
+        private int missedPasses;
+        private int cleanInARow;
+        private int missesInARow;
 
         /// <summary>
         /// Full speed when the spot started being repeated, which everything else is a share of.
@@ -117,22 +164,65 @@ namespace osu.Game.Rulesets.Mods
 
         /// <param name="objects">The beatmap's top-level objects.</param>
         /// <param name="breaks">The beatmap's breaks.</param>
-        /// <param name="rewindBy">The rewind distance.</param>
+        /// <param name="findLanding">Finds where to land for something that was missed, given its time and the speed the music plays at then.</param>
         /// <param name="rewindsBeforeSlowing">How many rewinds at one spot make it slow down.</param>
         /// <param name="slowSpeed">The speed a spot slows down to at first, where 1 is full speed.</param>
-        /// <param name="cleanPassesNeeded">How many clean passes in a row at full speed let the map go on.</param>
+        /// <param name="cleanPassesNeeded">How many clean passes in a row at full speed let the map go on, without a <see cref="CleanPassChoice"/>.</param>
         /// <param name="measureSpeed">Whether to work out the speed from the player's tries instead of using <paramref name="slowSpeed"/> and fixed steps.</param>
-        public StuckSpots(IReadOnlyList<HitObject> objects, IReadOnlyList<BreakPeriod> breaks, double rewindBy, int rewindsBeforeSlowing, double slowSpeed, int cleanPassesNeeded,
+        public StuckSpots(IReadOnlyList<HitObject> objects, IReadOnlyList<BreakPeriod> breaks, Func<double, double, double> findLanding, int rewindsBeforeSlowing, double slowSpeed, int cleanPassesNeeded,
                           bool measureSpeed = false)
         {
             this.measureSpeed = measureSpeed;
             this.objects = objects;
             this.breaks = breaks;
-            this.rewindBy = rewindBy;
+            this.findLanding = findLanding;
             this.rewindsBeforeSlowing = rewindsBeforeSlowing;
             this.slowSpeed = slowSpeed;
             this.cleanPassesNeeded = cleanPassesNeeded;
         }
+
+        private double landingFor(double missed) => findLanding(missed, whole);
+
+        /// <summary>
+        /// Whether there's nothing to do for an object but hold a key once it has started. A spot doesn't go on until its end only for that, which would take long and practise nothing.
+        /// </summary>
+        public Func<HitObject, bool> IsOnlyHeld { get; set; } = _ => false;
+
+        /// <summary>
+        /// How many notes a rewind goes back before what was missed. A spot with hardly more than these is soon back at full speed:
+        /// in the record those with up to 9 notes were played clean as often at full speed as slowed down (about 70%), and longer ones half as often.
+        /// </summary>
+        public int RunUpNotes { get; set; }
+
+        /// <summary>
+        /// Whether the player kept missing at a time in earlier plays (see <see cref="MeasuredMapSpeed.IsHardPlace"/>).
+        /// </summary>
+        public Func<double, bool> IsHardPlace { get; set; } = _ => false;
+
+        /// <summary>
+        /// Whether practice at a time didn't finish in the last play.
+        /// </summary>
+        public Func<double, bool> IsUnfinishedPlace { get; set; } = _ => false;
+
+        /// <summary>
+        /// Whether the spot from one time to another is left early, to come back to after the map.
+        /// </summary>
+        public Func<double, double, bool> IsForLater { get; set; } = (_, _) => false;
+
+        /// <summary>
+        /// Whether a spot may be left for later at all. When it may not, it isn't one of the two ways being compared either.
+        /// </summary>
+        public bool MayLeave { get; set; } = true;
+
+        /// <summary>
+        /// Chooses how many clean passes in a row each spot needs at full speed.
+        /// </summary>
+        public CleanPassChoice? CleanPassChoice { get; set; }
+
+        /// <summary>
+        /// Whether two notes are in the same part, on a map made of parts of others. A spot never goes on from one to the next.
+        /// </summary>
+        public Func<double, double, bool> IsSamePart { get; set; } = (_, _) => true;
 
         /// <summary>
         /// Whether a spot is being repeated.
@@ -140,19 +230,34 @@ namespace osu.Game.Rulesets.Mods
         public bool Repeating { get; private set; }
 
         /// <summary>
-        /// The speed to play at now, in whole percents, where 1 is the music's normal speed.
+        /// Whether the latest spot is one which is left early, to come back to after the map. Null if that wasn't up for decision, because the map doesn't follow the player's speed.
         /// </summary>
-        public double Speed => !Repeating ? 1 : atFullSpeed ? FullSpeed : Math.Round(share * whole, 2);
+        public bool? ForLater { get; private set; }
+
+        /// <summary>
+        /// Whether the latest spot was played clean at full speed as often as needed, and not just left.
+        /// </summary>
+        public bool WasLearnt { get; private set; }
+
+        /// <summary>
+        /// Whether the map is over and spots are being come back to.
+        /// </summary>
+        public bool ComingBack { get; private set; }
+
+        /// <summary>
+        /// How many spots there are to come back to.
+        /// </summary>
+        public int LeftForLater => left.Count;
+
+        /// <summary>
+        /// The speed to play at now, where 1 is the music's normal speed.
+        /// </summary>
+        public double Speed => !Repeating ? 1 : atFullSpeed ? FullSpeed : share * whole;
 
         /// <summary>
         /// The speed the latest spot has to be played at for the map to go on.
         /// </summary>
-        public double FullSpeed => Math.Round(top * whole, 2);
-
-        /// <summary>
-        /// How many notes the latest spot has.
-        /// </summary>
-        public int Notes => notesBetween(start, end);
+        public double FullSpeed => top * whole;
 
         private double slowest => SLOWEST_SPEED / whole;
 
@@ -171,14 +276,34 @@ namespace osu.Game.Rulesets.Mods
         public double? HalfCleanSpeed => measured?.HalfCleanSpeed * whole;
 
         /// <summary>
+        /// How many rewinds at one spot make it slow down.
+        /// </summary>
+        public int RewindsBeforeSlowing => rewindsBeforeSlowing;
+
+        /// <summary>
         /// How many clean passes in a row the spot has had at full speed.
         /// </summary>
         public int CleanPasses { get; private set; }
 
         /// <summary>
+        /// The same with the pass that was just played, also once the spot is done. None if that one was slower.
+        /// </summary>
+        public int CleanPassesSoFar { get; private set; }
+
+        /// <summary>
+        /// How many it needs for the map to go on.
+        /// </summary>
+        public int CleanPassesNeeded => chosenPasses ?? cleanPassesNeeded;
+
+        /// <summary>
+        /// How likely a clean pass at full speed was when that was chosen. Null until then.
+        /// </summary>
+        public double? ChanceWhenChosen { get; private set; }
+
+        /// <summary>
         /// What to tell the player before the next pass.
         /// </summary>
-        public string Description => !Repeating ? string.Empty : $"{Math.Round(Speed * 100)}%" + (atFullSpeed ? $"  {CleanPasses + 1}/{cleanPassesNeeded}" : string.Empty);
+        public string Description => !Repeating ? string.Empty : $"{Math.Round(Speed * 100)}%" + (atFullSpeed ? $"  {CleanPasses + 1}/{CleanPassesNeeded}" : string.Empty);
 
         /// <summary>
         /// A miss soon after a learnt spot can rewind into the middle of it, which isn't how it was practised.
@@ -188,11 +313,14 @@ namespace osu.Game.Rulesets.Mods
         {
             foreach (var spot in learnt)
             {
-                if (landing > spot.start && landing < spot.end && landing - spot.start <= most_moved_back)
+                if (landing > spot.start && landing < spot.end && landing - spot.start <= most_moved_back && IsSamePart(firstFrom(spot.start), firstFrom(landing)))
                     return spot.start;
             }
 
             return landing;
+
+            // Landings can be in the time before a part, so what counts is the first note that's played.
+            double firstFrom(double time) => objects.Select(o => o.StartTime).Where(t => t >= time).DefaultIfEmpty(time).Min();
         }
 
         /// <summary>
@@ -206,17 +334,33 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="time">The time of what was missed.</param>
         /// <param name="speed">The speed it was played at.</param>
         /// <param name="ownSpeed">The speed the map plays at for this player now. Null if the map always plays at normal speed, which is full speed then.</param>
+        /// <param name="judgedAt">When it counted as missed. Something that's only held can be let go of long after its start.</param>
+        /// <param name="counts">Whether it says anything about the spot. If not, it's as if the try never was (see <see cref="FirstNote"/>).</param>
         /// <returns>Where to rewind to, or null for the usual place.</returns>
-        public double? Missed(double time, double speed = 1, double? ownSpeed = null)
+        public double? Missed(double time, double speed = 1, double? ownSpeed = null, double? judgedAt = null, bool counts = true)
         {
-            time = ModRewind.StartOfContaining(objects, time);
+            if (!counts)
+                return Repeating ? start : null;
+
+            double wentWrong = judgedAt > time && objects.Any(o => IsOnlyHeld(o) && o.StartTime <= time && o.GetEndTime() >= time) ? judgedAt.Value : time;
+
+            // Missing part of something long means playing all of it again. But a note can also be missed while a long one is held elsewhere.
+            if (!objects.Any(o => Math.Abs(o.StartTime - time) < 1))
+                time = ModRewind.StartOfContaining(objects, time);
 
             if (Repeating)
             {
-                CleanPasses = 0;
-
                 if (time < start)
-                    start = ModRewind.GetRewindTarget(objects, time, rewindBy * Math.Max(1, whole));
+                {
+                    // Only something long that goes on into the spot has to be played from its own start. Nothing else from before belongs to it, and the spot would get longer and longer.
+                    if (!objects.Any(o => Math.Abs(o.StartTime - time) < 1 && o.GetEndTime() > start))
+                        return start;
+
+                    start = landingFor(time);
+                }
+
+                CleanPasses = 0;
+                missedPasses++;
 
                 measured?.Missed(share, notesBetween(start, time));
 
@@ -229,15 +373,18 @@ namespace osu.Game.Rulesets.Mods
 
                 if (measured != null && measureSpeed)
                 {
+                    double before = measuredSpeed;
+
                     if (measuredSpeed < top || measured.ChanceAt(top) < chance_to_stay_at_full_speed)
                         measuredSpeed = Math.Min(measuredSpeed, orFullSpeed(measured.Best(slowest)));
 
-                    // Someone who gets nearly to the end every time measures as just unlucky, however often it happens.
-                    if (++missesAtThisSpeed >= rewindsBeforeSlowing)
-                    {
-                        missesAtThisSpeed = 0;
-                        measuredSpeed = Math.Max(slowest, Math.Round(measuredSpeed - least_slower, 2));
-                    }
+                    // The first one can be just a slip.
+                    if (++missesInARow > 1)
+                        measuredSpeed = Math.Max(slowest, Math.Min(measuredSpeed, before - least_slower * (missesInARow - 1)));
+
+                    passes++;
+                    cleanInARow = 0;
+                    settleForLess();
                 }
                 else if (++missesAtThisSpeed >= rewindsBeforeSlowing)
                 {
@@ -247,32 +394,44 @@ namespace osu.Game.Rulesets.Mods
                         step--;
                 }
 
+                chooseCleanPasses();
                 return start;
             }
 
-            misses.Add(time);
+            misses.Add((time, wentWrong));
             tries.Add((landed, time, speed));
 
-            var here = misses.Where(m => Math.Abs(m - time) <= same_spot).ToList();
+            var here = misses.Where(m => Math.Abs(m.start - time) <= same_spot && IsSamePart(m.start, time)).ToList();
 
-            if (here.Count < rewindsBeforeSlowing)
+            // The player has shown in earlier plays that they don't get past such a place by just trying again.
+            int needed = IsUnfinishedPlace(time) ? rewinds_at_unfinished_place : IsHardPlace(time) ? rewinds_at_hard_place : rewindsBeforeSlowing;
+
+            if (here.Count < Math.Min(needed, rewindsBeforeSlowing))
+                return null;
+
+            if (isOnePress(landingFor(here.Min(m => m.start)), endOfSpot(here.Max(m => m.wentWrong))))
                 return null;
 
             Repeating = true;
             step = 0;
             missesAtThisSpeed = 0;
             missesAtFullSpeed = 0;
+            passes = 0;
+            missedPasses = 0;
+            cleanInARow = 0;
+            missesInARow = 0;
             CleanPasses = 0;
+            startChoosing();
 
-            var triesHere = tries.Where(t => Math.Abs(t.missed - time) <= same_spot).ToList();
+            var triesHere = tries.Where(t => Math.Abs(t.missed - time) <= same_spot && IsSamePart(t.missed, time)).ToList();
 
             // The player's own speed, but no faster than they came here: the parts before it may have been slower too.
             hasOwnSpeed = ownSpeed != null;
-            whole = ownSpeed == null ? 1 : Math.Max(SLOWEST_SPEED, Math.Round(Math.Min(ownSpeed.Value, triesHere.Max(t => t.speed)), 2));
+            whole = ownSpeed == null ? 1 : Math.Max(SLOWEST_SPEED, Math.Min(ownSpeed.Value, triesHere.Max(t => t.speed)));
             top = 1;
 
-            start = FromStartOfLearnt(ModRewind.GetRewindTarget(objects, here.Min(), rewindBy * Math.Max(1, whole)));
-            end = endOfSpot(here.Max());
+            start = FromStartOfLearnt(landingFor(here.Min(m => m.start)));
+            end = endOfSpot(here.Max(m => m.wentWrong));
 
             measured = new MeasuredSpeed(notesBetween(start, end));
 
@@ -280,6 +439,46 @@ namespace osu.Game.Rulesets.Mods
                 measured.Missed(triedAt / whole, notesBetween(Math.Max(from, start), missed));
 
             measuredSpeed = orFullSpeed(measured.Best(slowest));
+
+            ForLater = measureSpeed && hasOwnSpeed && MayLeave ? IsForLater(start, end) : null;
+            left.RemoveAll(isHere);
+
+            chooseCleanPasses();
+            return start;
+        }
+
+        /// <summary>
+        /// Once the map is over: starts repeating the latest spot that was left early, from what was measured there before.
+        /// Latest first, so it only ever goes back in time.
+        /// </summary>
+        /// <returns>Where to go back to, or null if there's nothing left.</returns>
+        public double? ComeBack()
+        {
+            if (Repeating || left.MaxBy(s => s.Start) is not LeftSpot spot)
+                return null;
+
+            left.Remove(spot);
+
+            Repeating = true;
+            ComingBack = true;
+            ForLater = true;
+            hasOwnSpeed = true;
+            start = spot.Start;
+            end = spot.End;
+            whole = spot.Whole;
+            top = spot.Top;
+            passes = spot.Passes;
+            missedPasses = spot.Missed;
+            measured = spot.Measured;
+            measuredSpeed = orFullSpeed(Math.Min(top, measured.Best(slowest)));
+
+            missesAtThisSpeed = 0;
+            missesAtFullSpeed = 0;
+            cleanInARow = 0;
+            missesInARow = 0;
+            CleanPasses = 0;
+            startChoosing();
+            chooseCleanPasses();
 
             return start;
         }
@@ -295,31 +494,108 @@ namespace osu.Game.Rulesets.Mods
 
             missesAtThisSpeed = 0;
             measured?.Passed(share);
+            passes++;
+            cleanInARow++;
+            missesInARow = 0;
+
+            CleanPassesSoFar = atFullSpeed ? CleanPasses + 1 : 0;
+            WasLearnt = atFullSpeed && CleanPassesSoFar >= CleanPassesNeeded;
+
+            if (ForLater == true && !WasLearnt && passes >= (ComingBack ? passes_until_easier : passes_until_left))
+            {
+                if (!ComingBack)
+                    left.Add(new LeftSpot(start, end, whole, top, passes, missedPasses, measured!));
+
+                goOn();
+                return null;
+            }
 
             if (!atFullSpeed)
             {
-                // At least halfway up to full speed, and further if the player has shown they can.
+                // Always a little faster, and more if the player has shown they can.
                 if (measured != null && measureSpeed)
-                    measuredSpeed = orFullSpeed(Math.Max(measured.Best(slowest), Math.Round((measuredSpeed + top) / 2, 2)));
+                {
+                    double faster = Math.Max(least_faster * cleanInARow, (top - measuredSpeed) * Math.Min(1, (double)RunUpNotes / timesBetween(start, end)));
+                    measuredSpeed = orFullSpeed(Math.Min(top, Math.Max(measured.Best(slowest), measuredSpeed + faster)));
+                    settleForLess();
+                }
                 else
                     step++;
 
+                chooseCleanPasses();
                 return start;
             }
 
-            if (++CleanPasses < cleanPassesNeeded)
+            if (++CleanPasses < CleanPassesNeeded)
                 return start;
 
-            // Learnt. Getting stuck here again takes as many rewinds as it did the first time.
-            Repeating = false;
-            measured = null;
-            learnt.Add((start, end));
-            misses.RemoveAll(m => m >= start && m <= end);
-            tries.RemoveAll(t => t.missed >= start && t.missed <= end);
+            goOn();
             return null;
         }
 
+        /// <summary>
+        /// Stops repeating the spot. Getting stuck here again takes as many rewinds as it did the first time.
+        /// </summary>
+        private void goOn()
+        {
+            Repeating = false;
+            measured = null;
+            learnt.Add((start, end));
+            misses.RemoveAll(m => m.start >= start && m.start <= end);
+            tries.RemoveAll(t => t.missed >= start && t.missed <= end);
+        }
+
+        private void startChoosing()
+        {
+            choice = CleanPassChoice?.NextSpot();
+            chosenPasses = null;
+            ChanceWhenChosen = null;
+        }
+
+        /// <summary>
+        /// Chooses how many clean passes in a row it takes, once the spot is at full speed. After a miss there, it can only be fewer: the goal doesn't move away from who is trying to reach it.
+        /// </summary>
+        private void chooseCleanPasses()
+        {
+            if (choice == null || measured == null || !atFullSpeed)
+                return;
+
+            double chance = measured.ChanceAt(top);
+            int worth = choice.PassesFor(missedPasses, chance, (end - start) / FullSpeed);
+
+            if (chosenPasses <= worth)
+                return;
+
+            chosenPasses = worth;
+            ChanceWhenChosen = chance;
+        }
+
+        private bool isHere(LeftSpot spot) => spot.Start < end && spot.End > start;
+
+        /// <summary>
+        /// Once it's taken long enough, what the player can do here now is good enough. Whether they've been faster doesn't matter: once can be luck.
+        /// </summary>
+        private void settleForLess()
+        {
+            if (!hasOwnSpeed || measured == null || passes < passes_until_easier)
+                return;
+
+            double can = measured.Goal(slowest);
+
+            if (can >= top)
+                return;
+
+            top = can;
+            missesAtFullSpeed = 0;
+            measuredSpeed = Math.Min(measuredSpeed, top);
+        }
+
         private int notesBetween(double from, double to) => objects.Count(o => o.StartTime >= from && o.StartTime < to);
+
+        /// <summary>
+        /// How many notes there are with those hit together as one.
+        /// </summary>
+        private int timesBetween(double from, double to) => Math.Max(1, objects.Where(o => o.StartTime >= from && o.StartTime < to).Select(o => o.StartTime).Distinct().Count());
 
         private double orFullSpeed(double speed) => speed >= nearly_full_speed * top ? top : speed;
 
@@ -338,10 +614,10 @@ namespace osu.Game.Rulesets.Mods
         {
             var missed = objects.Where(o => o.StartTime <= lastMiss && o.GetEndTime() >= lastMiss).ToList();
 
-            double missedEnd = missed.Select(o => o.GetEndTime()).DefaultIfEmpty(lastMiss).Max();
-            double judged = missed.Select(judgedBy).DefaultIfEmpty(lastMiss).Max();
+            double missedEnd = missed.Select(neededUntil).DefaultIfEmpty(lastMiss).Max();
+            double judged = missed.Select(o => neededUntil(o) + lateMargin(o)).DefaultIfEmpty(lastMiss).Max();
 
-            double latest = missedEnd + follow_through;
+            double latest = missedEnd + FOLLOW_THROUGH;
 
             foreach (var breakPeriod in breaks)
             {
@@ -352,8 +628,22 @@ namespace osu.Game.Rulesets.Mods
             latest = Math.Min(latest, objects.Max(judgedBy));
 
             return Math.Max(latest, judged);
+
+            // Up to where it was let go of, or where something else was missed meanwhile.
+            double neededUntil(HitObject o) => IsOnlyHeld(o) ? lastMiss : o.GetEndTime();
         }
 
-        private static double judgedBy(HitObject hitObject) => hitObject.GetEndTime() + Math.Max(least_late_margin, ModRewind.LateHitMargin(hitObject));
+        /// <summary>
+        /// Whether all there is between two times is the start of one long note. Pressing a key once isn't something to practise slowly, over and over.
+        /// </summary>
+        private bool isOnePress(double from, double to)
+        {
+            var inside = objects.Where(o => o.StartTime >= from && o.StartTime <= to).ToList();
+            return inside.Count == 1 && IsOnlyHeld(inside[0]);
+        }
+
+        private static double judgedBy(HitObject hitObject) => hitObject.GetEndTime() + lateMargin(hitObject);
+
+        private static double lateMargin(HitObject hitObject) => Math.Max(least_late_margin, ModRewind.LateHitMargin(hitObject));
     }
 }

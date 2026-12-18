@@ -77,26 +77,62 @@ namespace osu.Game.Rulesets.Osu.Objects.Drawables.Connections
 
         private void onPositionChanged(ValueChangedEvent<Vector2> obj) => refreshLifetimes();
 
+        /// <summary>
+        /// Rewind Trainer: whether to show nothing, as the object it starts from isn't there.
+        /// </summary>
+        private bool hidden;
+
+        /// <summary>
+        /// Rewind Trainer: the earliest time to show anything at.
+        /// </summary>
+        public double EarliestFadeIn { get; private set; } = double.NegativeInfinity;
+
+        /// <summary>
+        /// Rewind Trainer: call when a rewind goes back, as objects from before the place to play on from don't come back with it. Nothing should point from or to a circle that isn't there.
+        /// </summary>
+        /// <param name="start">Objects from here on are played again.</param>
+        /// <param name="time">Where the music goes back to, and stands still for a moment.</param>
+        public void PlayAgainFrom(double start, double time)
+        {
+            bool hide = Start.StartTime < start && Start.GetEndTime() <= start;
+
+            // Usually shown a little before the circle they lead to, which is hard to see while everything moves. When it stands still, they'd lead to nothing.
+            double appears = End == null ? double.NegativeInfinity : End.StartTime - End.TimePreempt;
+            double earliest = End != null && !hide && appears > time && firstFadeIn(End) <= time ? appears : double.NegativeInfinity;
+
+            if (hide == hidden && earliest == EarliestFadeIn)
+                return;
+
+            hidden = hide;
+            EarliestFadeIn = earliest;
+            refreshLifetimes();
+        }
+
         private void refreshLifetimes()
         {
-            if (End == null || End.NewCombo || Start is Spinner || End is Spinner)
+            if (hidden || End == null || End.NewCombo || Start is Spinner || End is Spinner)
             {
                 LifetimeEnd = LifetimeStart;
                 return;
             }
 
+            LifetimeStart = Math.Max(firstFadeIn(End), EarliestFadeIn);
+            LifetimeEnd = double.MaxValue; // This will be set by the connection.
+
+            Invalidated?.Invoke();
+        }
+
+        private double firstFadeIn(OsuHitObject end)
+        {
             Vector2 startPosition = Start.StackedEndPosition;
-            Vector2 endPosition = End.StackedPosition;
+            Vector2 endPosition = end.StackedPosition;
             Vector2 distanceVector = endPosition - startPosition;
 
             // The lifetime start will match the fade-in time of the first follow point.
             float fraction = (int)(FollowPointConnection.SPACING * 1.5) / distanceVector.Length;
-            FollowPointConnection.GetFadeTimes(Start, End, fraction, out double fadeInTime, out _);
+            FollowPointConnection.GetFadeTimes(Start, end, fraction, out double fadeInTime, out _);
 
-            LifetimeStart = fadeInTime;
-            LifetimeEnd = double.MaxValue; // This will be set by the connection.
-
-            Invalidated?.Invoke();
+            return fadeInTime;
         }
     }
 }

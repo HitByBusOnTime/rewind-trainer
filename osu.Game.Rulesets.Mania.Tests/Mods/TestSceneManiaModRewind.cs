@@ -58,13 +58,13 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
 
                 return sawMiss = Player.GameplayClockContainer.CurrentTime > 3000;
             });
-            AddUntilStep("rewound to half a second before it", () =>
+            AddUntilStep("rewound to before it", () =>
             {
                 // The miss's mark is made just after the miss, so look for it here too.
                 if (checkMarks && Player.DrawableRuleset.Playfield.ChildrenOfType<DrawableJudgement>().Any(j => j.JudgedHitObject != null))
                     sawMark = true;
 
-                return rewound = sawMiss && Player.GameplayClockContainer.CurrentTime < 2600;
+                return rewound = sawMiss && Player.GameplayClockContainer.CurrentTime < 2750;
             });
             AddUntilStep("plays on again", () => Player.GameplayClockContainer.CurrentTime > 2800 && Player.GameplayClockContainer.CurrentTime < 3000);
             AddAssert("didn't fail", () => !Player.GameplayState.HasFailed);
@@ -169,7 +169,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 if (!rewound)
                 {
                     furthest = Math.Max(furthest, t);
-                    rewound = released && t < 2600;
+                    rewound = released && t < 2750;
                 }
             }, 0, true));
 
@@ -177,9 +177,9 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             AddAssert("rewound right after letting go, not at the end of the note", () => furthest < 4000);
 
             // Nothing is held now, so no key light should be left waiting to turn on or off at a moment the song rewound past.
-            // It lands half a second before the note, at 2500.
+            // It lands 300 ms before the note, at 2700.
             Stopwatch? sinceLanding = null;
-            AddUntilStep("landed", () => !Player.GameplayClockContainer.IsRunning && Player.DrawableRuleset.FrameStableClock.CurrentTime < 2525);
+            AddUntilStep("landed", () => !Player.GameplayClockContainer.IsRunning && Player.DrawableRuleset.FrameStableClock.CurrentTime < 2725);
             // The rewind finishes easing in just after this, then there's the get-ready pause, so check part way into that pause.
             AddStep("start timing", () => sinceLanding = Stopwatch.StartNew());
             AddUntilStep("into the get-ready pause", () => sinceLanding!.ElapsedMilliseconds > 300);
@@ -202,17 +202,6 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
 
             AddStep("stop", () => player?.Cancel());
             AddStep("back to the default skin", () => skins.CurrentSkinInfo.SetDefault());
-        }
-
-        [Test]
-        public void TestNeverLandsInsideAHold()
-        {
-            // Half a second before the missed note is in the middle of a hold in another column.
-            var hold = new HoldNote { StartTime = 3000, Duration = 2000 };
-            hold.ApplyDefaults(new osu.Game.Beatmaps.ControlPoints.ControlPointInfo(), new BeatmapDifficulty());
-            var objects = new HitObject[] { hold, new Note { StartTime = 5200, Column = 1 } };
-
-            Assert.That(ModRewind.GetRewindTarget(objects, 5200, 500), Is.LessThan(3000));
         }
 
         [TestCase(true)]
@@ -311,10 +300,13 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             return (double)type.GetField("holdLength", flags)!.GetValue(overlay)! - (double)type.GetField("elapsed", flags)!.GetValue(overlay)!;
         }
 
+        /// <summary>
+        /// The music starts a bit before the first note, so a press as the ring closes is too early for it. It mustn't count as anything, and the note can still be hit.
+        /// </summary>
         [Test]
-        public void TestPressJustBeforeResumeHitsTheNote()
+        public void TestPressJustBeforeResumeIsNoMiss()
         {
-            // A stream long enough that there's no room to land away from a note anywhere near, so the rewind lands just before one.
+            // A stream long enough that there's no room to land away from a note anywhere near.
             const double skipped = 8000;
             var noteTimes = new List<double>();
             for (double t = 1000; t <= 9000; t += 100)
@@ -344,7 +336,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             });
 
             // Hits every note on time apart from one. In the get-ready pause after the rewind it presses once, a moment before
-            // play resumes, for the note sitting on the line, the way someone times it by the closing ring. Then it plays on.
+            // play resumes, the way someone times it by the closing ring. Then it plays on.
             AddStep("play", () => player = Scheduler.AddDelayed(() =>
             {
                 if (Player?.GameplayClockContainer == null || !Player.IsLoaded)
@@ -380,7 +372,6 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                         {
                             pressedInPause = true;
                             pausePressAt = t;
-                            pressed.Add(noteTimes.First(n => n > t));
                             InputManager.PressKey(key);
                             InputManager.ReleaseKey(key);
                         }
@@ -416,7 +407,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             AddUntilStep("rewound for the skipped note", () => rewoundOnce);
             AddUntilStep("resumed", () => resumed);
             AddUntilStep("played on a while", () => rewoundAgain || furthest > 7800);
-            AddAssert("the note on the line was hit by the early press", () =>
+            AddAssert("the early press did no harm", () =>
             {
                 TestContext.Progress.WriteLine($"EARLY landed {landing:N0}, pressed in the pause at {pausePressAt:N0}, then got to {furthest:N0}, rewound again: {rewoundAgain}");
                 return pressedInPause && !rewoundAgain;

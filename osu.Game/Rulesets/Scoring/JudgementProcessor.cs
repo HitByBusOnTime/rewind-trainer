@@ -50,6 +50,17 @@ namespace osu.Game.Rulesets.Scoring
         /// </summary>
         public IBindable<bool> HasCompleted => hasCompleted;
 
+        private bool staysCompleted;
+
+        /// <summary>
+        /// Rewind Trainer: everything was judged, and from now on going back in time doesn't change that.
+        /// </summary>
+        public void Finish()
+        {
+            staysCompleted = true;
+            hasCompleted.Value = true;
+        }
+
         /// <summary>
         /// Applies a <see cref="IBeatmap"/> to this <see cref="ScoreProcessor"/>.
         /// </summary>
@@ -202,6 +213,9 @@ namespace osu.Game.Rulesets.Scoring
         protected override void Update()
         {
             base.Update();
+
+            if (staysCompleted)
+                return;
 
             hasCompleted.Value =
                 JudgedHits == MaxHits

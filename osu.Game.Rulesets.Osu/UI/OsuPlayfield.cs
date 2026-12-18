@@ -176,6 +176,8 @@ namespace osu.Game.Rulesets.Osu.UI
             borderContainer.Padding = new MarginPadding(OsuHitObject.OBJECT_RADIUS * -LegacyRulesetExtensions.CalculateScaleFromCircleSize(beatmap.Difficulty.CircleSize, true));
         }
 
+        protected override void OnPlayAgainFrom(double start, double time) => FollowPoints.PlayAgainFrom(start, time);
+
         protected override HitObjectLifetimeEntry CreateLifetimeEntry(HitObject hitObject) => new OsuHitObjectLifetimeEntry(hitObject);
 
         protected override void OnHitObjectAdded(HitObject hitObject)

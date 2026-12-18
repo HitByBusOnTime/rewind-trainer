@@ -48,7 +48,7 @@ namespace osu.Game.Rulesets.Osu.Mods
 
             random = new Random((int)Seed.Value);
 
-            var positionInfos = OsuHitObjectGenerationUtils.GeneratePositionInfos(osuBeatmap.HitObjects);
+            var positionInfos = OsuHitObjectGenerationUtils.GeneratePositionInfos(ToShuffle(osuBeatmap, osuBeatmap.HitObjects));
 
             // Offsets the angles of all hit objects in a "section" by the same amount.
             float sectionOffset = 0;
@@ -98,7 +98,8 @@ namespace osu.Game.Rulesets.Osu.Mods
                 }
             }
 
-            osuBeatmap.HitObjects = OsuHitObjectGenerationUtils.RepositionHitObjects(positionInfos);
+            // The same objects, only somewhere else.
+            OsuHitObjectGenerationUtils.RepositionHitObjects(positionInfos);
         }
 
         private float getRandomOffset(float stdDev)

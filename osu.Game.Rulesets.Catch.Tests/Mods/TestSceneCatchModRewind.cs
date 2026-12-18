@@ -48,9 +48,10 @@ namespace osu.Game.Rulesets.Catch.Tests.Mods
                 if (checkMarks && Player.DrawableRuleset.Playfield.ChildrenOfType<DrawableJudgement>().Any(j => j.JudgedHitObject != null))
                     sawMark = true;
 
-                return sawMiss = Player.GameplayClockContainer.CurrentTime > 3000;
+                // Fruit is judged right when it gets there, so the rewind starts before a step may see the time past it.
+                return sawMiss = Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds > 0;
             });
-            AddUntilStep("rewound to half a second before it", () =>
+            AddUntilStep("rewound to before it", () =>
             {
                 // The miss's mark is made just after the miss, so look for it here too.
                 if (checkMarks && Player.DrawableRuleset.Playfield.ChildrenOfType<DrawableJudgement>().Any(j => j.JudgedHitObject != null))
@@ -58,7 +59,7 @@ namespace osu.Game.Rulesets.Catch.Tests.Mods
 
                 return rewound = sawMiss && Player.GameplayClockContainer.CurrentTime < 2600;
             });
-            AddUntilStep("plays on again", () => Player.GameplayClockContainer.CurrentTime > 2800 && Player.GameplayClockContainer.CurrentTime < 3000);
+            AddUntilStep("plays on again", () => Player.GameplayClockContainer.IsRunning && Player.GameplayClockContainer.CurrentTime < 3000);
             AddAssert("didn't fail", () => !Player.GameplayState.HasFailed);
 
             if (checkMarks)
@@ -96,11 +97,12 @@ namespace osu.Game.Rulesets.Catch.Tests.Mods
 
             createRewindTest(new CatchModRewindOnMiss(), new Fruit { StartTime = 3000, X = 0 }, false);
 
-            AddUntilStep("rewinding again", () => sawMiss && Player.GameplayClockContainer.CurrentTime > 3000);
-            AddUntilStep("back at the start of the rewind", () => Player.GameplayClockContainer.CurrentTime < 2600);
-            AddStep("press and hold left", () => InputManager.PressKey(Key.Left));
-            AddUntilStep("playing again", () => Player.GameplayClockContainer.IsRunning && Player.GameplayClockContainer.CurrentTime > 2550);
-            AddStep("note where the catcher is", () => startX = Player.ChildrenOfType<Catcher>().First().X);
+            AddUntilStep("paused after a rewind", () => !Player.GameplayClockContainer.IsRunning && Player.GameplayClockContainer.CurrentTime < 2600);
+            AddStep("press and hold left", () =>
+            {
+                startX = Player.ChildrenOfType<Catcher>().First().X;
+                InputManager.PressKey(Key.Left);
+            });
             AddUntilStep("the catcher moves left", () => Player.ChildrenOfType<Catcher>().First().X < startX - 20);
             AddStep("let go", () => InputManager.ReleaseKey(Key.Left));
         }
