@@ -83,11 +83,15 @@ Other things this build adds:
 2. Open the folder and double-click `Rewind Trainer.exe`. Windows may warn you because the program isn't signed. Leave the `game` folder next to it.
 3. If you have osu!(lazer) on this computer, your settings, key bindings, skins, beatmaps and scores are copied across the first time you open it. Close osu! first. To add more later, drag `.osz` beatmap files and `.osk` skin files onto the window.
 
-Your data is kept in `%APPDATA%\rewind-trainer`. The first-time copy only reads your osu! folder and never changes it, your login isn't copied, and nothing leaves your computer. How each play with a rewind mod went (misses, speeds and timing) is kept in `practice-log.jsonl` in that folder, which is how Rewind Overload knows how fast you played a map last time. You can delete it. Beatmaps and skins are linked rather than duplicated, so they take almost no extra disk space. After that the two are separate: changes in one don't appear in the other.
+Your data is kept in `%APPDATA%\rewind-trainer`. The first-time copy only reads your osu! folder and never changes it, and your login isn't copied. How each play with a rewind mod went (misses, speeds and timing) is kept in `practice-log.jsonl` in that folder, which is how Rewind Overload knows how fast you played a map last time. You can delete it.
+
+**Sharing your practice record (only if you say yes).** The first time you start it, the game asks once whether you want to help make Rewind Trainer better by sharing that record anonymously. If you say yes, `practice-log.jsonl` and `practice-notes.jsonl` are sent to the Rewind Trainer data server, never while you're playing. They hold which notes you hit and missed, at what speed, with which mods and on which maps. No name, account, replays or other files are sent; your copy is identified only by a random number. You can turn it off any time in Settings > Gameplay ("Share practice data anonymously"), and everything you shared is then deleted from the server.
+
+Beatmaps and skins are linked rather than duplicated, so they take almost no extra disk space. After that the two are separate: changes in one don't appear in the other.
 
 ## What this build leaves out
 
-- **No online features.** It has no login, leaderboards, multiplayer, beatmap downloads, error reporting or osu! updates, and it doesn't connect to the osu! servers. It only asks GitHub whether a new Rewind Trainer is out. Scores are only saved on your computer. Parts of the interface still show these features, but they don't work.
+- **No online features.** It has no login, leaderboards, multiplayer, beatmap downloads, error reporting or osu! updates, and it doesn't connect to the osu! servers. It only asks GitHub whether a new Rewind Trainer is out, and sends your practice record to the Rewind Trainer data server if you agreed to share it. Scores are only saved on your computer. Parts of the interface still show these features, but they don't work.
 - **New versions update themselves.** From v1.15 on, `Rewind Trainer.exe` checks for a new version when you start it and offers to install it. Your settings, maps, skins and scores stay. Say no and it won't ask about that version again.
 - **Different fonts.** Everything uses Inter, because the original Torus and Venera fonts need a commercial licence to distribute. The packaged build has them removed.
 

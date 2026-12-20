@@ -131,6 +131,8 @@ namespace osu.Game.Configuration
             SetDefault(OsuSetting.BeatmapColours, true);
             SetDefault(OsuSetting.BeatmapHitsounds, true);
             SetDefault(OsuSetting.AutoSkip, true);
+            SetDefault(OsuSetting.SharePracticeData, false);
+            SetDefault(OsuSetting.SharePracticeDataAsked, false);
             SetDefault(OsuSetting.SongSelectSearches, string.Empty);
             SetDefault(OsuSetting.RememberSearchPerMode, true);
 
@@ -503,5 +505,15 @@ namespace osu.Game.Configuration
         /// Rewind Trainer: keep a search for each mode in song select, also when the game is closed.
         /// </summary>
         RememberSearchPerMode,
+
+        /// <summary>
+        /// Rewind Trainer: share the practice record anonymously (see <see cref="Online.PracticeSharing.PracticeDataSharing"/>).
+        /// </summary>
+        SharePracticeData,
+
+        /// <summary>
+        /// Rewind Trainer: whether the player was asked about <see cref="SharePracticeData"/>.
+        /// </summary>
+        SharePracticeDataAsked,
     }
 }
