@@ -161,6 +161,25 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(new MeasuredMapSpeed(notesAt(starts), between_misses, expectedFor: _ => 0.001).Speed, Is.EqualTo(0.01), "never under one percent");
         }
 
+        /// <summary>
+        /// In a Practice map's parts the hard notes play at the speed of the rest of their map: it doesn't slow down there until each part is missed about once.
+        /// </summary>
+        [Test]
+        public void TestPracticePartsPlayHardNotesAtTheMapsSpeed()
+        {
+            var starts = easyThenHard();
+
+            double speedAt(bool practice, int note)
+            {
+                var speed = new MeasuredMapSpeed(notesAt(starts), between_misses, 1) { NoSlowerAtHardNotes = practice };
+                speed.StartAt(starts[note]);
+                return speed.Speed;
+            }
+
+            Assert.That(speedAt(false, 90), Is.LessThan(speedAt(false, 10) * 0.97), "slower at the hard part of the map itself");
+            Assert.That(speedAt(true, 90), Is.EqualTo(speedAt(true, 10)).Within(0.001), "not in a part of a Practice map");
+        }
+
         [Test]
         public void TestEffortComparesMaps()
         {

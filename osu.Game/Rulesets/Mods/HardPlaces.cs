@@ -87,8 +87,10 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="plays">The earlier plays, or none.</param>
         /// <param name="parts">How hard the notes are by the map itself, which doesn't make them a hard place.</param>
         /// <param name="notesBetweenMisses">How many notes there are between misses at the <see cref="EarlierPlay.PlayerSpeed"/>.</param>
-        public HardPlaces(double[] starts, double[] weights, IEnumerable<EarlierPlay>? plays = null, PartDifficulty? parts = null, int notesBetweenMisses = 30)
+        /// <param name="atAnySpeed">Whether the note at a time has a shape the player misses at any speed (<see cref="ShapeCatalog.IsMissedAtAnySpeed"/>). Misses there don't make a hard place.</param>
+        public HardPlaces(double[] starts, double[] weights, IEnumerable<EarlierPlay>? plays = null, PartDifficulty? parts = null, int notesBetweenMisses = 30, Func<double, bool>? atAnySpeed = null)
         {
+            this.atAnySpeed = atAnySpeed;
             this.starts = starts;
             this.parts = parts;
             this.notesBetweenMisses = notesBetweenMisses;
@@ -199,6 +201,8 @@ namespace osu.Game.Rulesets.Mods
         /// Adds what one play says about each note: how it went the first time, and all the tries at spots that were repeated.
         /// </summary>
         /// <returns>Whether it says anything.</returns>
+        private readonly Func<double, bool>? atAnySpeed;
+
         private bool add(EarlierPlay play, double[] weights, double[]?[] evidence, int[] laterPlays)
         {
             var (firstTries, repeated) = play.TriesOf(starts);
@@ -229,7 +233,7 @@ namespace osu.Game.Rulesets.Mods
 
             void addTo(int note, double played, bool missed, double worth)
             {
-                if (laterPlays[note] >= PLAYS || !play.Has(starts[note]))
+                if (laterPlays[note] >= PLAYS || !play.Has(starts[note]) || atAnySpeed?.Invoke(starts[note]) == true)
                     return;
 
                 tried.Add(note);

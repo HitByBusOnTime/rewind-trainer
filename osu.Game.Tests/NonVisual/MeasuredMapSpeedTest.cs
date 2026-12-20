@@ -70,6 +70,32 @@ namespace osu.Game.Tests.NonVisual
             return (speeds.Skip(count / 2).Average(), misses, jump);
         }
 
+        /// <summary>
+        /// A miss at a pattern the player misses at any speed doesn't slow the map down: that wouldn't help. Other misses still do.
+        /// </summary>
+        [Test]
+        public void TestAMissAtAnySpeedDoesntSlowDown()
+        {
+            var objects = notes(100);
+            var proof = new MeasuredMapSpeed(objects, between_misses, null, playsAt(objects, 1), atAnySpeed: t => t == objects[50].StartTime);
+            var usual = new MeasuredMapSpeed(objects, between_misses, null, playsAt(objects, 1));
+
+            foreach (var speed in new[] { proof, usual })
+            {
+                for (int i = 0; i < 50; i++)
+                    speed.Hit(objects[i].StartTime);
+            }
+
+            // Earlier plays hit that note too, which said a bit about the player's speed in the usual map.
+            double proofBefore = proof.Speed, usualBefore = usual.Speed;
+
+            proof.Missed(objects[50].StartTime);
+            usual.Missed(objects[50].StartTime);
+
+            Assert.That(proof.Speed, Is.GreaterThanOrEqualTo(proofBefore - 0.001), "not slower");
+            Assert.That(usual.Speed, Is.LessThan(usualBefore - 0.01), "slower");
+        }
+
         [Test]
         public void TestStartsCarefullyWhenNothingIsKnown()
         {

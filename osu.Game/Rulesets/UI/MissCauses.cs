@@ -1,0 +1,246 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using osu.Framework.Graphics;
+using osu.Framework.Input.Bindings;
+using osu.Framework.Input.Events;
+using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Scoring;
+using osuTK;
+
+namespace osu.Game.Rulesets.UI
+{
+    /// <summary>
+    /// Rewind Trainer: why a note was missed, from what the player pressed around it (2026-12-20, "the objective its perfect prediction"). A miss of aim, of timing
+    /// or of reading needs other practice, and the speed alone can't tell them apart: the record keeps the cause of each miss (<see cref="Mods.PracticeLog"/>) and
+    /// the Practice map chooses parts by the causes the player misses for (<see cref="Mods.ShapeCatalog"/>).
+    /// Each ruleset tells its own (<see cref="DrawableRuleset{TObject}.CreateMissCauses"/>). It only watches: nothing is shown, and no press is taken from the game.
+    /// </summary>
+    public abstract partial class MissCauses : Component
+    {
+        /// <summary>
+        /// Pressed for that note, but outside its hit window; or a long note let go of too early or too late.
+        /// </summary>
+        public const string TIMING = "timing";
+
+        /// <summary>
+        /// Pressed in time, but not on it: the cursor or the catcher was somewhere else.
+        /// </summary>
+        public const string AIM = "aim";
+
+        /// <summary>
+        /// Pressed in time, but the wrong thing: another column in mania, the other colour in taiko.
+        /// </summary>
+        public const string WRONG = "wrong";
+
+        /// <summary>
+        /// Nothing was pressed near it.
+        /// </summary>
+        public const string NONE = "none";
+
+        /// <summary>
+        /// A spinner, drum roll or swell that wasn't finished.
+        /// </summary>
+        public const string SPIN = "spin";
+
+        /// <summary>
+        /// Every cause, in the order they're shown.
+        /// </summary>
+        public static readonly string[] ALL = { TIMING, AIM, WRONG, NONE, SPIN };
+
+        /// <summary>
+        /// Why a result is a miss, or why it rewinds although it was hit (always <see cref="TIMING"/> then: it wasn't hit perfectly in time).
+        /// Ask while the result is new: it's told from what was pressed up to then, and the cursor where it is then.
+        /// </summary>
+        /// <returns>One of <see cref="ALL"/>, or null if it can't be told.</returns>
+        public abstract string? CauseOf(JudgementResult result);
+
+        private static readonly HitResult[] widest_first = { HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect };
+
+        /// <summary>
+        /// How far from its time an object can be pressed and still be hit, or 0 if it isn't hit by pressing.
+        /// </summary>
+        protected static double HitWindowOf(HitObject hitObject)
+        {
+            if (hitObject.HitWindows is not HitWindows windows || windows == HitWindows.Empty)
+                return 0;
+
+            foreach (var result in widest_first)
+            {
+                if (windows.IsHitResultAllowed(result))
+                    return windows.WindowFor(result);
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// How far from its time a press still counts for an object, as a miss outside its <see cref="HitWindowOf"/>.
+        /// </summary>
+        protected static double MissWindowOf(HitObject hitObject)
+        {
+            double hit = HitWindowOf(hitObject);
+
+            if (hitObject.HitWindows is not HitWindows windows || windows == HitWindows.Empty || !windows.IsHitResultAllowed(HitResult.Miss))
+                return hit;
+
+            return Math.Max(hit, windows.WindowFor(HitResult.Miss));
+        }
+    }
+
+    /// <summary>
+    /// <see cref="MissCauses"/> for a ruleset whose notes are hit by pressing its actions. It keeps the last presses in a ring, so watching costs nothing per frame
+    /// (2026-12: the player had lag before): no allocation for a press, a short look back for a miss.
+    /// </summary>
+    public abstract partial class MissCauses<TAction> : MissCauses, IKeyBindingHandler<TAction>
+        where TAction : struct
+    {
+        /// <summary>
+        /// One press of an action.
+        /// </summary>
+        protected struct Press
+        {
+            /// <summary>
+            /// When, in the song's time.
+            /// </summary>
+            public double Time;
+
+            public TAction Action;
+
+            /// <summary>
+            /// Where the cursor was, in the playfield's own units, for modes where that matters (<see cref="PositionOf"/>).
+            /// </summary>
+            public Vector2 Position;
+
+            /// <summary>
+            /// Whether it hit a note, so it wasn't for another one.
+            /// </summary>
+            public bool Used;
+        }
+
+        /// <summary>
+        /// More than are ever pressed within a note's miss window, even when the song is slowed down a lot.
+        /// </summary>
+        private const int capacity = 64;
+
+        private readonly Press[] presses = new Press[capacity];
+        private int newest = -1;
+
+        /// <summary>
+        /// How many presses are kept.
+        /// </summary>
+        protected int PressCount { get; private set; }
+
+        /// <summary>
+        /// A press kept, the latest first.
+        /// </summary>
+        /// <param name="ago">0 for the latest, up to <see cref="PressCount"/> - 1.</param>
+        protected ref Press PressAt(int ago) => ref presses[(newest - ago + capacity) % capacity];
+
+        private readonly DrawableRuleset drawableRuleset;
+
+        protected MissCauses(DrawableRuleset drawableRuleset)
+        {
+            this.drawableRuleset = drawableRuleset;
+
+            // Before anything else that hears of results: those may ask for a cause straight away.
+            drawableRuleset.NewResult += markUsed;
+            drawableRuleset.RevertResult += OnRevertResult;
+        }
+
+        /// <summary>
+        /// Called for every result, before anything else hears of it.
+        /// </summary>
+        protected virtual void OnNewResult(JudgementResult result)
+        {
+        }
+
+        /// <summary>
+        /// Called when a result is undone, as a rewind goes back past it.
+        /// </summary>
+        protected virtual void OnRevertResult(JudgementResult result)
+        {
+        }
+
+        /// <summary>
+        /// Whether a press of an action can hit something, so it's kept.
+        /// </summary>
+        protected virtual bool Counts(TAction action) => true;
+
+        /// <summary>
+        /// Where a press at a place on the screen is, in the units the notes are placed in. Only for modes where that matters.
+        /// </summary>
+        protected virtual Vector2 PositionOf(Vector2 screenSpacePosition) => Vector2.Zero;
+
+        /// <summary>
+        /// Whether an object is hit by a press, so a press it was hit by was for it and no other.
+        /// </summary>
+        protected virtual bool IsPressedFor(HitObject hitObject) => false;
+
+        /// <summary>
+        /// Whether a press can be the one that hit an object (<see cref="IsPressedFor"/>).
+        /// </summary>
+        protected virtual bool CanHit(in Press press, HitObject hitObject) => true;
+
+        public bool OnPressed(KeyBindingPressEvent<TAction> e)
+        {
+            if (!e.Repeat && Counts(e.Action))
+            {
+                newest = (newest + 1) % capacity;
+                PressCount = Math.Min(PressCount + 1, capacity);
+                presses[newest] = new Press { Time = Time.Current, Action = e.Action, Position = PositionOf(e.ScreenSpaceMousePosition) };
+            }
+
+            // Only watching.
+            return false;
+        }
+
+        public void OnReleased(KeyBindingReleaseEvent<TAction> e)
+        {
+        }
+
+        protected override void Update()
+        {
+            base.Update();
+
+            // Presses after a rewind's landing never happened, as far as the notes after it are concerned.
+            while (PressCount > 0 && presses[newest].Time > Time.Current)
+            {
+                newest = (newest - 1 + capacity) % capacity;
+                PressCount--;
+            }
+        }
+
+        private void markUsed(JudgementResult result)
+        {
+            OnNewResult(result);
+
+            if (!result.IsHit || !IsPressedFor(result.HitObject))
+                return;
+
+            // A press hits in the moment it's made.
+            for (int ago = 0; ago < PressCount; ago++)
+            {
+                ref var press = ref PressAt(ago);
+
+                if (press.Time < result.TimeAbsolute - 1)
+                    return;
+
+                if (!press.Used && press.Time <= result.TimeAbsolute + 1 && CanHit(press, result.HitObject))
+                {
+                    press.Used = true;
+                    return;
+                }
+            }
+        }
+
+        protected override void Dispose(bool isDisposing)
+        {
+            drawableRuleset.NewResult -= markUsed;
+            drawableRuleset.RevertResult -= OnRevertResult;
+            base.Dispose(isDisposing);
+        }
+    }
+}

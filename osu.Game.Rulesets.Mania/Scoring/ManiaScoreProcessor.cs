@@ -22,6 +22,9 @@ namespace osu.Game.Rulesets.Mania.Scoring
         {
         }
 
+        // A map that switches between key layouts: what each layout plays is what's scored.
+        public override void ApplyBeatmap(IBeatmap beatmap) => base.ApplyBeatmap(osu.Game.Rulesets.AllModes.AllModesRuleset.PlayableObjectsOf(beatmap, Mods.Value));
+
         protected override IEnumerable<HitObject> EnumerateHitObjects(IBeatmap beatmap)
             => base.EnumerateHitObjects(beatmap).Order(JudgementOrderComparer.DEFAULT);
 

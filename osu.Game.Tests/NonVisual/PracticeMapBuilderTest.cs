@@ -15,7 +15,10 @@ using osu.Game.IO;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Catch;
 using osu.Game.Rulesets.Catch.Objects;
+using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mania;
+using osu.Game.Rulesets.Mania.Beatmaps;
+using osu.Game.Rulesets.Mania.Mods;
 using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
@@ -71,6 +74,79 @@ namespace osu.Game.Tests.NonVisual
         /// <summary>
         /// One map can have parts for every mode, one after another. Each of them plays just like it does in its own map, and nothing of another mode is there at the same time.
         /// </summary>
+        /// <summary>
+        /// The mania Practice map has a map for each key layout and stays a mania map (2026-12-19: "i want just 1 map that switches when a section its finished
+        /// to the key layout of the section").
+        /// </summary>
+        [Test]
+        public void TestManiaPartsOfEveryKeyLayoutInOneManiaMap()
+        {
+            var mania = new ManiaRuleset().RulesetInfo;
+            var read = saved(osu.Game.Tests.Visual.Gameplay.TestSceneManiaKeyLayoutsPlayer.LayoutsMap(mania, new[] { 7, 4, 7 }));
+
+            Assert.That(read.BeatmapInfo.Ruleset.OnlineID, Is.EqualTo(3), "listed under mania");
+            Assert.That(read.ModeBeatmaps.Select(m => m.Difficulty.CircleSize), Is.EqualTo(new[] { 4f, 7f }));
+            Assert.That(AllModesRuleset.KeysOf(read), Is.EqualTo(new[] { "mania4K", "mania7K" }), "each key layout has a record of its own");
+            Assert.That(DrawableAllModesRuleset.NamesOf(read), Is.EqualTo(new[] { "4K", "7K" }));
+            Assert.That(read.PracticeParts.Select(p => p.Map), Is.EqualTo(new[] { "map7", "map4", "map7" }), "in the order they were given");
+
+            var layouts = read.ModeBeatmaps.Select(m => (ManiaBeatmap)new FlatWorkingBeatmap(m).GetPlayableBeatmap(mania)).ToList();
+            Assert.That(layouts.Select(l => l.TotalColumns), Is.EqualTo(new[] { 4, 7 }));
+            Assert.That(layouts.Select(l => l.PracticeParts.Count), Is.EqualTo(new[] { 1, 2 }));
+            Assert.That(layouts.SelectMany(l => l.HitObjects).Select(h => h.Column).Max(), Is.EqualTo(6));
+
+            var whole = (ManiaBeatmap)new FlatWorkingBeatmap(read).GetPlayableBeatmap(mania);
+            Assert.That(whole.TotalColumns, Is.EqualTo(7), "as many keys as the most");
+            Assert.That(whole.HitObjects.Select(h => h.StartTime), Is.EqualTo(layouts.SelectMany(l => l.HitObjects).Select(h => h.StartTime).Distinct().Order()), "a note wherever there's one");
+        }
+
+        /// <summary>
+        /// With only one key layout of mania in the map of every mode, mania still says its keys when it takes over.
+        /// </summary>
+        [Test]
+        public void TestManiaSaysItsKeysInTheMapOfEveryMode()
+        {
+            var map = decode(TestResources.OpenResource("Soleily - Renatus (Gamu) [Insane].osu"));
+            double[] starts = map.HitObjects.Select(o => o.StartTime).ToArray();
+            var mania = new ManiaRuleset().RulesetInfo;
+            var osu = new OsuRuleset();
+
+            var sources = new[]
+            {
+                (new PracticeMapBuilder.Source(new PracticeSpots.Spot("a", starts[40], starts[48], default), playable(map, osu)), osu.RulesetInfo),
+                (new PracticeMapBuilder.Source(new PracticeSpots.Spot("a", starts[100], starts[108], default), new FlatWorkingBeatmap(map).GetPlayableBeatmap(mania, new Mod[] { new ManiaModKey7() })), mania),
+            };
+
+            var read = saved(PracticeMapBuilder.BuildAllModes(sources, new RulesetInfo("all", "all the gamemodes", "all", -1)).beatmap);
+
+            Assert.That(DrawableAllModesRuleset.NamesOf(read), Is.EqualTo(new[] { "osu!", "osu!mania 7K" }));
+        }
+
+        /// <summary>
+        /// The map of every mode has every key layout of mania, as modes of their own.
+        /// </summary>
+        [Test]
+        public void TestEveryModesMapHasEachKeyLayout()
+        {
+            var map = decode(TestResources.OpenResource("Soleily - Renatus (Gamu) [Insane].osu"));
+            double[] starts = map.HitObjects.Select(o => o.StartTime).ToArray();
+            var mania = new ManiaRuleset().RulesetInfo;
+            var osu = new OsuRuleset();
+
+            var sources = new[]
+            {
+                (new PracticeMapBuilder.Source(new PracticeSpots.Spot("a", starts[40], starts[48], default), playable(map, osu)), osu.RulesetInfo),
+                (new PracticeMapBuilder.Source(new PracticeSpots.Spot("a", starts[100], starts[108], default), new FlatWorkingBeatmap(map).GetPlayableBeatmap(mania, new Mod[] { new ManiaModKey7() })), mania),
+                (new PracticeMapBuilder.Source(new PracticeSpots.Spot("a", starts[160], starts[168], default), new FlatWorkingBeatmap(map).GetPlayableBeatmap(mania, new Mod[] { new ManiaModKey4() })), mania),
+            };
+
+            var read = saved(PracticeMapBuilder.BuildAllModes(sources, new RulesetInfo("all", "all the gamemodes", "all", -1)).beatmap);
+
+            Assert.That(read.BeatmapInfo.Ruleset.OnlineID, Is.Not.EqualTo(3), "not listed under mania");
+            Assert.That(AllModesRuleset.KeysOf(read), Is.EqualTo(new[] { "osu", "mania4K", "mania7K" }));
+            Assert.That(DrawableAllModesRuleset.NamesOf(read), Is.EqualTo(new[] { "osu!", "osu!mania 4K", "osu!mania 7K" }));
+        }
+
         [Test]
         public void TestPartsOfAllModesInOneMap()
         {
@@ -82,7 +158,7 @@ namespace osu.Game.Tests.NonVisual
             var spots = modes.Select((mode, i) => (mode, spot: new PracticeSpots.Spot("a", starts[40 + i * 60], starts[40 + i * 60 + 15], default))).ToList();
 
             var sources = spots.Select(s => (new PracticeMapBuilder.Source(s.spot, playable(map, RulesetFor(s.mode))), RulesetFor(s.mode).RulesetInfo)).ToList();
-            var (built, clips, length) = PracticeMapBuilder.BuildAllModes(sources, new RulesetInfo("all", "all modes", "all", -1));
+            var (built, clips, length) = PracticeMapBuilder.BuildAllModes(sources, new RulesetInfo("all", "all the gamemodes", "all", -1));
             var read = saved(built);
 
             Assert.That(read.ModeBeatmaps.Select(m => m.BeatmapInfo.Ruleset.OnlineID), Is.EqualTo(new[] { 0, 1, 2, 3 }));
@@ -186,6 +262,83 @@ namespace osu.Game.Tests.NonVisual
             }
 
             Assert.That(length, Is.EqualTo(at).Within(1));
+        }
+
+        /// <summary>
+        /// With a count-in of two beats a part's music starts two beats before its first note, or as long before as that note takes to come into sight; the parts are closer
+        /// together, and each knows its count-in, also after being saved.
+        /// </summary>
+        [Test]
+        public void TestShortCountIn()
+        {
+            var map = decode(TestResources.OpenResource("Soleily - Renatus (Gamu) [Insane].osu"));
+            double[] starts = map.HitObjects.Select(o => o.StartTime).ToArray();
+            var ruleset = new OsuRuleset();
+
+            (Beatmap beatmap, IReadOnlyList<PracticeMapBuilder.Clip> clips, double length) build(int? countIn)
+                => PracticeMapBuilder.Build(new[] { 40, 200, 400 }.Select(n => new PracticeMapBuilder.Source(new PracticeSpots.Spot("a", starts[n], starts[n + 10], default), playable(map, ruleset), 0, countIn)).ToList(),
+                    ruleset.RulesetInfo);
+
+            var (measure, measureClips, measureLength) = build(null);
+            var (shorter, shorterClips, shorterLength) = build(PracticeSpots.SHORT_COUNT_IN);
+
+            Assert.That(measure.PracticeParts.Select(p => p.CountIn), Has.All.Null);
+            Assert.That(shorterLength, Is.LessThan(measureLength - 1000));
+
+            foreach (var (clip, part) in shorterClips.Zip(shorter.PracticeParts))
+            {
+                var first = (OsuHitObject)shorter.HitObjects.First(o => o.StartTime == part.At);
+                double beat = shorter.ControlPointInfo.TimingPointAt(part.At).BeatLength;
+                double lead = part.At - clip.At;
+
+                Assert.That(lead, Is.GreaterThanOrEqualTo(first.TimePreempt));
+                Assert.That(lead, Is.LessThan(Math.Max(first.TimePreempt, 2 * beat) + 2 * beat));
+                Assert.That(part.CountIn, Is.EqualTo((int)Math.Round(lead / beat)));
+                Assert.That(clip.FadeIn, Is.LessThanOrEqualTo(beat + 0.001));
+
+                var saved = PracticePart.Decode(part.Encode());
+                Assert.That(saved.CountIn, Is.EqualTo(part.CountIn));
+            }
+
+            Assert.That(shorter.PracticeParts.Select(p => p.CountIn), Has.All.LessThan(4));
+        }
+
+        /// <summary>
+        /// Parts saved before the count-in was kept still open, with or without the placement of the mod Random, and new ones keep both.
+        /// </summary>
+        [Test]
+        public void TestPartsSavedBeforeTheCountIn()
+        {
+            const string settings = "{\"seed\":8,\"angle_sharpness\":2.5}";
+            var random = new RandomPlacement("0123456789abcdef0123456789abcdef", settings);
+
+            var old = PracticePart.Decode("a,100,900,5000,5,4,8,9,1.4,1,1234," + random.Map + "," + settings);
+            Assert.That(old.Chosen, Is.EqualTo("1234"));
+            Assert.That(old.Random, Is.EqualTo(random));
+            Assert.That(old.CountIn, Is.Null);
+
+            var oldPlain = PracticePart.Decode("a,100,900,5000,5,4,8,9,1.4,1,");
+            Assert.That(oldPlain.Chosen, Is.Null);
+            Assert.That(oldPlain.Random, Is.Null);
+            Assert.That(oldPlain.CountIn, Is.Null);
+
+            foreach (var part in new[]
+                     {
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), "1234", random, 2),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), null, random),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), null, null, 3),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty()),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), "1234", random, 2, 0.734, true),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), null, random, null, 0.5),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), null, null, null, null, true),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), "1234", random, 2, 0.734, true, 0.183),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), null, null, null, null, true, 0.25),
+                     })
+            {
+                var saved = PracticePart.Decode(part.Encode());
+                Assert.That((saved.Chosen, saved.Random, saved.CountIn, saved.Predicted, saved.Timing, saved.UsualNotBest),
+                    Is.EqualTo((part.Chosen, part.Random, part.CountIn, part.Predicted, part.Timing, part.UsualNotBest)));
+            }
         }
 
         [Test]

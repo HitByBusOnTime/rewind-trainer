@@ -43,9 +43,9 @@ namespace osu.Game.Database
         public static readonly Guid SET_ID = new Guid("7a6f7065-6e65-4d61-8000-5072616374ff");
 
         /// <summary>
-        /// The least parts to add from a map the player may never have played, for a pattern they often miss.
+        /// The least parts chosen by the shapes of their notes, from maps the player may never have played, when the shapes tell their misses at all.
         /// </summary>
-        private const int least_for_pattern = 2;
+        private const int least_chosen = 2;
 
         /// <summary>
         /// How many maps to look through for each part like that.
@@ -77,6 +77,197 @@ namespace osu.Game.Database
 
         private readonly CancellationTokenSource disposed = new CancellationTokenSource();
 
+        /// <summary>
+        /// Rounds of a Practice map waiting to be made: which difficulty, from the record up to this length.
+        /// </summary>
+        private readonly List<(long length, Guid difficulty, TaskCompletionSource<BeatmapInfo?> done)> rounds = new List<(long, Guid, TaskCompletionSource<BeatmapInfo?>)>();
+
+        private readonly AutoResetEvent wake = new AutoResetEvent(false);
+
+        /// <summary>
+        /// The players loading, playing, or showing their results: nothing is made then but a round one of them waits for. Weak, so one that's never let go of doesn't stop it for good.
+        /// </summary>
+        private readonly List<WeakReference<object>> players = new List<WeakReference<object>>();
+
+        /// <summary>
+        /// A player starts loading. What's half made is let go of before its song starts (2026-12-19: "its lag in osu on any map actualy": maps were made after every play,
+        /// and when the next song started the making only paused, holding every map it had opened, 2-3.5 GB).
+        /// </summary>
+        /// <param name="player">What stands for the player, and says when it's gone.</param>
+        public void PlayerComing(object player)
+        {
+            lock (players)
+                players.Add(new WeakReference<object>(player));
+        }
+
+        /// <summary>
+        /// A player is gone: what's left is made now.
+        /// </summary>
+        public void PlayerGone(object player)
+        {
+            lock (players)
+                players.RemoveAll(p => !p.TryGetTarget(out var o) || o == player);
+
+            wake.Set();
+        }
+
+        private bool playerAhead()
+        {
+            // Tests make rounds by themselves while their player waits.
+            if (!RunsByItself)
+                return false;
+
+            lock (players)
+            {
+                players.RemoveAll(p => !p.TryGetTarget(out _));
+                return players.Count > 0;
+            }
+        }
+
+        /// <summary>
+        /// Whether maps are being made now, not waiting for a player.
+        /// </summary>
+        public bool Working { get; private set; }
+
+        /// <summary>
+        /// Whether what's being made now is let go of when a player comes: not a round a player waits for.
+        /// </summary>
+        private volatile bool letGoForPlayer;
+
+        private class PlayerCame : OperationCanceledException
+        {
+        }
+
+        /// <summary>
+        /// The memory of what was let go of, given back while the song is still loading, so the game doesn't stop for it while it's played.
+        /// </summary>
+        /// <param name="what">What's said in the log.</param>
+        /// <param name="waited">Whether the player waits for what was made, so nothing plays now.</param>
+        private void cleanUp(string what, bool waited = false)
+        {
+            bool loading = waited || localUserPlayInfo?.PlayingState.Value is null or LocalUserPlayingState.NotPlaying;
+            long before = GC.GetTotalMemory(false);
+
+            if (loading)
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, true, true);
+            }
+
+            Logger.Log($"[practice] {what}; memory {before / 1048576:N0} MB{(loading ? $" -> {GC.GetTotalMemory(false) / 1048576:N0} MB" : ", given back while it plays")}");
+        }
+
+        /// <summary>
+        /// The length of the record that all Practice maps were last made from, and that each one made alone was.
+        /// </summary>
+        private long builtAll = -1;
+
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, long> builtFrom = new System.Collections.Concurrent.ConcurrentDictionary<Guid, long>();
+
+        /// <summary>
+        /// Whether a Practice difficulty was made from an older record than there is now, or not yet since the game started, so it may have other parts by now.
+        /// The player makes it again before it starts (2026-12-18: a map made before the shape catalog was played while the new one was being made, with nothing
+        /// to tell; the user: "how should i have known it was still building").
+        /// </summary>
+        public bool IsBehind(Guid difficulty) => BehindInTests || RunsByItself && Math.Max(builtAll, builtFrom.GetValueOrDefault(difficulty, -1)) != recordLength();
+
+        /// <summary>
+        /// The next round of a Practice map, made from the record as it is now, the round just played included.
+        /// </summary>
+        /// <param name="difficulty">The difficulty played: every mode's own, or the one of every mode.</param>
+        /// <returns>Its next round, or null if there's none (everything in it learnt).</returns>
+        public Task<BeatmapInfo?> NextRound(Guid difficulty)
+        {
+            if (!RunsByItself)
+            {
+                return Task.Run(async () =>
+                {
+                    await RoundsWaitFor.ConfigureAwait(false);
+
+                    // A player waits for it, as for a round asked for when it runs by itself.
+                    roundInTests = true;
+
+                    try
+                    {
+                        Update();
+                    }
+                    finally
+                    {
+                        roundInTests = false;
+                    }
+
+                    return difficultyOf(difficulty);
+                });
+            }
+
+            var done = new TaskCompletionSource<BeatmapInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            lock (rounds)
+                rounds.Add((recordLength(), difficulty, done));
+
+            wake.Set();
+            return done.Task;
+        }
+
+        /// <summary>
+        /// Tests: every difficulty is made from an older record, so a player waits for it to be made again.
+        /// </summary>
+        internal bool BehindInTests { get; set; }
+
+        /// <summary>
+        /// Tests: rounds are made once this is done.
+        /// </summary>
+        internal Task RoundsWaitFor { get; set; } = Task.CompletedTask;
+
+        private volatile bool roundInTests;
+
+        /// <summary>
+        /// The difficulty of the round asked for first, if any.
+        /// </summary>
+        private Guid? waitingFor()
+        {
+            lock (rounds)
+                return rounds.Count == 0 ? null : rounds[0].difficulty;
+        }
+
+        /// <summary>
+        /// The rounds of one difficulty, once it's made from the record up to this length.
+        /// </summary>
+        private void finishRounds(long seen, Guid difficulty)
+        {
+            List<(long length, Guid difficulty, TaskCompletionSource<BeatmapInfo?> done)> done;
+
+            lock (rounds)
+            {
+                done = rounds.Where(r => r.difficulty == difficulty && r.length <= seen).ToList();
+                rounds.RemoveAll(r => r.difficulty == difficulty && r.length <= seen);
+            }
+
+            foreach (var round in done)
+                round.done.TrySetResult(difficultyOf(round.difficulty));
+        }
+
+        private void finishRounds(long? seen)
+        {
+            List<(long length, Guid difficulty, TaskCompletionSource<BeatmapInfo?> done)> done;
+
+            lock (rounds)
+            {
+                done = rounds.Where(r => seen == null || r.length <= seen).ToList();
+                rounds.RemoveAll(r => seen == null || r.length <= seen);
+            }
+
+            foreach (var round in done)
+                round.done.TrySetResult(seen == null ? null : difficultyOf(round.difficulty));
+        }
+
+        private BeatmapInfo? difficultyOf(Guid id) => realm.Run(r =>
+        {
+            r.Refresh();
+            var found = r.Find<BeatmapInfo>(id);
+            return found == null || found.BeatmapSet?.DeletePending != false ? null : found.Detach();
+        });
+
         protected virtual bool RunsByItself => !DebugUtils.IsNUnitRunning;
 
         protected override void LoadComplete()
@@ -86,10 +277,20 @@ namespace osu.Game.Database
             if (!RunsByItself)
                 return;
 
+            selected?.BindValueChanged(v =>
+            {
+                if (v.NewValue?.BeatmapSetInfo?.ID == SET_ID && v.NewValue.BeatmapInfo.ID != playing)
+                {
+                    otherSelected = true;
+                    wake.Set();
+                }
+            });
+
             Task.Factory.StartNew(() =>
             {
                 // Whatever else the computer does is more important.
                 Thread.CurrentThread.Priority = ThreadPriority.Lowest;
+                Working = true;
 
                 long? seen = null;
 
@@ -97,17 +298,116 @@ namespace osu.Game.Database
                 {
                     try
                     {
+                        Thread.CurrentThread.Priority = ThreadPriority.Lowest;
                         waitWhilePlaying();
 
                         long length = recordLength();
 
-                        if (length != seen)
+                        // A round waited for: only the map played next is made, so it goes on at once (2026-12-18: 22 s of only "Endless" while all were made).
+                        // The rest is made once the player stops. The player waits for it, so it may take more of the computer.
+                        if (length != seen && waitingFor() is Guid difficulty)
                         {
-                            seen = length;
-                            Update();
+                            Thread.CurrentThread.Priority = ThreadPriority.Normal;
+                            var took = System.Diagnostics.Stopwatch.StartNew();
+
+                            try
+                            {
+                                Update(difficulty);
+                                builtFrom[difficulty] = length;
+                            }
+                            finally
+                            {
+                                Thread.CurrentThread.Priority = ThreadPriority.Lowest;
+                            }
+
+                            // The player waits for it, so nothing is played yet (2026-12-19: 1.7 s of 3 s stopped for memory clean-ups while one was made).
+                            cleanUp("round made", true);
+
+                            // What the player waits for, measured: the time to make it, and the most memory the game took so far.
+                            using (var game = System.Diagnostics.Process.GetCurrentProcess())
+                                Logger.Log($"[practice] round made in {took.Elapsed.TotalSeconds:N1} s; game memory at most {game.PeakWorkingSet64 / 1048576:N0} MB, now {game.WorkingSet64 / 1048576:N0} MB");
+
+                            finishRounds(length, difficulty);
+                            continue;
                         }
 
+                        // Another one selected, with nothing new in the record: only it is made again, so it goes on for long (2026-12-18: clicking between
+                        // the Practice difficulties made every map of every mode again each time, 35 times in 20 minutes of song select).
+                        if (length == seen && otherSelected && selectedPractice() is Guid chosen)
+                        {
+                            otherSelected = false;
+                            letGoForPlayer = true;
+
+                            try
+                            {
+                                Update(chosen);
+                            }
+                            catch (PlayerCame)
+                            {
+                                otherSelected = true;
+                                throw;
+                            }
+                            finally
+                            {
+                                letGoForPlayer = false;
+                            }
+
+                            builtFrom[chosen] = length;
+                            Schedule(selectLatest);
+                            continue;
+                        }
+
+                        if (length != seen || otherSelected)
+                        {
+                            seen = length;
+                            otherSelected = false;
+                            updatingAll = true;
+                            letGoForPlayer = true;
+
+                            try
+                            {
+                                Update();
+                                builtAll = length;
+
+                                // A player waiting for one of them starts first.
+                                finishRounds(seen);
+
+                                // Once the maps are made: counting the shapes of every map takes a while. The maps are made, so a round or a player only stops this.
+                                try
+                                {
+                                    writeCatalogs();
+                                }
+                                catch (RoundAskedFor)
+                                {
+                                }
+                                catch (PlayerCame)
+                                {
+                                    cleanUp("a song starts: the shapes of notes are counted once the player stops");
+                                }
+                            }
+                            finally
+                            {
+                                updatingAll = false;
+                                letGoForPlayer = false;
+                            }
+                        }
+
+                        finishRounds(seen);
+
                         Schedule(selectLatest);
+                    }
+                    catch (PlayerCame)
+                    {
+                        seen = null;
+                        cleanUp("a song starts: what was half made is let go of, and made once the player stops");
+                        continue;
+                    }
+                    catch (RoundAskedFor)
+                    {
+                        // What wasn't made yet is made once the player stops.
+                        Logger.Log("[practice] a round is waited for: it's made first, the rest once the player stops");
+                        seen = null;
+                        continue;
                     }
                     catch (OperationCanceledException)
                     {
@@ -119,11 +419,23 @@ namespace osu.Game.Database
                     catch (Exception e)
                     {
                         Logger.Log($"[practice] Couldn't update the Practice map: {e}");
+                        finishRounds(null);
                     }
 
-                    disposed.Token.WaitHandle.WaitOne(2000);
+                    Working = false;
+                    WaitHandle.WaitAny(new[] { disposed.Token.WaitHandle, wake }, 2000);
+                    Working = true;
                 }
             }, TaskCreationOptions.LongRunning);
+        }
+
+        /// <summary>
+        /// The Practice difficulty selected now, if one is.
+        /// </summary>
+        private Guid? selectedPractice()
+        {
+            var current = selected?.Value;
+            return current?.BeatmapSetInfo?.ID == SET_ID ? current.BeatmapInfo.ID : null;
         }
 
         private long recordLength()
@@ -141,18 +453,54 @@ namespace osu.Game.Database
         private void waitWhilePlaying()
         {
             disposed.Token.ThrowIfCancellationRequested();
+            giveWayToRound();
 
-            while (localUserPlayInfo != null && localUserPlayInfo.PlayingState.Value != LocalUserPlayingState.NotPlaying)
+            if (roundInTests)
+                return;
+
+            while (playerAhead() || (localUserPlayInfo != null && localUserPlayInfo.PlayingState.Value != LocalUserPlayingState.NotPlaying))
             {
+                // The player waits for a map, so nothing is played.
+                if (waitingFor() != null)
+                {
+                    giveWayToRound();
+                    Thread.CurrentThread.Priority = ThreadPriority.Normal;
+                    return;
+                }
+
+                if (letGoForPlayer)
+                    throw new PlayerCame();
+
+                Working = false;
                 disposed.Token.WaitHandle.WaitOne(1000);
                 disposed.Token.ThrowIfCancellationRequested();
+                Working = true;
             }
+        }
+
+        /// <summary>
+        /// Whether every difficulty is being made, at the lowest priority.
+        /// </summary>
+        private volatile bool updatingAll;
+
+        /// <summary>
+        /// Stops making every difficulty when a player waits for a round: it went on first, at the lowest priority, so the round waited 76 s (2026-12-18).
+        /// </summary>
+        private void giveWayToRound()
+        {
+            if (updatingAll && waitingFor() != null)
+                throw new RoundAskedFor();
+        }
+
+        private class RoundAskedFor : OperationCanceledException
+        {
         }
 
         /// <summary>
         /// Makes the Practice map if there's none, and changes it if there's something new to learn, or something learnt.
         /// </summary>
-        public void Update()
+        /// <param name="only">The one difficulty to make, if not all of them.</param>
+        public void Update(Guid? only = null)
         {
             var set = currentSet();
 
@@ -174,15 +522,28 @@ namespace osu.Game.Database
 
             var record = PracticeHistory.AllLines(storage);
 
-            var everyMode = new List<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, double? length, Sources sources)>();
+            var everyMode = new List<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> endless, double? length, Sources sources)>();
+            var onlyThis = only == null ? null : set.Beatmaps.FirstOrDefault(b => b.ID == only);
+            bool ofEveryMode = onlyThis?.Ruleset.ShortName == AllModesRuleset.SHORT_NAME;
+
+            // The one that's played, or about to be, goes on for long: the one asked for, or selected, or else the one played last (2026-12-18: at the start
+            // nothing was selected, so the first map had no endless part). The others only as long as the player usually plays, so making them takes less.
+            var current = selected?.Value?.BeatmapInfo;
+            playing = only ?? (current?.BeatmapSet?.ID == SET_ID ? (Guid?)current.ID : null) ?? LastPlayed(set, record);
+            inRound = only != null;
 
             foreach (var ruleset in rulesets.AvailableRulesets.Where(r => r.OnlineID is >= 0 and <= 3).OrderBy(r => r.OnlineID))
             {
+                if (onlyThis != null && !ofEveryMode && onlyThis.Ruleset.OnlineID != ruleset.OnlineID)
+                    continue;
+
                 if (record.Any(l => l.StartsWith("{\"t\":\"play\"", StringComparison.Ordinal) && l.Contains($"\"ruleset\":\"{ruleset.ShortName}\"", StringComparison.Ordinal)))
-                    everyMode.Add(update(ruleset, record));
+                {
+                    everyMode.Add(update(ruleset, record, onlyThis == null ? null : ofEveryMode ? -1 : ruleset.OnlineID == 3 ? (int)onlyThis.Difficulty.CircleSize : usual_columns));
+                }
             }
 
-            if (rulesets.GetRuleset(AllModesRuleset.SHORT_NAME) is RulesetInfo allModes && everyMode.Any(m => m.hardest.Count > 0))
+            if ((onlyThis == null || ofEveryMode) && rulesets.GetRuleset(AllModesRuleset.SHORT_NAME) is RulesetInfo allModes && everyMode.Any(m => m.hardest.Count > 0))
                 updateAllModes(allModes, everyMode);
 
             Schedule(selectLatest);
@@ -224,7 +585,7 @@ namespace osu.Game.Database
 
         private static string nameOf(RulesetInfo ruleset, int columns, int parts, int maps)
         {
-            string name = ruleset.OnlineID == 3 ? $"{columns}K" : ruleset.Name.TrimStart('o', 's', 'u', '!').Trim();
+            string name = ruleset.OnlineID == 3 && columns > 0 ? $"{columns}K" : ruleset.Name.TrimStart('o', 's', 'u', '!').Trim();
 
             if (name.Length == 0)
                 name = ruleset.Name;
@@ -234,7 +595,7 @@ namespace osu.Game.Database
                 : $"{name}: {"part".ToQuantity(parts)} of {"map".ToQuantity(maps)}";
         }
 
-        private static BeatmapInfo newDifficulty(RulesetInfo ruleset, int columns) => new BeatmapInfo(ruleset, new BeatmapDifficulty { CircleSize = ruleset.OnlineID == 3 ? columns : 5 }, new BeatmapMetadata
+        private static BeatmapInfo newDifficulty(RulesetInfo ruleset, int columns) => new BeatmapInfo(ruleset, new BeatmapDifficulty { CircleSize = ruleset.OnlineID == 3 && columns > 0 ? columns : ruleset.OnlineID == 3 ? usual_columns : 5 }, new BeatmapMetadata
         {
             Title = TITLE,
             Artist = author,
@@ -252,7 +613,7 @@ namespace osu.Game.Database
 
             foreach (var ruleset in rulesets.AvailableRulesets.Where(r => r.OnlineID is >= 0 and <= 3).OrderBy(r => r.OnlineID))
             {
-                var difficulty = newDifficulty(ruleset.Clone(), usual_columns);
+                var difficulty = newDifficulty(ruleset.Clone(), columnsOfMap(ruleset));
                 difficulty.BeatmapSet = set;
                 set.Beatmaps.Add(difficulty);
             }
@@ -283,7 +644,7 @@ namespace osu.Game.Database
         private void save(BeatmapInfo difficulty, Beatmap beatmap, Stream? audio = null)
         {
             var files = new RealmFileStore(realm, storage);
-            string name = difficulty.Ruleset.ShortName + (difficulty.Ruleset.OnlineID == 3 ? difficulty.Difficulty.CircleSize : string.Empty);
+            string name = fileNameOf(difficulty);
 
             if (audio != null)
                 difficulty.Metadata.AudioFile = $"{name}.wav";
@@ -354,6 +715,57 @@ namespace osu.Game.Database
             });
         }
 
+        /// <summary>
+        /// What a difficulty's files are named: a mania map of one key count has it in its name.
+        /// </summary>
+        private static string fileNameOf(BeatmapInfo difficulty)
+            => difficulty.Ruleset.ShortName + (difficulty.Ruleset.OnlineID == 3 && difficulty.ID != idOf(difficulty.Ruleset, 0) ? difficulty.Difficulty.CircleSize : string.Empty);
+
+        /// <summary>
+        /// The key count in the ID of a mode's Practice map: 0 for mania, whose one map has every key layout.
+        /// </summary>
+        private static int columnsOfMap(RulesetInfo ruleset) => ruleset.OnlineID == 3 ? 0 : usual_columns;
+
+        /// <summary>
+        /// Takes away the mania Practice maps of one key count each, from before the one of every key layout (2026-12-19: "bro i have like 5 practice maps for mania", "i sayed 1").
+        /// </summary>
+        private void removeOneLayoutMaps(RulesetInfo ruleset)
+        {
+            var old = currentSet()?.Beatmaps.Where(b => b.Ruleset.OnlineID == ruleset.OnlineID && b.ID != idOf(ruleset, columnsOfMap(ruleset))).ToList();
+
+            if (old == null || old.Count == 0)
+                return;
+
+            waitWhilePlaying();
+
+            realm.Write(r =>
+            {
+                if (r.Find<BeatmapSetInfo>(SET_ID) is not BeatmapSetInfo set)
+                    return;
+
+                foreach (var info in old)
+                {
+                    if (r.Find<BeatmapInfo>(info.ID) is not BeatmapInfo live)
+                        continue;
+
+                    string name = fileNameOf(live);
+
+                    foreach (var usage in set.Files.Where(f => f.Filename == $"{name}.osu" || f.Filename == $"{name}.wav").ToList())
+                    {
+                        replaced.Enqueue(usage.File.Hash);
+                        set.Files.Remove(usage);
+                    }
+
+                    set.Beatmaps.Remove(live);
+                    r.Remove(live);
+                }
+
+                set.Hash = string.Concat(set.Beatmaps.Select(b => b.Hash)).ComputeSHA2Hash();
+            });
+
+            Logger.Log($"[practice] {ruleset.Name}: one map of every key layout now, instead of {string.Join(", ", old.Select(b => b.DifficultyName))}");
+        }
+
         private void removeReplaced()
         {
             var files = new RealmFileStore(realm, storage);
@@ -379,7 +791,61 @@ namespace osu.Game.Database
             }
         }
 
-        private (RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, double? length, Sources sources) update(RulesetInfo ruleset, IReadOnlyList<string> record)
+        /// <summary>
+        /// The Practice difficulty that's played, or about to be, while the maps are made.
+        /// </summary>
+        private volatile object? playingNow;
+
+        /// <summary>
+        /// Whether only the map played next is made, while the player waits for it: then a shape catalog learnt from an older record will do.
+        /// </summary>
+        private volatile bool inRound;
+
+        private Guid? playing
+        {
+            get => playingNow as Guid?;
+            set => playingNow = value;
+        }
+
+        /// <summary>
+        /// Set when another Practice difficulty is selected than the one made to go on for long.
+        /// </summary>
+        private volatile bool otherSelected;
+
+        /// <summary>
+        /// The Practice difficulty played last, by its name in the record ("osu!", "7K", "all the gamemodes", ...).
+        /// </summary>
+        internal static Guid? LastPlayed(BeatmapSetInfo set, IReadOnlyList<string> record)
+        {
+            for (int i = record.Count - 1; i >= 0; i--)
+            {
+                string line = record[i];
+
+                if (!line.StartsWith("{\"t\":\"play\"", StringComparison.Ordinal) || !line.Contains("\"parts\":[", StringComparison.Ordinal))
+                    continue;
+
+                string? title = (string?)JObject.Parse(line)["title"];
+                int open = title?.LastIndexOf('[') ?? -1;
+                int colon = open < 0 ? -1 : title!.IndexOf(':', open);
+
+                if (colon < 0)
+                    return null;
+
+                string name = title![(open + 1)..colon];
+
+                // Played before it was renamed.
+                if (name == Rulesets.AllModes.AllModesRuleset.OLD_NAME)
+                    name = Rulesets.AllModes.AllModesRuleset.NAME;
+
+                name += ":";
+                return set.Beatmaps.FirstOrDefault(b => b.DifficultyName.StartsWith(name, StringComparison.Ordinal))?.ID;
+            }
+
+            return null;
+        }
+
+        /// <param name="onlyColumns">The key count of the only map of the ruleset to make (-1 for none), or null for all of them.</param>
+        private (RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> endless, double? length, Sources sources) update(RulesetInfo ruleset, IReadOnlyList<string> record, int? onlyColumns = null)
         {
             var instance = ruleset.CreateInstance();
             var sources = new Sources(this, instance, record);
@@ -389,29 +855,125 @@ namespace osu.Game.Database
             {
                 waitWhilePlaying();
                 return sources.Open(hash);
-            }, effort == null ? null : effort.MeasureEffort);
+            }, effort == null ? null : effort.MeasureEffort)
+            {
+                CatalogStorage = storage,
+            };
 
             var found = spots.Find();
             double? length = spots.LengthToFinish;
 
+            sources.CountIn = spots.CountIn();
+            Logger.Log($"[practice] {ruleset.Name}: parts start {(sources.CountIn is int beats ? $"{beats} beats" : "a measure")} before their first note; {spots.CountInSays}");
+
+            var catalog = spots.Catalog(mayBeOlder: inRound);
+
+            if (written.GetValueOrDefault(ruleset.ShortName) != catalog)
+                toWrite[ruleset.ShortName] = (ruleset, catalog);
+
+            // How likely each part is missed at its first try (2026-12-20, "the objective its perfect prediction"): learnt once for each record, from every ruleset.
+            var chances = PartPrediction.For(record).In(ruleset.ShortName);
+            Logger.Log($"[practice] {ruleset.Name}: predicting parts: {chances.Says}");
+
             var toLearn = found.ToLookup(columnsOf);
-            var hardest = toLearn.ToDictionary(g => g.Key, g => thatFit(PracticeSpots.Hardest(g.ToList()).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()));
-            var patterns = forPattern(ruleset, spots, found, hardest.Sum(h => h.Value.Count)).ToLookup(columnsOf);
+            var hardest = toLearn.ToDictionary(g => g.Key, g => thatFit(PracticeSpots.Hardest(g.ToList(), chances: chances).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()));
+            var patterns = forShapes(ruleset, spots, found, hardest.Sum(h => h.Value.Count), sources).ToLookup(columnsOf);
 
             var kept = currentSet()!.Beatmaps.Where(b => b.Ruleset.OnlineID == ruleset.OnlineID).Select(b => ruleset.OnlineID == 3 ? (int)b.Difficulty.CircleSize : usual_columns);
+            var layouts = toLearn.Select(g => g.Key).Concat(patterns.Select(g => g.Key)).ToHashSet().Order().ToList();
 
-            foreach (int columns in toLearn.Select(g => g.Key).Concat(patterns.Select(g => g.Key)).Concat(kept).ToHashSet())
+            // Then the places where the player's timing is off, where a hit that isn't the best counts as missing: after the parts for misses, in what's left of the length
+            // (2026-12-20, "do all of them" to "Accuracy, not only misses"). Never where one of those is. A layout with only these has its turn too.
+            var forMisses = hardest.Values.SelectMany(h => h.Select(s => s.Spot)).Concat(patterns.SelectMany(p => p)).ToList();
+            var timing = spots.TimingSpots(PracticeSpots.NotesOf(storage, ruleset.ShortName), forMisses).ToLookup(columnsOf);
+            layouts = layouts.Union(timing.Select(g => g.Key)).Order().ToList();
+
+            // Mania: one map of every key layout, which switches to each part's own (2026-12-19: "i want just 1 map that switches when a section its finished to the key layout
+            // of the section"). The key layouts take turns, so none waits for the others.
+            if (ruleset.OnlineID == 3 && onlyColumns != -1)
             {
-                var parts = thatFit(patterns[columns].Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>().Concat(hardest.GetValueOrDefault(columns) ?? new List<PracticeMapBuilder.Source>()));
-                update(ruleset, columns, parts, toLearn[columns].ToList(), sources);
+                removeOneLayoutMaps(ruleset);
+
+                var parts = thatFit(TakeTurns(layouts.Select(c => likeliestFirst(patterns[c].Select(chances.With).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()
+                                                                                            .Concat(hardest.GetValueOrDefault(c) ?? new List<PracticeMapBuilder.Source>())))));
+                parts = withTiming(parts, TakeTurns(layouts.Select(c => timing[c])));
+                var stuckHere = parts.Select(p => p.Spot).Where(s => s.Chosen == null).ToList();
+                stuckHere.AddRange(timingLeft(parts.Select(p => p.Spot), layouts.SelectMany(c => timing[c])));
+                double taken = parts.Sum(PracticeMapBuilder.LengthOf);
+                double upTo = idOf(ruleset, 0) == playing ? longest_map : Math.Max(length ?? 0, taken);
+
+                update(ruleset, 0, parts.Concat(!Endless ? Enumerable.Empty<PracticeMapBuilder.Source>()
+                                                    : endless(TakeTurns(layouts.Select(c => endlessSpots(ruleset, spots, toLearn[c].ToList(), stuckHere.Where(s => columnsOf(s) == c).ToList(),
+                                                        s => columnsOf(s) == c, chances))), sources, taken, upTo)).ToList(),
+                    found.ToList(), sources, chances.Chooses);
             }
 
-            // For the map of every mode: one key count, the one with the most to learn.
+            foreach (int columns in ruleset.OnlineID == 3 ? Enumerable.Empty<int>() : toLearn.Select(g => g.Key).Concat(patterns.Select(g => g.Key)).Concat(kept).ToHashSet())
+            {
+                if (onlyColumns != null && columns != onlyColumns)
+                    continue;
+
+                var parts = thatFit(likeliestFirst(patterns[columns].Select(chances.With).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()
+                                                                    .Concat(hardest.GetValueOrDefault(columns) ?? new List<PracticeMapBuilder.Source>())));
+                parts = withTiming(parts, timing[columns]);
+                var stuckHere = parts.Select(p => p.Spot).Where(s => s.Chosen == null).ToList();
+                stuckHere.AddRange(timingLeft(parts.Select(p => p.Spot), timing[columns]));
+                double taken = parts.Sum(PracticeMapBuilder.LengthOf);
+                double upTo = idOf(ruleset, columns) == playing ? longest_map : Math.Max(length ?? 0, taken);
+
+                update(ruleset, columns, parts.Concat(!Endless ? Enumerable.Empty<PracticeMapBuilder.Source>()
+                                                          : endless(endlessSpots(ruleset, spots, toLearn[columns].ToList(), stuckHere, s => ruleset.OnlineID != 3 || columnsOf(s) == columns, chances),
+                                                              sources, taken, upTo)).ToList(),
+                    toLearn[columns].ToList(), sources, chances.Chooses);
+            }
+
+            // For the map of every mode: every key layout, taking turns (it switches between them as between modes).
             // Only the spots: building this mode's own map moved the notes of what it opened.
-            var mostColumns = hardest.OrderByDescending(h => h.Value.Count).Select(h => h.Value.Select(s => s.Spot).ToList()).FirstOrDefault() ?? new List<PracticeSpots.Spot>();
-            return (ruleset, mostColumns, length, sources);
+            // Its rounds go on without end, so each one builds on the one before: first parts of other maps with what the player misses most, then what wasn't passed at the
+            // first try the last time. A mode with nothing stuck still has those parts, so no round is of one mode only.
+            var stuckOf = layouts.ToDictionary(c => c, c => (hardest.GetValueOrDefault(c) ?? new List<PracticeMapBuilder.Source>()).Select(s => s.Spot).ToList());
+            var forEveryMode = new List<PracticeSpots.Spot>();
+            var endlessOfEveryMode = Enumerable.Empty<PracticeSpots.Spot>();
+
+            // The parts chosen by their note shapes first, as in each mode's own map: they're missed most (2026-12-20, "the objective its perfect prediction": in the record
+            // they were passed at the first try 14% of the time in osu!, the spots stuck at 33%). A spot passed at the first try the last time isn't there (see PracticeSpots.Hardest).
+            // Once the prediction chooses, both together, the likeliest to be missed first.
+            if (chances.Chooses)
+                forEveryMode.AddRange(TakeTurns(layouts.Select(c => patterns[c].Select(chances.With).Concat(stuckOf[c]).OrderByDescending(s => s.Predicted ?? double.PositiveInfinity))));
+            else
+            {
+                forEveryMode.AddRange(TakeTurns(layouts.Select(c => patterns[c].Select(chances.With))));
+                forEveryMode.AddRange(TakeTurns(layouts.Select(c => stuckOf[c])));
+            }
+
+            // Then the places for timing, as in each mode's own map, and they come back in its endless part as the spots do.
+            var timingOfEveryMode = layouts.ToDictionary(c => c, c => timingLeft(forEveryMode, timing[c]).ToList());
+            forEveryMode.AddRange(TakeTurns(layouts.Select(c => timingOfEveryMode[c])));
+
+            foreach (int c in layouts)
+                stuckOf[c].AddRange(timingOfEveryMode[c]);
+
+            if (Endless)
+                endlessOfEveryMode = TakeTurns(layouts.Select(c => endlessSpots(ruleset, spots, toLearn[c].ToList(), stuckOf[c], s => ruleset.OnlineID != 3 || columnsOf(s) == c, chances)));
+
+            return (ruleset, forEveryMode, endlessOfEveryMode, length, sources);
 
             int columnsOf(PracticeSpots.Spot spot) => PracticeMapUpdater.columnsOf(sources.Open(spot.Map)!.Playable);
+
+            // Once the prediction chooses, the likeliest to be missed first, so what fits in the map is what's likeliest missed. One without a chance was put in by another rule: first.
+            IEnumerable<PracticeMapBuilder.Source> likeliestFirst(IEnumerable<PracticeMapBuilder.Source> all)
+                => chances.Chooses ? all.OrderByDescending(s => s.Spot.Predicted ?? double.PositiveInfinity) : all;
+
+            // After the parts for misses, the places for timing that fit in what's left of the map's length, never where one of those is.
+            List<PracticeMapBuilder.Source> withTiming(List<PracticeMapBuilder.Source> before, IEnumerable<PracticeSpots.Spot> timingSpots)
+                => thatFit(before.Concat(timingLeft(before.Select(p => p.Spot), timingSpots).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()));
+
+            // The places for timing that aren't in a map, nor where one of its parts is: they come in its endless part.
+            static IEnumerable<PracticeSpots.Spot> timingLeft(IEnumerable<PracticeSpots.Spot> inMap, IEnumerable<PracticeSpots.Spot> timingSpots)
+            {
+                var there = inMap.ToList();
+                return timingSpots.Where(t => !overlaps(there, t)).ToList();
+            }
 
             // As much as the player gets through. The rest waits until there's room.
             List<PracticeMapBuilder.Source> thatFit(IEnumerable<PracticeMapBuilder.Source> all)
@@ -437,33 +999,283 @@ namespace osu.Game.Database
         }
 
         /// <summary>
+        /// The longest a Practice map gets with its endless part: its song is written out whole (about 10 MB a minute).
+        /// </summary>
+        private const double longest_map = 15 * 60_000;
+
+        /// <summary>
+        /// Whether the Practice maps go on after their parts (<see cref="endless"/>). Off only in tests that look at the parts alone.
+        /// </summary>
+        public bool Endless { get; init; } = true;
+
+        /// <summary>
+        /// What comes after the parts, so the map goes on (2026-12-18: "use the data we have to generate paterns that are made to maximum learning",
+        /// and then "the part just repeats", "it should not chose based on labels but actual patern"): new parts of the player's own maps, never the same twice,
+        /// made of the shapes of notes they miss most beyond what the speed explains (<see cref="ShapeCatalog"/>). Between them, the parts they're stuck at come back,
+        /// as many times as they miss them for each pass. Every one with the notes put somewhere else by the mod Random, so it's the skill and never notes to remember.
+        /// </summary>
+        /// <param name="upTo">How long the map gets, in milliseconds of its song.</param>
+        private IEnumerable<PracticeMapBuilder.Source> endless(IEnumerable<PracticeSpots.Spot> spots, Sources sources, double taken, double upTo)
+        {
+            foreach (var spot in spots)
+            {
+                waitWhilePlaying();
+
+                if (sources.OpenToChange(spot) is not PracticeMapBuilder.Source source)
+                    continue;
+
+                taken += PracticeMapBuilder.LengthOf(source);
+
+                if (taken > upTo)
+                    yield break;
+
+                yield return source;
+            }
+        }
+
+        /// <inheritdoc cref="endless"/>
+        /// <param name="ruleset">The ruleset.</param>
+        /// <param name="spots">What the player has to learn.</param>
+        /// <param name="found">All of that.</param>
+        /// <param name="stuck">The spots in the map.</param>
+        /// <param name="fits">Whether a part of another map fits in it, like by its number of keys.</param>
+        /// <param name="chances">How likely each part is missed at its first try (<see cref="PartPrediction"/>).</param>
+        private IEnumerable<PracticeSpots.Spot> endlessSpots(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, IReadOnlyList<PracticeSpots.Spot> stuck,
+                                                             Func<PracticeSpots.Spot, bool> fits, PartPrediction.Chances? chances = null)
+        {
+            var used = new List<PracticeSpots.Spot>();
+            int turn = 0;
+
+            // Catch has no Random.
+            bool placed = ruleset.OnlineID != 2;
+
+            return Mix(Again(ruleset, stuck, chances?.Chooses == true), newParts(ruleset, spots, found, used, fits, placed, chances).Select(part => placed ? withRandom(part, ++turn) : part));
+        }
+
+        /// <summary>
+        /// One of each in turn, until all of them are used up.
+        /// </summary>
+        internal static IEnumerable<T> TakeTurns<T>(IEnumerable<IEnumerable<T>> all)
+        {
+            var turns = all.Select(a => a.GetEnumerator()).ToList();
+
+            try
+            {
+                while (turns.Count > 0)
+                {
+                    foreach (var turn in turns.ToList())
+                    {
+                        if (turn.MoveNext())
+                            yield return turn.Current;
+                        else
+                        {
+                            turn.Dispose();
+                            turns.Remove(turn);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var turn in turns)
+                    turn.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// One spot the player is stuck at, then a new part, and so on, until there's neither.
+        /// </summary>
+        /// <param name="stuckAgain">The spots, as often as they come back.</param>
+        /// <param name="fresh">The new parts.</param>
+        internal static IEnumerable<PracticeSpots.Spot> Mix(IEnumerable<PracticeSpots.Spot> stuckAgain, IEnumerable<PracticeSpots.Spot> fresh)
+        {
+            using var stuck = stuckAgain.GetEnumerator();
+            using var parts = fresh.GetEnumerator();
+
+            while (true)
+            {
+                bool any = false;
+
+                if (stuck.MoveNext())
+                {
+                    any = true;
+                    yield return stuck.Current;
+                }
+
+                if (parts.MoveNext())
+                {
+                    any = true;
+                    yield return parts.Current;
+                }
+
+                if (!any)
+                    yield break;
+            }
+        }
+
+        /// <summary>
+        /// Parts of the player's maps they'd miss most at on the first try (<see cref="PracticeSpots.ShapedParts"/>), about as hard as what they play, from maps not used yet:
+        /// the most missed out of each few maps looked through, so it goes on for long without looking through all of them first.
+        /// </summary>
+        /// <param name="placed">Whether Random will put the notes elsewhere.</param>
+        /// <param name="chances">How likely each is missed at its first try: each gets its chance, and once that chooses, the likeliest of the better half come first.</param>
+        private IEnumerable<PracticeSpots.Spot> newParts(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, List<PracticeSpots.Spot> used,
+                                                         Func<PracticeSpots.Spot, bool> fits, bool placed, PartPrediction.Chances? chances = null)
+        {
+            if (spots.StarsPlayed is not var (easiest, hardest))
+                yield break;
+
+            int notes = Math.Clamp(spots.UsualNotes(found), 5, 30);
+            string[] maps = mapsToLookThrough(ruleset, easiest, hardest);
+
+            foreach (string[] some in maps.Chunk(maps_to_look_through))
+            {
+                var parts = new List<(PracticeSpots.Spot spot, double misses)>();
+
+                foreach (string map in some)
+                {
+                    waitWhilePlaying();
+
+                    // A few of each map: far fewer maps to open, and to read the songs of.
+                    parts.AddRange(spots.ShapedParts(map, notes, placed).Where(p => !overlaps(found, p.spot) && fits(p.spot)).Take(parts_of_a_map));
+                }
+
+                // The better half. Never what's there already.
+                var better = parts.OrderByDescending(p => p.misses).Take((parts.Count + 1) / 2).Select(p => chances?.With(p.spot) ?? p.spot);
+
+                foreach (var part in chances?.Chooses == true ? better.OrderByDescending(s => s.Predicted ?? 0) : better)
+                {
+                    if (overlaps(used, part))
+                        continue;
+
+                    used.Add(part);
+                    yield return part;
+                }
+            }
+        }
+
+        private const int parts_of_a_map = 3;
+
+        private static bool overlaps(IEnumerable<PracticeSpots.Spot> spots, PracticeSpots.Spot spot) => spots.Any(s => s.Map == spot.Map && s.Start <= spot.End && s.End >= spot.Start);
+
+        private string[] mapsToLookThrough(RulesetInfo ruleset, double easiest, double hardest)
+        {
+            string[] maps = realm.Run(r => r.All<BeatmapInfo>().Where(b => b.StarRating >= easiest && b.StarRating <= hardest && !b.Hidden)
+                                            .AsEnumerable()
+                                            .Where(b => b.Ruleset.OnlineID == ruleset.OnlineID && b.BeatmapSet is BeatmapSetInfo set && !set.DeletePending && set.ID != SET_ID)
+                                            .Select(b => b.MD5Hash).ToArray());
+
+            Random.Shared.Shuffle(maps);
+            return maps;
+        }
+
+        private static PracticeSpots.Spot withRandom(PracticeSpots.Spot spot, int turn)
+            => spot with { Random = new RandomPlacement(spot.Map, $"{{\"seed\":{(uint)HashCode.Combine(spot.Map, spot.Start, spot.Tries, turn) % 1_000_000}}}") };
+
+        /// <summary>
+        /// The spots again, as many times as they're missed for each pass. Not one passed at the first try the last time it came: that's passed again half the time.
+        /// </summary>
+        /// <param name="ruleset">The ruleset: catch has no Random.</param>
+        /// <param name="spots">The spots in the map.</param>
+        /// <param name="byChance">Whether the predicted chance of a miss chooses (<see cref="PartPrediction"/>): then each comes as many times as it's predicted to be missed for each
+        /// pass, and one passed the last time is only here because that let it back in (see <see cref="PracticeSpots.LikeliestMissed"/>).</param>
+        /// <remarks>
+        /// The places for timing come after all the spots for misses, however likely they're missed: they're as likely as the share of hits that aren't the best says, which isn't a miss
+        /// (2026-12-20: Endless had them first, each again up to 45 times, and "the circles required SS presses nearly to count as hit").
+        /// </remarks>
+        internal static IEnumerable<PracticeSpots.Spot> Again(RulesetInfo ruleset, IReadOnlyList<PracticeSpots.Spot> spots, bool byChance = false)
+            => again(ruleset, spots.Where(s => !s.Timing).ToList(), byChance).Concat(again(ruleset, spots.Where(s => s.Timing).ToList(), byChance));
+
+        private static IEnumerable<PracticeSpots.Spot> again(RulesetInfo ruleset, IReadOnlyList<PracticeSpots.Spot> spots, bool byChance)
+        {
+            int[] times = spots.Select(s =>
+            {
+                if (byChance && s.Predicted is double missed)
+                    return (int)Math.Ceiling(missed / Math.Max(1 - missed, 1e-6) - 1e-9);
+
+                if (s.PassedOnLastDay)
+                    return 0;
+
+                double chance = (s.Passed + 1d) / (s.Tries + 2);
+                return (int)Math.Ceiling((1 - chance) / chance);
+            }).ToArray();
+
+            for (int turn = 1; turn <= times.DefaultIfEmpty(0).Max(); turn++)
+            {
+                for (int i = 0; i < spots.Count; i++)
+                {
+                    if (times[i] >= turn)
+                    {
+                        yield return ruleset.OnlineID == 2 ? spots[i] : withRandom(spots[i], turn);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// The map of every mode: the hardest parts of each, taking turns, as long as the player usually plays.
         /// What's in it is chosen only by what's hard for the player in that mode, never by a kind of mistake.
         /// </summary>
-        private void updateAllModes(RulesetInfo allModes, IReadOnlyList<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, double? length, Sources sources)> modes)
+        private void updateAllModes(RulesetInfo allModes, IReadOnlyList<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> endless, double? length, Sources sources)> modes)
         {
             double? length = modes.Select(m => m.length).Where(l => l != null).DefaultIfEmpty(null).Max();
             var parts = new List<(PracticeMapBuilder.Source source, RulesetInfo ruleset)>();
             double taken = 0;
 
-            // One of each mode in turn, the hardest first, until there's no more room.
-            for (int i = 0; modes.Any(m => i < m.hardest.Count); i++)
+            // As long as the player usually plays, and then the endless part: long if it's the one played, otherwise none.
+            double? upTo = !Endless ? length : idOf(allModes, 0) == playing ? longest_map : length;
+
+            // One of each mode in turn, the hardest first, until there's no more room. Then their endless parts, also taking turns.
+            var queues = modes.Select(m => (mode: m, spots: m.hardest.AsEnumerable().GetEnumerator())).ToList();
+            var endlessTurns = modes.Select(m => (mode: m, spots: m.endless.GetEnumerator())).ToList();
+
+            try
             {
-                foreach (var mode in modes.Where(m => i < m.hardest.Count))
+                foreach (var turns in new[] { queues, endlessTurns })
                 {
-                    waitWhilePlaying();
+                    double? room = turns == queues ? length : upTo;
 
-                    if (mode.sources.OpenToChange(mode.hardest[i]) is not PracticeMapBuilder.Source source)
-                        continue;
+                    // Endless parts only with something to end at.
+                    if (turns == endlessTurns && room == null)
+                        break;
 
-                    double takes = PracticeMapBuilder.LengthOf(source);
+                    while (turns.Count > 0)
+                    {
+                        foreach (var queue in turns.ToList())
+                        {
+                            if (!queue.spots.MoveNext())
+                            {
+                                turns.Remove(queue);
+                                continue;
+                            }
 
-                    if (parts.Count > 0 && taken + takes > length)
-                        goto full;
+                            waitWhilePlaying();
 
-                    taken += takes;
-                    parts.Add((source, mode.ruleset));
+                            if (queue.mode.sources.OpenToChange(queue.spots.Current) is not PracticeMapBuilder.Source source)
+                                continue;
+
+                            double takes = PracticeMapBuilder.LengthOf(source);
+
+                            if (parts.Count > 0 && taken + takes > room)
+                            {
+                                if (turns == endlessTurns)
+                                    goto full;
+
+                                // On to the endless part.
+                                turns.Clear();
+                                break;
+                            }
+
+                            taken += takes;
+                            parts.Add((source, queue.mode.ruleset));
+                        }
+                    }
                 }
+            }
+            finally
+            {
+                foreach (var queue in queues.Concat(endlessTurns))
+                    queue.spots.Dispose();
             }
 
             full:
@@ -510,16 +1322,21 @@ namespace osu.Game.Database
         /// <param name="parts">What to put in.</param>
         /// <param name="all">Everything the player still has to learn.</param>
         /// <param name="sources">Opens the maps they're from.</param>
-        private void update(RulesetInfo ruleset, int columns, List<PracticeMapBuilder.Source> parts, List<PracticeSpots.Spot> all, Sources sources)
+        /// <param name="likeliestMissedFirst">Whether the likeliest to be missed come first (<see cref="PartPrediction"/>), not what was played the longest time ago.</param>
+        private void update(RulesetInfo ruleset, int columns, List<PracticeMapBuilder.Source> parts, List<PracticeSpots.Spot> all, Sources sources, bool likeliestMissedFirst = false)
         {
             var difficulty = currentSet()!.Beatmaps.FirstOrDefault(b => b.ID == idOf(ruleset, columns));
             var before = partsOf(difficulty);
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Pattern, p.Start, p.Random)).ToHashSet().SetEquals(parts.Select(p => (p.Spot.Map, p.Spot.Pattern, p.Spot.Start, p.Spot.Random))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing)).ToHashSet().SetEquals(parts.Select(p => (p.Spot.Map, p.Spot.Chosen, p.Spot.Start, p.Spot.Random, p.Spot.Timing))))
                 return;
 
-            var arranged = PracticeMapBuilder.Arrange(parts.Select(p => p.Spot)).Select(s => parts.Single(p => p.Spot == s)).ToList();
-            var (beatmap, clips, total) = PracticeMapBuilder.Build(arranged, ruleset);
+            var arranged = PracticeMapBuilder.Arrange(parts.Select(p => p.Spot), likeliestMissedFirst).Select(s => parts.Single(p => p.Spot == s)).ToList();
+
+            // Parts with different numbers of keys: a map for each, which it switches between.
+            var (beatmap, clips, total) = arranged.Select(p => PracticeMapBuilder.KeysOf(p.Playable, ruleset)).Distinct().Count() > 1
+                ? PracticeMapBuilder.BuildAllModes(arranged.Select(p => (p, ruleset)).ToList(), ruleset)
+                : PracticeMapBuilder.Build(arranged, ruleset);
 
             if (difficulty == null)
                 difficulty = newDifficulty(ruleset.Clone(), columns);
@@ -550,35 +1367,38 @@ namespace osu.Game.Database
 
             Logger.Log($"[practice] {difficulty.DifficultyName}, {total / 1000:N0} s, {all.Count} to learn in all, {all.Sum(s => s.Passed)} of {all.Sum(s => s.Tries)} tries passed there, "
                        + $"{parts.Sum(p => p.Spot.Passed)} of {parts.Sum(p => p.Spot.Tries)} at those in the map"
-                       + string.Concat(parts.Where(p => !before.Any(b => b.Map == p.Spot.Map && b.Start == p.Spot.Start && b.Random == p.Spot.Random)).Select(p => $"\n  new: {p.Playable.Metadata.Title} {p.Spot.Start:N0}-{p.Spot.End:N0} {p.Spot.Pattern}{(p.Spot.Random == null ? string.Empty : $" random {p.Spot.Random.Settings}")}"))
-                       + string.Concat(before.Where(b => !all.Any(s => s.Map == b.Map && s.Start == b.Start)).Select(b => $"\n  gone: {b.Map} {b.Start:N0}-{b.End:N0} {b.Pattern}")));
+                       + string.Concat(parts.Where(p => !before.Any(b => b.Map == p.Spot.Map && b.Start == p.Spot.Start && b.Random == p.Spot.Random)).Select(p => $"\n  new: {p.Playable.Metadata.Title} {p.Spot.Start:N0}-{p.Spot.End:N0} {ShapeCatalog.DescribeCode(ruleset.OnlineID, p.Spot.Chosen)}{(p.Spot.Random == null ? string.Empty : $" random {p.Spot.Random.Settings}")}{(p.Spot.Predicted is double chance ? $" missed {chance:P0}" : string.Empty)}"))
+                       + string.Concat(before.Where(b => !all.Any(s => s.Map == b.Map && s.Start == b.Start)).Select(b => $"\n  gone: {b.Map} {b.Start:N0}-{b.End:N0}")));
         }
 
         private IReadOnlyList<PracticePart> partsOf(BeatmapInfo? difficulty)
             => difficulty == null ? Array.Empty<PracticePart>() : beatmaps.GetWorkingBeatmap(difficulty, true).Beatmap.PracticeParts;
 
         /// <summary>
-        /// Parts of other maps with a lot of what the player misses most, as many as it causes of their misses.
+        /// Parts of other maps made of the shapes of notes the player misses most beyond what the speed explains (<see cref="ShapeCatalog"/>), as many as the share of their misses
+        /// those shapes account for. None when the shapes tell nothing about their misses yet.
         /// </summary>
         /// <param name="ruleset">The ruleset.</param>
         /// <param name="spots">What the player still has to learn.</param>
         /// <param name="found">All of that.</param>
         /// <param name="inMap">How many of those there's room for.</param>
-        private IEnumerable<PracticeSpots.Spot> forPattern(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, int inMap)
+        /// <param name="sources">The maps opened, of which the ones only looked through are let go.</param>
+        private IEnumerable<PracticeSpots.Spot> forShapes(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, int inMap, Sources sources)
         {
-            if (spots.FindWeakPattern() is not PracticeSpots.WeakPattern weak)
+            if (spots.Catalog().Gain <= 0)
                 return Array.Empty<PracticeSpots.Spot>();
 
-            Logger.Log($"[practice] {ruleset.Name}: {weak.Pattern} missed {weak.TimesAsOften:N1} times as often as other notes, {weak.Share:P0} of all misses");
+            double share = spots.ShapesShare();
+            int wanted = Math.Max(least_chosen, (int)Math.Round(inMap * share));
 
-            int wanted = Math.Max(least_for_pattern, (int)Math.Round(inMap * weak.Share));
+            Logger.Log($"[practice] {ruleset.Name}: the shapes of notes account for {share:P0} of the misses, {wanted} parts for them");
 
-            // What's there already stays until it's been played without a miss.
+            // What's there already stays until it's been played without a miss. Parts chosen for a pattern's name before 2026-12-18 don't.
             var result = currentSet()!.Beatmaps.Where(b => b.Ruleset.OnlineID == ruleset.OnlineID).SelectMany(partsOf)
-                                      .Where(p => p.Pattern == weak.Pattern && beatmaps.QueryBeatmap(b => b.MD5Hash == p.Map) != null
-                                                                            && !found.Any(s => s.Map == p.Map && s.Start <= p.End && s.End >= p.Start)
-                                                                            && !spots.WasPassed(p.Map, p.Start, p.End))
-                                      .Select(p => new PracticeSpots.Spot(p.Map, p.Start, p.End, default, Pattern: p.Pattern))
+                                      .Where(p => long.TryParse(p.Chosen, out _) && beatmaps.QueryBeatmap(b => b.MD5Hash == p.Map) != null
+                                                                                  && !found.Any(s => s.Map == p.Map && s.Start <= p.End && s.End >= p.Start)
+                                                                                  && !spots.WasPassed(p.Map, p.Start, p.End))
+                                      .Select(p => new PracticeSpots.Spot(p.Map, p.Start, p.End, default, Chosen: p.Chosen))
                                       .Take(wanted).ToList();
 
             if (result.Count == wanted || spots.StarsPlayed is not var (easiest, hardest))
@@ -587,20 +1407,162 @@ namespace osu.Game.Database
             // As many notes as what they get stuck at has.
             int notes = Math.Clamp(spots.UsualNotes(found), 5, 30);
 
-            string[] maps = realm.Run(r => r.All<BeatmapInfo>().Where(b => b.StarRating >= easiest && b.StarRating <= hardest && !b.Hidden)
-                                            .AsEnumerable()
-                                            .Where(b => b.Ruleset.OnlineID == ruleset.OnlineID && b.BeatmapSet is BeatmapSetInfo set && !set.DeletePending && set.ID != SET_ID)
-                                            .Select(b => b.MD5Hash).ToArray());
+            string[] maps = mapsToLookThrough(ruleset, easiest, hardest);
 
-            Random.Shared.Shuffle(maps);
+            var looked = maps.Where(m => !result.Any(p => p.Map == m)).Take(maps_to_look_through * (wanted - result.Count)).ToList();
 
-            var best = maps.Where(m => !result.Any(p => p.Map == m)).Take(maps_to_look_through * (wanted - result.Count))
-                           .Select(m => spots.MostOf(m, weak.Pattern, notes))
-                           .OfType<(PracticeSpots.Spot spot, double share)>()
-                           .Where(p => !found.Any(s => s.Map == p.spot.Map && s.Start <= p.spot.End && s.End >= p.spot.Start))
-                           .OrderByDescending(p => p.share).Take(wanted - result.Count);
+            // What the player misses for (2026-12-20, "the objective its perfect prediction"): the parts go to the causes of their misses, each the most missed of its cause.
+            var causes = spots.Catalog().CauseShares;
+            var ofCauses = new Dictionary<string, IReadOnlyList<(PracticeSpots.Spot spot, double misses)>[]>();
+            string[] named = causes.Keys.ToArray();
+
+            var best = ByCause(causes, wanted - result.Count, cause =>
+                looked.Select(m => (cause == null ? spots.ShapedParts(m, notes, false) : (ofCauses.TryGetValue(m, out var all) ? all : ofCauses[m] = spots.ShapedPartsFor(m, notes, false, named))[Array.IndexOf(named, cause)]).FirstOrDefault())
+                      .Where(p => p.spot != null && !found.Any(s => s.Map == p.spot.Map && s.Start <= p.spot.End && s.End >= p.spot.Start)));
+
+            if (causes.Count > 0)
+                Logger.Log($"[practice] {ruleset.Name}: misses by cause {string.Join(", ", causes.Select(c => $"{c.Key} {c.Value:P0}"))}, new parts for them: {string.Join(", ", best.GroupBy(p => p.cause).Select(g => $"{g.Key} {g.Count()}"))}");
+
+            // Each one stayed open until every map was made: the game reached 5.7 GB and a round failed for want of memory (2026-12-18).
+            foreach (string map in looked.Where(m => !best.Any(p => p.spot.Map == m) && !found.Any(s => s.Map == m)))
+                sources.Forget(map);
+
+            Logger.Log($"[practice] {ruleset.Name}: looked through {looked.Count} maps for {wanted - result.Count} parts");
 
             return result.Concat(best.Select(p => p.spot)).ToList();
+        }
+
+        /// <summary>
+        /// Parts chosen by their shapes for the causes the player misses for, in the shares of those causes among their misses (<see cref="ShapeCatalog.CauseShares"/>),
+        /// each the most missed of its cause. In turns, so the shares stay when the map has room for only the first ones. With no cause recorded, the most missed.
+        /// </summary>
+        /// <param name="shares">The share of each cause.</param>
+        /// <param name="wanted">How many parts.</param>
+        /// <param name="candidates">The parts there are for a cause (null for all misses), with the misses of that cause expected there.</param>
+        internal static List<(PracticeSpots.Spot spot, double misses, string? cause)> ByCause(IReadOnlyDictionary<string, double> shares, int wanted,
+                                                                                           Func<string?, IEnumerable<(PracticeSpots.Spot spot, double misses)>> candidates)
+        {
+            // Every play before 2026-12-20: as it always chose.
+            if (shares.Count == 0 || wanted <= 0)
+                return candidates(null).OrderByDescending(p => p.misses).Take(Math.Max(0, wanted)).Select(p => (p.spot, p.misses, (string?)null)).ToList();
+
+            // As many for each as its share, the rest to the largest remainders.
+            var counts = shares.ToDictionary(s => s.Key, s => (int)Math.Floor(s.Value * wanted));
+
+            foreach (var share in shares.OrderByDescending(s => s.Value * wanted - Math.Floor(s.Value * wanted)).ThenByDescending(s => s.Value).Take(wanted - counts.Values.Sum()))
+                counts[share.Key]++;
+
+            var chosen = new List<(PracticeSpots.Spot spot, double misses, string cause, int rank)>();
+
+            foreach (var (cause, count) in counts.Where(c => c.Value > 0).OrderByDescending(c => shares[c.Key]))
+            {
+                int rank = 0;
+
+                foreach (var part in candidates(cause).OrderByDescending(p => p.misses))
+                {
+                    if (rank == count)
+                        break;
+
+                    // Never the same notes twice.
+                    if (chosen.Any(c => c.spot.Map == part.spot.Map && c.spot.Start <= part.spot.End && c.spot.End >= part.spot.Start))
+                        continue;
+
+                    chosen.Add((part.spot, part.misses, cause, rank++));
+                }
+            }
+
+            return chosen.OrderBy(c => (c.rank + 0.5) / counts[c.cause]).ThenByDescending(c => shares[c.cause])
+                         .Select(c => (c.spot, c.misses, (string?)c.cause)).ToList();
+        }
+
+        /// <summary>
+        /// The catalog last written for each ruleset, so it's written once for each one learnt.
+        /// </summary>
+        private readonly Dictionary<string, ShapeCatalog> written = new Dictionary<string, ShapeCatalog>();
+
+        /// <summary>
+        /// Catalogs learnt and not written yet.
+        /// </summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (RulesetInfo ruleset, ShapeCatalog catalog)> toWrite =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, (RulesetInfo, ShapeCatalog)>();
+
+        private void writeCatalogs()
+        {
+            foreach (string name in toWrite.Keys.ToArray())
+            {
+                if (!toWrite.TryRemove(name, out var pending))
+                    continue;
+
+                try
+                {
+                    writeCatalog(pending.ruleset, pending.catalog);
+                    written[name] = pending.catalog;
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    Logger.Log($"[catalog] Couldn't write the catalog of {pending.ruleset.Name}: {e.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// How often each shape is in each map (by its hash and the ruleset), counted once.
+        /// </summary>
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string map, int ruleset), Dictionary<long, (int[] shape, int count)>> shapes_in_maps =
+            new System.Collections.Concurrent.ConcurrentDictionary<(string, int), Dictionary<long, (int[], int)>>();
+
+        /// <summary>
+        /// Writes the catalog of shapes to "shapes-&lt;mode&gt;.txt": how many there are, how many are in the player's maps, and the ones they miss most.
+        /// It's for looking into, never shown in the game.
+        /// </summary>
+        private void writeCatalog(RulesetInfo ruleset, ShapeCatalog catalog)
+        {
+            var inMaps = new Dictionary<long, (int[] shape, int count)>();
+
+            string[] maps = realm.Run(r => r.All<BeatmapInfo>().Where(b => !b.Hidden).AsEnumerable()
+                                            .Where(b => b.Ruleset.OnlineID == ruleset.OnlineID && b.BeatmapSet is BeatmapSetInfo set && !set.DeletePending && set.ID != SET_ID)
+                                            .Select(b => b.MD5Hash).Distinct().ToArray());
+
+            foreach (string hash in maps)
+            {
+                waitWhilePlaying();
+
+                var counts = shapes_in_maps.GetOrAdd((hash, ruleset.OnlineID), _ =>
+                {
+                    var found = new Dictionary<long, (int[] shape, int count)>();
+
+                    try
+                    {
+                        if (beatmaps.QueryBeatmap(b => b.MD5Hash == hash) is BeatmapInfo info)
+                        {
+                            // One for each note, also when it's a chord.
+                            foreach (int[] shape in ShapeCatalog.Of(beatmaps.GetWorkingBeatmap(info).GetPlayableBeatmap(ruleset), ruleset.OnlineID).Values.Distinct())
+                            {
+                                long code = ShapeCatalog.CodeOf(ruleset.OnlineID, shape);
+                                found[code] = (shape, found.GetValueOrDefault(code).count + 1);
+                            }
+                        }
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        Logger.Log($"[catalog] Couldn't read a map: {e.Message}");
+                    }
+
+                    return found;
+                });
+
+                foreach (var (code, (shape, count)) in counts)
+                    inMaps[code] = (shape, inMaps.GetValueOrDefault(code).count + count);
+            }
+
+            string text = $"Catalog of note shapes in {ruleset.Name}, {DateTime.Now:yyyy-MM-dd HH:mm}, from {maps.Length} maps\n" + catalog.Write(inMaps);
+
+            using (var stream = storage.GetStream($"shapes-{ruleset.ShortName}.txt", FileAccess.Write, FileMode.Create))
+            using (var writer = new StreamWriter(stream))
+                writer.Write(text);
+
+            Logger.Log($"[catalog] {ruleset.Name}: {ShapeCatalog.Combinations(ruleset.OnlineID):N0} shapes, {inMaps.Count:N0} in {maps.Length} maps, {catalog.Played.Count:N0} played; "
+                       + $"tells misses {catalog.Gain:N1} better than the speed alone on maps it didn't learn from");
         }
 
         /// <summary>
@@ -618,6 +1580,11 @@ namespace osu.Game.Database
 
             private readonly Dictionary<string, PracticeSpots.Map?> opened = new Dictionary<string, PracticeSpots.Map?>();
 
+            /// <summary>
+            /// How many beats of their music the parts start with before their first note (<see cref="PracticeSpots.CountIn"/>). Null for a measure.
+            /// </summary>
+            public int? CountIn { get; set; }
+
             public Sources(PracticeMapUpdater updater, Ruleset ruleset, IEnumerable<string> record)
             {
                 this.updater = updater;
@@ -630,7 +1597,24 @@ namespace osu.Game.Database
                 }
             }
 
-            private BeatmapInfo? find(string hash) => updater.beatmaps.QueryBeatmap(b => b.MD5Hash == hash);
+            // A mode's share of a map played in every mode is named "<map>-<mode>" (AllModesRuleset.PlayableModes): it's that map, in that mode.
+            // Without this, whole maps played in every mode taught the Practice maps nothing (2026-12-18: 7,800 first tries left out).
+            private BeatmapInfo? find(string hash) => updater.beatmaps.QueryBeatmap(b => b.MD5Hash == hash)
+                                                      ?? (shareOf(hash) is var (map, _) && updater.beatmaps.QueryBeatmap(b => b.MD5Hash == map) is BeatmapInfo original
+                                                                                    && original.BeatmapSet?.ID != SET_ID
+                                                          ? original
+                                                          : null);
+
+            private static (string map, string mode)? shareOf(string hash)
+            {
+                int dash = hash.LastIndexOf('-');
+                return dash > 0 ? (hash[..dash], hash[(dash + 1)..]) : null;
+            }
+
+            /// <summary>
+            /// Lets a map go that was only looked through, so it isn't kept until every map is made.
+            /// </summary>
+            public void Forget(string hash) => opened.Remove(hash);
 
             public PracticeSpots.Map? Open(string hash)
             {
@@ -654,6 +1638,15 @@ namespace osu.Game.Database
                 var working = updater.beatmaps.GetWorkingBeatmap(info);
                 var with = mods.GetValueOrDefault(hash, Array.Empty<Mod>());
 
+                if (info.MD5Hash != hash && shareOf(hash) is var (_, mode))
+                {
+                    var share = AllModesRuleset.SplitIntoModes(working.Beatmap).FirstOrDefault(m => m.PlaysIn?.ShortName == mode)
+                                ?? throw new InvalidOperationException($"{hash} has no {mode} share");
+
+                    share.BeatmapInfo.MD5Hash = hash;
+                    return new PracticeSpots.Map(share, new FlatWorkingBeatmap(share).GetPlayableBeatmap(ruleset.RulesetInfo, with));
+                }
+
                 return new PracticeSpots.Map(working.Beatmap, working.GetPlayableBeatmap(ruleset.RulesetInfo, random == null ? with : with.Append(random.ToMod(ruleset)).ToArray()));
             }
 
@@ -669,8 +1662,8 @@ namespace osu.Game.Database
                 var playable = openRandom(spot);
 
                 return playable == null
-                    ? new PracticeMapBuilder.Source(spot with { Random = null }, open(info, spot.Map).Playable, info.UserSettings.Offset)
-                    : new PracticeMapBuilder.Source(spot, playable, info.UserSettings.Offset);
+                    ? new PracticeMapBuilder.Source(spot with { Random = null }, open(info, spot.Map).Playable, info.UserSettings.Offset, CountIn)
+                    : new PracticeMapBuilder.Source(spot, playable, info.UserSettings.Offset, CountIn);
             }
 
             /// <summary>

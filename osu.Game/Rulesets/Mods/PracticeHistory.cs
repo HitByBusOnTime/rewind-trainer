@@ -19,6 +19,23 @@ namespace osu.Game.Rulesets.Mods
     public static class PracticeHistory
     {
         /// <summary>
+        /// The hour a new day starts, as in Anki: a play after a night's sleep is on a later day.
+        /// </summary>
+        public const int NEW_DAY_HOUR = 4;
+
+        /// <summary>
+        /// The day a play counts for. Whether something stuck only shows on a later one: the same day, what was just practised is still fresh.
+        /// In the record (2026-12-18) a map started the next day 12% slower than it had ended the day before, and 3% slower once warmed up.
+        /// </summary>
+        /// <returns>Default when the time isn't known.</returns>
+        public static DateTime DayOf(DateTime at) => at < DateTime.MinValue.AddDays(2) ? default : at.ToLocalTime().AddHours(-NEW_DAY_HOUR).Date;
+
+        /// <summary>
+        /// Whether a play is on a later day than another. When either time isn't known it's taken to be, as it was before plays had one.
+        /// </summary>
+        public static bool IsLaterDay(DateTime later, DateTime earlier) => later == default || earlier == default || DayOf(later) > DayOf(earlier);
+
+        /// <summary>
         /// Mods which don't change what there is to play: the two that only give things other colours, and No Fail. With and without them is the same map.
         /// </summary>
         private static readonly string[] same_play = { "CC", "OC", "NF" };
@@ -77,7 +94,99 @@ namespace osu.Game.Rulesets.Mods
                 Logger.Log($"Couldn't read earlier practice: {e.Message}");
             }
 
-            return lines;
+            try
+            {
+                if (!storage.Exists(PracticeLog.NOTES_FILENAME))
+                    return lines;
+
+                var notes = new List<string>();
+
+                using (var stream = storage.GetStream(PracticeLog.NOTES_FILENAME, FileAccess.Read, FileMode.Open))
+                using (var reader = new StreamReader(stream))
+                {
+                    while (reader.ReadLine() is string line)
+                    {
+                        if (line.Contains("\"ruleset\":\"mania\"", StringComparison.Ordinal))
+                            notes.Add(line);
+                    }
+                }
+
+                return MarkOldRules(lines, notes);
+            }
+            catch (Exception e)
+            {
+                Logger.Log($"Couldn't read how earlier notes went: {e.Message}");
+                return lines;
+            }
+        }
+
+        /// <summary>
+        /// How far from its note a rewind for a rule about how keys are pressed is judged at most: it comes with a hit. Letting go of a long note too early comes when it ends,
+        /// and a key held too long when that's found out, so those stay misses.
+        /// </summary>
+        private const double judged_with_the_note = 250;
+
+        /// <summary>
+        /// Marks rewinds and slips of older plays that were for a rule about how keys are pressed the way newer plays mark them (see <see cref="ModRewind.BrokeARule"/>): they
+        /// didn't say, and those rules had slowed mania maps down to 60% (2026-12-20: "it still gives me to easy stuff in mania for all modes practice").
+        /// The end of such a play says its top speed was held down by them.
+        /// </summary>
+        /// <remarks>
+        /// Only first tries in mania with a rewind mod on misses, where the notes say how each one went: where a rule was broken, the note was hit.
+        /// Repeated tries stay as they were, as only first tries are in the notes. The record itself isn't changed.
+        /// </remarks>
+        /// <param name="lines">Everything recorded.</param>
+        /// <param name="notes">The lines of <see cref="PracticeLog.NOTES_FILENAME"/>.</param>
+        public static IReadOnlyList<string> MarkOldRules(IReadOnlyList<string> lines, IEnumerable<string> notes)
+        {
+            var onMiss = new HashSet<string>();
+
+            foreach (string line in lines)
+            {
+                if (line.StartsWith("{\"t\":\"play\"", StringComparison.Ordinal) && line.Contains("\"ruleset\":\"mania\"", StringComparison.Ordinal) && Parse(line) is JObject play
+                    && (string?)play["mod"] is "RW" or "RO")
+                    onMiss.Add(IdOf(line));
+            }
+
+            var missedAt = new Dictionary<string, HashSet<long>>();
+
+            foreach (string line in notes)
+            {
+                string id = IdOf(line);
+
+                if (!onMiss.Contains(id) || !line.StartsWith("{\"t\":\"notes\"", StringComparison.Ordinal) || Parse(line)?["tries"] is not JArray tries)
+                    continue;
+
+                missedAt[id] = tries.OfType<JArray>().Where(t => t.Count > 2 && (int?)t[2] == 1 && (double?)t[0] != null).Select(t => (long)Math.Round((double)t[0]!)).ToHashSet();
+            }
+
+            if (missedAt.Count == 0)
+                return lines;
+
+            var result = new List<string>(lines.Count);
+            var heldDown = new HashSet<string>();
+
+            foreach (string line in lines)
+            {
+                if ((line.StartsWith("{\"t\":\"rewind\"", StringComparison.Ordinal) || line.StartsWith("{\"t\":\"slip\"", StringComparison.Ordinal))
+                    && !line.Contains("\"rule\":", StringComparison.Ordinal) && missedAt.TryGetValue(IdOf(line), out var missed) && Parse(line) is JObject parsed
+                    && (bool?)parsed["first"] == true && (double?)parsed["missed"] is double at && (double?)parsed["from"] is double from && Math.Abs(from - at) <= judged_with_the_note
+                    && !Enumerable.Range(-1, 3).Any(d => missed.Contains((long)Math.Round(at) + d)))
+                {
+                    heldDown.Add(IdOf(line));
+                    result.Add(line.TrimEnd()[..^1] + ",\"rule\":true}");
+                }
+                else
+                    result.Add(line);
+            }
+
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result[i].StartsWith("{\"t\":\"end\"", StringComparison.Ordinal) && heldDown.Contains(IdOf(result[i])))
+                    result[i] = result[i].TrimEnd()[..^1] + ",\"rulesHeldDown\":true}";
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -236,7 +345,8 @@ namespace osu.Game.Rulesets.Mods
 
             foreach (var play in playsOf(lines, map, ruleset, mods).Where(p => p.Mods == ModsAre.Same))
             {
-                if (endOf(play.Lines) is not JObject end)
+                // Its top speed was held down by rules about how keys are pressed, which slowed the map (see MarkOldRules).
+                if (endOf(play.Lines) is not JObject end || (bool?)end["rulesHeldDown"] == true)
                     continue;
 
                 if (play.Views == null)
@@ -418,14 +528,15 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="shared">Other maps that have a part in common with it, by their hash. What happened there counts too.</param>
         /// <param name="parts">The maps it's made of, if it is. What happened in those counts too.</param>
         /// <param name="all">Whether to look at all plays, and not only the latest ones.</param>
+        /// <param name="anyMods">Whether plays with any mods count, also without a rewind mod, as long as the notes are the same (<see cref="ModsAre.Other"/>).</param>
         public static IReadOnlyList<EarlierPlay> LastPlays(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods, IReadOnlyDictionary<string, SharedNotes>? shared = null,
-                                                           IReadOnlyList<PracticePart>? parts = null, bool all = false)
+                                                           IReadOnlyList<PracticePart>? parts = null, bool all = false, bool anyMods = false)
         {
             var result = new List<EarlierPlay>();
-            var plays = playsOf(lines, map, ruleset, mods, shared, parts).ToList();
+            var plays = playsOf(lines, map, ruleset, mods, shared, parts, anyMods).ToList();
 
             // Enough of each map, as many plays of a short one say nothing about the rest of this one. Maps made of parts are another map after each change.
-            var latest = plays.GroupBy(p => (partsOf(p.Start).Count > 0 ? "parts" : (string?)p.Start["map"], p.Mods == ModsAre.Alike))
+            var latest = plays.GroupBy(p => (partsOf(p.Start).Count > 0 ? "parts" : (string?)p.Start["map"], p.Mods >= ModsAre.Alike))
                               .SelectMany(p => all ? p : p.TakeLast(HardPlaces.PLAYS)).ToHashSet();
 
             foreach (var play in plays.Where(latest.Contains))
@@ -437,7 +548,7 @@ namespace osu.Game.Rulesets.Mods
                     // Whether the spot being repeated is none of this map's.
                     bool elsewhere = false;
 
-                    var earlier = new EarlierPlay { OtherMods = play.Mods == ModsAre.Alike, At = ((DateTime?)play.Start["at"])?.ToUniversalTime() ?? default, PlacementAt = placementsOf(play) };
+                    var earlier = new EarlierPlay { OtherMods = play.Mods >= ModsAre.Alike, At = ((DateTime?)play.Start["at"])?.ToUniversalTime() ?? default, PlacementAt = placementsOf(play) };
 
                     if (play.Views != null)
                     {
@@ -459,6 +570,7 @@ namespace osu.Game.Rulesets.Mods
                                 break;
 
                             case "rewind" when isOnlyFirstNote(line):
+                            case "slip" or "rewind" when isARule(line):
                                 break;
 
                             case "slip" when part?.Contains((double)line["missed"]!) != false:
@@ -549,6 +661,7 @@ namespace osu.Game.Rulesets.Mods
 
                         case "slip" when (bool?)line["repeating"] == true:
                         case "rewind" when isOnlyFirstNote(line):
+                        case "slip" or "rewind" when isARule(line):
                             break;
 
                         case "slip" or "rewind" when at("missed") is double missed && missed >= start - 1 && missed <= end + 1:
@@ -603,6 +716,11 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// Whether a rewind was only for the first note after the one before it, so it doesn't make the place a hard one. Older plays only say how many notes had been hit by then.
         /// </summary>
+        /// <summary>
+        /// Whether a rewind or slip was for a rule about how keys are pressed, not a note missed: it says nothing about the player's speed (see <see cref="ModRewind.BrokeARule"/>).
+        /// </summary>
+        private static bool isARule(JObject line) => (bool?)line["rule"] == true;
+
         private static bool isOnlyFirstNote(JObject line) => (bool?)line["onlyFirstNote"] ?? ((bool?)line["repeating"] == true && (int?)line["hit"] == 0);
 
         /// <summary>
@@ -635,7 +753,8 @@ namespace osu.Game.Rulesets.Mods
         private const double not_chosen = 0.25;
 
         /// <summary>
-        /// Tells a <see cref="RunUpChoice"/> how well each run-up worked so far: whether the missed note was hit on the next try, and at the first try in the next play that got there.
+        /// Tells a <see cref="RunUpChoice"/> how well each run-up worked so far: whether the missed note was hit on the next try, and at the first try in the next play that got there
+        /// on a later day (<see cref="DayOf"/>): what's still fresh the same day doesn't show what stuck.
         /// </summary>
         /// <param name="lines">Everything recorded.</param>
         /// <param name="ruleset">The short name of the ruleset.</param>
@@ -676,7 +795,7 @@ namespace osu.Game.Rulesets.Mods
                         double near = Math.Clamp((double?)line["gap"] ?? 0, 30, 300) + 2;
 
                         if (plays[i].PlaceOf(missed) is (string map, double time)
-                            && plays.Skip(i + 1).Where(p => p.Mods == plays[i].Mods).Select(p => p.WentRight(map, time, near)).FirstOrDefault(r => r != null) is bool right)
+                            && plays.Skip(i + 1).Where(p => p.Mods == plays[i].Mods && IsLaterDay(p.At, plays[i].At)).Select(p => p.WentRight(map, time, near)).FirstOrDefault(r => r != null) is bool right)
                             places.Add((notes, right, weight));
                     }
                 }
@@ -705,7 +824,7 @@ namespace osu.Game.Rulesets.Mods
                 if (isPlayOf(text, ruleset))
                 {
                     if (Parse(text) is JObject play && (string?)play["mod"] == mod && (string?)play["map"] is string map)
-                        byId[IdOf(text)] = new PlayedPlaces(map, partsOf(play), string.Join(',', modsOf(play)));
+                        byId[IdOf(text)] = new PlayedPlaces(map, partsOf(play), string.Join(',', modsOf(play)), ((DateTime?)play["at"])?.ToUniversalTime() ?? default);
                 }
                 else if (types.Any(t => isType(text, t)) && byId.TryGetValue(IdOf(text), out var known) && Parse(text) is JObject line)
                     known.Lines.Add(line);
@@ -715,7 +834,7 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
-        /// Tells a <see cref="CleanPassChoice"/> how many clean passes each spot had so far, and whether it went right at the first try in the next play that got there.
+        /// Tells a <see cref="CleanPassChoice"/> how many clean passes each spot had so far, and whether it went right at the first try in the next play that got there on a later day.
         /// </summary>
         /// <inheritdoc cref="LearnRunUps"/>
         public static void LearnCleanPasses(IEnumerable<string> lines, string ruleset, string? mod, CleanPassChoice choice)
@@ -744,7 +863,8 @@ namespace osu.Game.Rulesets.Mods
                         double last = (double)spot["end"]! - StuckSpots.FOLLOW_THROUGH;
 
                         if (plays[i].PlaceOf(last) is (string map, double time)
-                            && plays.Skip(i + 1).Where(p => p.Mods == plays[i].Mods).Select(p => p.WentRight(map, time, 1, time - last + (double)spot["start"]!)).FirstOrDefault(r => r != null) is bool right)
+                            && plays.Skip(i + 1).Where(p => p.Mods == plays[i].Mods && IsLaterDay(p.At, plays[i].At))
+                                    .Select(p => p.WentRight(map, time, 1, time - last + (double)spot["start"]!)).FirstOrDefault(r => r != null) is bool right)
                             choice.NextPlayWent(passes, misses, chance, right);
                     }
                 }
@@ -771,7 +891,7 @@ namespace osu.Game.Rulesets.Mods
 
                 switch ((string?)line["t"])
                 {
-                    case "rewind" when !isOnlyFirstNote(line):
+                    case "rewind" when !isOnlyFirstNote(line) && !isARule(line):
                         misses++;
                         inARow = 0;
                         halfClean = (double?)line["halfClean"] ?? halfClean;
@@ -805,7 +925,8 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// The places that were missed in a play, to look up in another one.
         /// </summary>
-        private record PlayedPlaces(string Map, IReadOnlyList<PracticePart> Parts, string Mods)
+        /// <param name="At">When it started, in UTC. Default if the record doesn't say.</param>
+        private record PlayedPlaces(string Map, IReadOnlyList<PracticePart> Parts, string Mods, DateTime At)
         {
             public readonly List<JObject> Lines = new List<JObject>();
 
@@ -1012,7 +1133,18 @@ namespace osu.Game.Rulesets.Mods
             /// The same misses, with the notes somewhere else or harder to read. For the player's speed on a map, that made less of a difference than which map it is.
             /// </summary>
             Alike,
+
+            /// <summary>
+            /// Any other mods on the same notes, also without a rewind mod: only where every play is asked for (the places the Practice map is made of).
+            /// </summary>
+            Other,
         }
+
+        /// <summary>
+        /// The mania mods that play a map with another number of keys: its notes are others then.
+        /// </summary>
+        private static string? keysOf(IEnumerable<string> mods)
+            => mods.FirstOrDefault(m => m == "DS" || m.Length is 2 or 3 && m[^1] == 'K' && m[..^1].All(char.IsAsciiDigit));
 
         /// <summary>
         /// Mods which leave the rhythm and the speed of a map as they are.
@@ -1022,7 +1154,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// How two plays' mods compare, or null if one says nothing about the other.
         /// </summary>
-        private static ModsAre? compareMods(string[] mods, string[] others)
+        private static ModsAre? compareMods(string[] mods, string[] others, bool anyMods = false)
         {
             if (mods.SequenceEqual(others))
                 return ModsAre.Same;
@@ -1034,7 +1166,10 @@ namespace osu.Game.Rulesets.Mods
             if (notes.SequenceEqual(otherNotes))
                 return ModsAre.SameNotes;
 
-            return notes.Except(same_rhythm).SequenceEqual(otherNotes.Except(same_rhythm)) ? ModsAre.Alike : null;
+            if (notes.Except(same_rhythm).SequenceEqual(otherNotes.Except(same_rhythm)))
+                return ModsAre.Alike;
+
+            return anyMods && keysOf(mods) == keysOf(others) ? ModsAre.Other : null;
 
             static string missesOf(string mod) => mod == "RW" ? "RO" : mod == "RS" ? "OS" : mod;
         }
@@ -1043,7 +1178,7 @@ namespace osu.Game.Rulesets.Mods
         /// The plays of a map with mods that can be compared, oldest first. Also those of the maps which have a part in common with it.
         /// </summary>
         private static IEnumerable<Play> playsOf(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods, IReadOnlyDictionary<string, SharedNotes>? shared = null,
-                                                 IReadOnlyList<PracticePart>? parts = null)
+                                                 IReadOnlyList<PracticePart>? parts = null, bool anyMods = false)
         {
             string[] wantedMods = thatMatter(mods);
             var plays = new Dictionary<string, Play>();
@@ -1079,7 +1214,7 @@ namespace osu.Game.Rulesets.Mods
                         continue;
                 }
 
-                if (compareMods(wantedMods, modsOf(line)) is ModsAre compared)
+                if (compareMods(wantedMods, modsOf(line), anyMods) is ModsAre compared)
                     plays[id] = new Play(line, new List<string>(), part, compared, views);
             }
 

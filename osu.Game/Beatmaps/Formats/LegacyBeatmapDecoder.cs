@@ -230,9 +230,12 @@ namespace osu.Game.Beatmaps.Formats
                     return;
 
                 case Section.Modes:
-                    beatmap.ModeBeatmaps = beatmap.ModeBeatmaps.Append(decodeMode(line)).ToArray();
-                    // Played in the mode that switches between the others.
-                    beatmap.BeatmapInfo.Ruleset = RulesetStore?.GetRuleset(Rulesets.AllModes.AllModesRuleset.SHORT_NAME) ?? beatmap.BeatmapInfo.Ruleset;
+                    var mode = decodeMode(line);
+                    beatmap.ModeBeatmaps = beatmap.ModeBeatmaps.Append(mode).ToArray();
+
+                    // Played in the mode that switches between the others; a mania map of every key layout stays in mania.
+                    if (beatmap.BeatmapInfo.Ruleset.OnlineID != 3 || mode.BeatmapInfo.Ruleset.OnlineID != 3)
+                        beatmap.BeatmapInfo.Ruleset = RulesetStore?.GetRuleset(Rulesets.AllModes.AllModesRuleset.SHORT_NAME) ?? beatmap.BeatmapInfo.Ruleset;
                     return;
 
                 case Section.Events:

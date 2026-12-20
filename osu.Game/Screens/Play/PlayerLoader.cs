@@ -555,6 +555,7 @@ namespace osu.Game.Screens.Play
             CurrentPlayer.Configuration.AutomaticallySkipIntro |= QuickRestart;
             CurrentPlayer.RestartCount = restartCount++;
             CurrentPlayer.PrepareLoaderForRestart = prepareForRestart;
+            CurrentPlayer.ChangeBeatmapForRestart = next => Beatmap.Value = next;
 
             LoadTask = LoadComponentAsync(CurrentPlayer, _ =>
             {

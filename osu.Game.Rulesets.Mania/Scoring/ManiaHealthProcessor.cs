@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System.Collections.Generic;
+using osu.Game.Beatmaps;
 using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
@@ -14,6 +15,9 @@ namespace osu.Game.Rulesets.Mania.Scoring
             : base(drainStartTime)
         {
         }
+
+        // A map that switches between key layouts: what each layout plays is what counts.
+        public override void ApplyBeatmap(IBeatmap beatmap) => base.ApplyBeatmap(osu.Game.Rulesets.AllModes.AllModesRuleset.PlayableObjectsOf(beatmap, null));
 
         protected override double ComputeDrainRate()
         {

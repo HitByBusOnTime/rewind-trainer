@@ -21,9 +21,18 @@ namespace osu.Game.Beatmaps
     /// <param name="End">When its last note starts there.</param>
     /// <param name="At">When its first note starts here.</param>
     /// <param name="Difficulty">The settings it's played with, which are the other map's.</param>
-    /// <param name="Pattern">What it's here for, if it isn't a spot the player got stuck at but more of a pattern they often miss.</param>
+    /// <param name="Chosen">If it isn't a spot the player got stuck at but chosen by the shapes of its notes, the code of its shape most missed (<see cref="Rulesets.Mods.ShapeCatalog.CodeOf"/>).
+    /// Maps made before 2026-12-18 have the name of a pattern here.</param>
     /// <param name="Random">Where the mod Random had put its notes when the player missed them, and so where they are here. Null if they're where they were made to be.</param>
-    public record PracticePart(string Map, double Start, double End, double At, BeatmapDifficulty Difficulty, NotePattern? Pattern = null, RandomPlacement? Random = null)
+    /// <param name="CountIn">How many beats of its music it starts with before its first note, if fewer than a measure. Null for a measure, as every part had before 2026-12-18.</param>
+    /// <param name="Predicted">The chance it would be missed at the first try, as predicted when it was chosen, so how well that's predicted can be checked from the record.
+    /// Null for parts chosen before 2026-12-20.</param>
+    /// <param name="Timing">Whether it was chosen for the player's timing there, not for misses: in it hits that aren't the best there is count as missing once there are as many
+    /// as the player usually has (<paramref name="UsualNotBest"/>).</param>
+    /// <param name="UsualNotBest">For a part chosen for timing, the player's usual share of hits that aren't the best: fewer than that in it passes it (2026-12-20). Zero for parts
+    /// made before, where any hit that isn't the best counts as missing.</param>
+    public record PracticePart(string Map, double Start, double End, double At, BeatmapDifficulty Difficulty, string? Chosen = null, RandomPlacement? Random = null, int? CountIn = null,
+                               double? Predicted = null, bool Timing = false, double UsualNotBest = 0)
     {
         /// <summary>
         /// How much later everything is here than in the map it's from.
@@ -38,13 +47,55 @@ namespace osu.Game.Beatmaps
         public string Encode() => string.Join(',', new[]
         {
             Map, number(Start), number(End), number(At), number(Difficulty.DrainRate), number(Difficulty.CircleSize), number(Difficulty.OverallDifficulty), number(Difficulty.ApproachRate),
-            number(Difficulty.SliderMultiplier), number(Difficulty.SliderTickRate), Pattern?.ToString() ?? string.Empty,
+            number(Difficulty.SliderMultiplier), number(Difficulty.SliderTickRate), Chosen ?? string.Empty, extras,
         }.Concat(Random == null ? Array.Empty<string>() : new[] { Random.Map, Random.Settings }));
+
+        /// <summary>
+        /// The count-in, and since 2026-12-20 what was predicted and whether it's for timing, after semicolons: short, so it's never taken for a map's hash by the older code.
+        /// </summary>
+        private string extras => (CountIn?.ToString(CultureInfo.InvariantCulture) ?? string.Empty)
+                                 + (Predicted is double predicted ? ";p" + predicted.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty)
+                                 + (Timing ? ";t" + (UsualNotBest > 0 ? UsualNotBest.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty) : string.Empty);
 
         public static PracticePart Decode(string line)
         {
             // The settings come last, as there may be more commas in them.
-            string[] values = line.Split(',', 13);
+            string[] values = line.Split(',', 12);
+            string? rest = values.ElementAtOrDefault(11);
+            int? countIn = null;
+            double? predicted = null;
+            bool timing = false;
+            double usualNotBest = 0;
+
+            // The count-in came after 2026-12-18, before the placement: a map's hash is much longer.
+            if (rest != null)
+            {
+                int comma = rest.IndexOf(',');
+                string first = comma < 0 ? rest : rest[..comma];
+
+                if (first.Length < 16)
+                {
+                    string[] extras = first.Split(';');
+                    countIn = int.TryParse(extras[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int beats) ? beats : null;
+
+                    foreach (string extra in extras.Skip(1))
+                    {
+                        if (extra.StartsWith('t'))
+                        {
+                            timing = true;
+
+                            if (extra.Length > 1 && double.TryParse(extra[1..], NumberStyles.Float, CultureInfo.InvariantCulture, out double usual))
+                                usualNotBest = usual;
+                        }
+                        else if (extra.StartsWith('p') && double.TryParse(extra[1..], NumberStyles.Float, CultureInfo.InvariantCulture, out double chance))
+                            predicted = chance;
+                    }
+
+                    rest = comma < 0 ? null : rest[(comma + 1)..];
+                }
+            }
+
+            string[]? placement = rest?.Split(',', 2);
 
             double at(int index) => double.Parse(values[index], CultureInfo.InvariantCulture);
 
@@ -58,8 +109,8 @@ namespace osu.Game.Beatmaps
                 SliderTickRate = at(9),
             };
 
-            return new PracticePart(values[0], at(1), at(2), at(3), difficulty, Enum.TryParse(values.ElementAtOrDefault(10), out NotePattern pattern) ? pattern : null,
-                values.Length > 12 ? new RandomPlacement(values[11], values[12]) : null);
+            return new PracticePart(values[0], at(1), at(2), at(3), difficulty, string.IsNullOrEmpty(values.ElementAtOrDefault(10)) ? null : values[10],
+                placement?.Length == 2 ? new RandomPlacement(placement[0], placement[1]) : null, countIn, predicted, timing, usualNotBest);
         }
 
         private static string number(double value) => value.ToString(CultureInfo.InvariantCulture);

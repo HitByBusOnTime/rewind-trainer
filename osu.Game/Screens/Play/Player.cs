@@ -25,7 +25,9 @@ using osu.Game.Beatmaps.Timing;
 using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.Extensions;
+using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
+using osu.Game.Graphics.Sprites;
 using osu.Game.IO.Archives;
 using osu.Game.Online.API;
 using osu.Game.Overlays;
@@ -106,6 +108,17 @@ namespace osu.Game.Screens.Play
         protected virtual bool PauseOnFocusLost => true;
 
         public Action<bool> PrepareLoaderForRestart;
+
+        /// <summary>
+        /// Rewind Trainer: changes what the loader plays after a restart, for the next round of the Practice map of every mode.
+        /// </summary>
+        public Action<WorkingBeatmap> ChangeBeatmapForRestart;
+
+        [Resolved(CanBeNull = true)]
+        private PracticeMapUpdater practiceMapUpdater { get; set; }
+
+        [Resolved]
+        private BeatmapManager roundBeatmaps { get; set; }
 
         private bool isRestarting;
         private bool skipExitTransition;
@@ -252,12 +265,16 @@ namespace osu.Game.Screens.Play
             if (Beatmap.Value is DummyWorkingBeatmap)
                 return;
 
+            // A map that switches between key layouts (the mania Practice map): each layout plays with its own copy of the mods.
+            if (Beatmap.Value.Beatmap.ModeBeatmaps.Count > 0)
+                gameplayMods = Rulesets.AllModes.LayoutMod.For(Beatmap.Value.Beatmap, Ruleset.Value ?? Beatmap.Value.BeatmapInfo.Ruleset, gameplayMods);
+
             IBeatmap playableBeatmap = loadPlayableBeatmap(gameplayMods, cancellationToken);
 
             if (playableBeatmap == null)
                 return;
 
-            if (!ModUtils.CheckModsBelongToRuleset(ruleset, gameplayMods))
+            if (!ModUtils.CheckModsBelongToRuleset(ruleset, Rulesets.AllModes.LayoutMod.Unwrap(gameplayMods)))
             {
                 Logger.Log($@"Gameplay was started with a mod belonging to a ruleset different than '{ruleset.Description}'.", level: LogLevel.Important);
                 return;
@@ -271,6 +288,9 @@ namespace osu.Game.Screens.Play
 
             if (DrawableRuleset is IDrawableScrollingRuleset scrollingRuleset)
                 dependencies.CacheAs(scrollingRuleset.ScrollingInfo);
+            // A map that switches between modes or key layouts: how the one playing now scrolls (mania's combo counter needs it).
+            else if (DrawableRuleset is Rulesets.AllModes.DrawableAllModesRuleset modes)
+                dependencies.CacheAs(modes.ScrollingInfo);
 
             ScoreProcessor = ruleset.CreateScoreProcessor();
             ScoreProcessor.Mods.Value = gameplayMods;
@@ -290,6 +310,13 @@ namespace osu.Game.Screens.Play
             };
 
             AddInternal(screenSuspension = new ScreenSuspensionHandler(GameplayClockContainer));
+
+            // Rewind Trainer: nothing is made for the Practice map while this loads and plays, and how smoothly it played goes to the log.
+            AddInternal(new PlayWatch(GameplayClockContainer, practiceMapUpdater));
+
+            // Rewind Trainer: a play without a rewind mod is recorded too (the rewind mods record their own), so the Practice map learns from every play.
+            if (!gameplayMods.OfType<ModRewind>().Any() && !gameplayMods.OfType<Rulesets.AllModes.IHasModeMods>().SelectMany(m => m.ModeMods).OfType<ModRewind>().Any())
+                AddInternal(new NormalPlayRecord(DrawableRuleset, GameplayClockContainer, ScoreProcessor));
 
             Score = CreateScore(playableBeatmap);
 
@@ -413,20 +440,24 @@ namespace osu.Game.Screens.Play
 
             DrawableRuleset.NewResult += r =>
             {
+                // Health still follows the play when the score is final and the rewind mod goes back to spots: it drains as the song plays, and without the hits
+                // counted the screen went red while they were hit (2026-12-20: "on endless apeared with red").
+                HealthProcessor.ApplyResult(r);
+
                 if (scoreIsFinal)
                     return;
 
-                HealthProcessor.ApplyResult(r);
                 ScoreProcessor.ApplyResult(r);
                 GameplayState.ApplyResult(r);
             };
 
             DrawableRuleset.RevertResult += r =>
             {
+                HealthProcessor.RevertResult(r);
+
                 if (scoreIsFinal)
                     return;
 
-                HealthProcessor.RevertResult(r);
                 ScoreProcessor.RevertResult(r);
             };
 
@@ -497,6 +528,11 @@ namespace osu.Game.Screens.Play
             }
         };
 
+        /// <summary>
+        /// Rewind Trainer: what the Practice map says while the player waits for it, under the pause menu.
+        /// </summary>
+        private Container messages;
+
         private Drawable createOverlayComponents()
         {
             var container = new Container
@@ -541,6 +577,8 @@ namespace osu.Game.Screens.Play
                         Alpha = 0
                     },
                     DrawableRuleset.ResumeOverlay?.CreateProxy() ?? new Container(),
+                    // Rewind Trainer: "Updating" and "Endless", under the pause menu (2026-12-19: "why its updating above retry").
+                    messages = new Container { RelativeSizeAxes = Axes.Both },
                     PauseOverlay = new PauseOverlay
                     {
                         OnResume = Resume,
@@ -928,6 +966,10 @@ namespace osu.Game.Screens.Play
             if (!Configuration.ShowResults)
                 return;
 
+            // Only at the end of the map: skipping to the results goes there.
+            if (withDelay && startNextRound())
+                return;
+
             // Setting this early in the process means that even if something were to go wrong in the order of events following, there
             // is no chance that a user could return to the (already completed) Player instance from a child screen.
             ValidForResume = false;
@@ -965,6 +1007,47 @@ namespace osu.Game.Screens.Play
             }, Time.Current + delay, 50);
 
             Scheduler.Add(resultsDisplayDelegate);
+        }
+
+        /// <summary>
+        /// Rewind Trainer: every Practice map goes on without end (2026-12-18: the osu! one too, not only the one of every mode). When all its parts are done the score is kept, and the next round,
+        /// made from the record as it is now with this round in it, starts at once. Esc leaves.
+        /// </summary>
+        /// <returns>Whether a next round comes instead of the results.</returns>
+        private bool startNextRound()
+        {
+            if (practiceMapUpdater == null || ChangeBeatmapForRestart == null || !Configuration.AllowRestart
+                || Beatmap.Value.BeatmapSetInfo?.ID != PracticeMapUpdater.SET_ID)
+                return false;
+
+            prepareAndImportScoreAsync();
+
+            messages.Add(new OsuSpriteText
+            {
+                Anchor = Anchor.Centre,
+                Origin = Anchor.Centre,
+                Text = "Endless",
+                Font = OsuFont.Default.With(size: 30),
+            });
+
+            Logger.Log("[practice] next round");
+
+            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID).ContinueWith(t => Schedule(() =>
+            {
+                if (!this.IsCurrentScreen())
+                    return;
+
+                if (!t.IsCompletedSuccessfully || t.GetResultSafely() is not BeatmapInfo next)
+                {
+                    progressToResults(false);
+                    return;
+                }
+
+                ChangeBeatmapForRestart(roundBeatmaps.GetWorkingBeatmap(next, true));
+                Restart(true);
+            }));
+
+            return true;
         }
 
         /// <summary>
@@ -1163,6 +1246,21 @@ namespace osu.Game.Screens.Play
         {
             if (!canResume) return;
 
+            if (waitingForPracticeMap)
+            {
+                PauseOverlay.Hide();
+                return;
+            }
+
+            if (startWhenResumed)
+            {
+                startWhenResumed = false;
+                PauseOverlay.Hide();
+                StartGameplay();
+                OnGameplayStarted?.Invoke();
+                return;
+            }
+
             IsResuming = true;
             PauseOverlay.Hide();
 
@@ -1234,8 +1332,82 @@ namespace osu.Game.Screens.Play
 
             GameplayClockContainer.FadeInFromZero(750, Easing.OutQuint);
 
+            if (waitForNewerPracticeMap())
+                return;
+
             StartGameplay();
             OnGameplayStarted?.Invoke();
+        }
+
+        /// <summary>
+        /// Rewind Trainer: whether the Practice map is being made again before it starts. Nothing plays until then, also when they pause and go on
+        /// (2026-12-19: "if i press pause it starts playing while its updating", and then "5K" showed as it went on into the next part).
+        /// </summary>
+        private bool waitingForPracticeMap;
+
+        /// <summary>
+        /// Rewind Trainer: the Practice map was made while they paused, so going on starts it.
+        /// </summary>
+        private bool startWhenResumed;
+
+        /// <summary>
+        /// Rewind Trainer: a Practice map made from an older record than there is now is made again first, and played as it is then (<see cref="PracticeMapUpdater.IsBehind"/>).
+        /// </summary>
+        /// <returns>Whether it waits for that.</returns>
+        private bool waitForNewerPracticeMap()
+        {
+            if (practiceMapUpdater == null || ChangeBeatmapForRestart == null || !Configuration.AllowRestart || DrawableRuleset.HasReplayLoaded.Value
+                || Beatmap.Value.BeatmapSetInfo?.ID != PracticeMapUpdater.SET_ID || !practiceMapUpdater.IsBehind(Beatmap.Value.BeatmapInfo.ID))
+                return false;
+
+            var updating = new OsuSpriteText
+            {
+                Anchor = Anchor.Centre,
+                Origin = Anchor.Centre,
+                Text = "Updating",
+                Font = OsuFont.Default.With(size: 30),
+            };
+
+            messages.Add(updating);
+            Logger.Log("[practice] made from an older record: made again before it starts");
+            waitingForPracticeMap = true;
+
+            // What the song list played goes on otherwise, and the map with it, behind "Updating": into the next key layout's part, which said "5K".
+            GameplayClockContainer.Reset();
+
+            string hash = Beatmap.Value.BeatmapInfo.Hash;
+
+            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID).ContinueWith(t => Schedule(() =>
+            {
+                if (!this.IsCurrentScreen())
+                    return;
+
+                waitingForPracticeMap = false;
+
+                if (t.IsCompletedSuccessfully && t.GetResultSafely() is BeatmapInfo next && next.Hash != hash)
+                {
+                    ChangeBeatmapForRestart(roundBeatmaps.GetWorkingBeatmap(next, true));
+                    Restart(true);
+                    return;
+                }
+
+                updating.Expire();
+
+                if (GameplayClockContainer.IsRunning)
+                    return;
+
+                // Paused while it waited: it starts when they go on.
+                if (PauseOverlay.State.Value == Visibility.Visible)
+                {
+                    startWhenResumed = true;
+                    return;
+                }
+
+                StartGameplay();
+                OnGameplayStarted?.Invoke();
+            }));
+
+            return true;
         }
 
         /// <summary>

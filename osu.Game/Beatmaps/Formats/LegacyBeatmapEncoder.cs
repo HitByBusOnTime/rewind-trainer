@@ -48,7 +48,8 @@ namespace osu.Game.Beatmaps.Formats
                 storyboardEncoder = new LegacyStoryboardEncoder(storyboard);
 
             // The ruleset for all modes has no number. What's outside of its maps for each mode is only there to know when there's something to hit.
-            onlineRulesetID = beatmap.ModeBeatmaps.Count > 0 ? 0 : beatmap.BeatmapInfo.Ruleset.OnlineID;
+            // A mania map of every key layout stays a mania map.
+            onlineRulesetID = beatmap.ModeBeatmaps.Count > 0 && beatmap.BeatmapInfo.Ruleset.OnlineID != 3 ? 0 : beatmap.BeatmapInfo.Ruleset.OnlineID;
 
             if (onlineRulesetID < 0 || onlineRulesetID > 3)
                 throw new ArgumentException("Only beatmaps in the osu, taiko, catch, or mania rulesets can be encoded to the legacy beatmap format.", nameof(beatmap));

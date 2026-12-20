@@ -58,7 +58,8 @@ namespace osu.Game.Rulesets.Scoring
         /// </summary>
         public double CalculateFor(IEnumerable<Mod> mods)
         {
-            var allModsByType = mods.ToDictionary(m => m.GetType());
+            // A map of key layouts plays the player's mods through a copy for each (LayoutMod): what counts is what they chose.
+            var allModsByType = AllModes.LayoutMod.Unwrap(mods).ToDictionary(m => m.GetType());
 
             if (allModsByType.Count == 0)
                 return 1;

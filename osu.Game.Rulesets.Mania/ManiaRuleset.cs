@@ -53,7 +53,9 @@ namespace osu.Game.Rulesets.Mania
         /// </summary>
         public const int MAX_STAGE_KEYS = 10;
 
-        public override DrawableRuleset CreateDrawableRulesetWith(IBeatmap beatmap, IReadOnlyList<Mod>? mods = null) => new DrawableManiaRuleset(this, beatmap, mods);
+        // A map with a part for each key layout (the Practice map of every key count) switches between them, as the map of every mode switches between modes.
+        public override DrawableRuleset CreateDrawableRulesetWith(IBeatmap beatmap, IReadOnlyList<Mod>? mods = null)
+            => beatmap.ModeBeatmaps.Count > 0 ? new osu.Game.Rulesets.AllModes.DrawableAllModesRuleset(this, beatmap, mods) : new DrawableManiaRuleset(this, beatmap, mods);
 
         public override ScoreProcessor CreateScoreProcessor() => new ManiaScoreProcessor();
 

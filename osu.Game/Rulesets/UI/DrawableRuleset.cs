@@ -84,6 +84,8 @@ namespace osu.Game.Rulesets.UI
 
         public override IEnumerable<HitObject> Objects => Beatmap.HitObjects;
 
+        public override IBeatmap PlayedBeatmap => Beatmap;
+
         /// <summary>
         /// The beatmap.
         /// </summary>
@@ -194,6 +196,10 @@ namespace osu.Game.Rulesets.UI
                     .WithChild(CreatePlayfieldAdjustmentContainer()
                         .WithChild(ResumeOverlay)));
             }
+
+            // Before the mods add theirs: what a rewind mod holds back during a rewind never reaches a note, so it isn't watched either.
+            if ((missCauses = CreateMissCauses()) != null)
+                Overlays.Add(missCauses);
 
             applyRulesetMods(Mods, config);
 
@@ -347,6 +353,15 @@ namespace osu.Game.Rulesets.UI
         /// <returns>The input manager.</returns>
         protected abstract PassThroughInputManager CreateInputManager();
 
+        private MissCauses missCauses;
+
+        /// <summary>
+        /// Rewind Trainer: what tells why this ruleset's notes are missed (see <see cref="MissCauses"/>), or null if it can't.
+        /// </summary>
+        protected virtual MissCauses CreateMissCauses() => null;
+
+        public override string CauseOf(JudgementResult result) => missCauses?.CauseOf(result);
+
         protected virtual ReplayInputHandler CreateReplayInputHandler(Replay replay) => null;
 
         protected virtual ReplayRecorder CreateReplayRecorder(Score score) => null;
@@ -488,6 +503,17 @@ namespace osu.Game.Rulesets.UI
         /// All the converted hit objects contained by this hit renderer.
         /// </summary>
         public abstract IEnumerable<HitObject> Objects { get; }
+
+        /// <summary>
+        /// Rewind Trainer: the map as it's played, for the practice record of a play without a rewind mod (<see cref="Screens.Play.NormalPlayRecord"/>).
+        /// </summary>
+        public virtual IBeatmap? PlayedBeatmap => null;
+
+        /// <summary>
+        /// Rewind Trainer: why a miss happened, one of <see cref="MissCauses.ALL"/>, for the practice record (2026-12-20, "the objective its perfect prediction").
+        /// Ask while the result is new. Null if the ruleset can't tell.
+        /// </summary>
+        public virtual string CauseOf(JudgementResult result) => null;
 
         /// <summary>
         /// The point in time at which gameplay starts, including any required lead-in for display purposes.

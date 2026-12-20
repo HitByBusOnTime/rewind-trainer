@@ -124,6 +124,8 @@ namespace osu.Game.Rulesets.Taiko.UI
 
         protected override ReplayRecorder CreateReplayRecorder(Score score) => new TaikoReplayRecorder(score);
 
+        protected override MissCauses CreateMissCauses() => new TaikoMissCauses(this);
+
         protected override ResumeOverlay CreateResumeOverlay() => new DelayedResumeOverlay();
     }
 }

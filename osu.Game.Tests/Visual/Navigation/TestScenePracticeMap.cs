@@ -9,10 +9,12 @@ using Newtonsoft.Json;
 using NUnit.Framework;
 using osu.Framework.Extensions;
 using osu.Framework.Extensions.ObjectExtensions;
+using osu.Framework.Graphics.Containers;
 using osu.Framework.Screens;
 using osu.Framework.Testing;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
+using osu.Game.Graphics.Sprites;
 using osu.Game.Overlays.Notifications;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu.Mods;
@@ -66,14 +68,14 @@ namespace osu.Game.Tests.Visual.Navigation
 
             AddStep("get stuck twice", () => writePlay(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)));
             update();
-            AddUntilStep("the selected map has the parts", () => Game.Beatmap.Value.BeatmapInfo.ID == practice.ID && Game.Beatmap.Value.Beatmap.PracticeParts.Count == 2);
+            AddUntilStep("the selected map has the parts", () => Game.Beatmap.Value.BeatmapInfo.ID == practice.ID && Game.Beatmap.Value.Beatmap.PracticeParts.Select(p => (p.Map, p.Start)).Distinct().Count() == 2);
             AddAssert("and its song", () => Game.Beatmap.Value.Track.Length, () => Is.GreaterThan(3000));
 
             AddStep("with Rewind Overload", () => Game.SelectedMods.Value = new Mod[] { new OsuModRewindOverloadOnMiss(), new OsuModMuted() });
             AddStep("start it", () => InputManager.Key(Key.Enter));
 
             AddUntilStep("playing", () => (Game.ScreenStack.CurrentScreen as Player)?.IsLoaded == true);
-            AddAssert("with the parts", () => ((Player)Game.ScreenStack.CurrentScreen).GameplayState.Beatmap.PracticeParts.Count, () => Is.EqualTo(2));
+            AddAssert("with the parts", () => ((Player)Game.ScreenStack.CurrentScreen).GameplayState.Beatmap.PracticeParts.Select(p => (p.Map, p.Start)).Distinct().Count(), () => Is.EqualTo(2));
             AddUntilStep("the first note was tried", () => ((Player)Game.ScreenStack.CurrentScreen).GameplayState.Mods.OfType<ModRewind>().Single().Rewinds, () => Is.GreaterThan(0));
             AddAssert("recorded with the parts", () =>
             {
@@ -81,6 +83,72 @@ namespace osu.Game.Tests.Visual.Navigation
                 using var reader = new StreamReader(stream.AsNonNull());
                 return reader.ReadToEnd().Split('\n').Last(l => l.StartsWith("{\"t\":\"play\"", System.StringComparison.Ordinal));
             }, () => Does.Contain(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0).MD5Hash));
+        }
+
+        /// <summary>
+        /// While the Practice map is made again before it starts ("Updating"), nothing plays: also not when they pause and go on. It played on into the next part,
+        /// which said its keys (2026-12-19: "if i press pause it starts playing while its updating", "5K,7K , etc should not apear while its updating").
+        /// </summary>
+        [Test]
+        public void TestNothingPlaysWhileItsUpdating()
+        {
+            BeatmapSetInfo song = null!;
+            SoloSongSelect songSelect = null!;
+            Player player = null!;
+            var made = new TaskCompletionSource();
+
+            AddUntilStep("the updater is there", () => (updater = Game.ChildrenOfType<PracticeMapUpdater>().FirstOrDefault()!)?.IsLoaded == true);
+            AddStep("a map", () => song = BeatmapImportHelper.LoadOszIntoOsu(Game).GetResultSafely());
+            AddUntilStep("its notes are there", () => Game.BeatmapManager.GetWorkingBeatmap(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)).Beatmap.HitObjects.Count, () => Is.GreaterThan(120));
+            AddStep("stuck in it", () => writePlay(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)));
+            update();
+
+            PushAndConfirm(() => songSelect = new SoloSongSelect());
+            AddUntilStep("songs are listed", () => !songSelect.IsFiltering);
+            AddStep("select Practice", () => Game.Beatmap.Value = Game.BeatmapManager.GetWorkingBeatmap(practice));
+            AddStep("with Rewind Overload", () => Game.SelectedMods.Value = new Mod[] { new OsuModRewindOverloadOnMiss(), new OsuModMuted() });
+
+            AddStep("it's made from an older record, and takes a while", () =>
+            {
+                updater.BehindInTests = true;
+                updater.RoundsWaitFor = made.Task;
+            });
+            AddStep("start it", () => InputManager.Key(Key.Enter));
+            AddUntilStep("it says it's updating", () => (player = (Game.ScreenStack.CurrentScreen as Player)!)?.IsLoaded == true
+                                                         && player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating"));
+
+            AddWaitStep("a while", 5);
+            AddAssert("nothing plays while it updates", () => player.ChildrenOfType<GameplayClockContainer>().First().IsRunning, () => Is.False);
+            AddAssert("not paused either", () => player.ChildrenOfType<GameplayClockContainer>().First().IsPaused.Value, () => Is.True);
+
+            AddStep("pause", () => player.Pause());
+            AddUntilStep("paused", () => player.ChildrenOfType<PauseOverlay>().Single().State.Value, () => Is.EqualTo(Visibility.Visible));
+            AddAssert("\"Updating\" is under the pause menu", () =>
+            {
+                var pause = player.ChildrenOfType<PauseOverlay>().Single();
+                var updating = player.ChildrenOfType<OsuSpriteText>().Single(t => t.Text.ToString() == "Updating");
+                var layer = (Container)pause.Parent!;
+                return layer.IndexOf(layer.Children.Single(c => c == updating || c.ChildrenOfType<OsuSpriteText>().Contains(updating))) < layer.IndexOf(pause);
+            });
+            AddStep("go on", () => player.Resume());
+            AddUntilStep("the pause menu is gone", () => player.ChildrenOfType<PauseOverlay>().Single().State.Value, () => Is.EqualTo(Visibility.Hidden));
+            AddWaitStep("a while", 10);
+            AddAssert("still nothing plays", () => player.ChildrenOfType<GameplayClockContainer>().First().IsRunning, () => Is.False);
+
+            AddStep("pause again", () => player.Pause());
+            AddStep("it's made", () =>
+            {
+                updater.BehindInTests = false;
+                made.SetResult();
+            });
+            AddUntilStep("it doesn't play under the pause menu", () =>
+            {
+                var current = Game.ScreenStack.CurrentScreen as Player;
+                return current != null && current.IsLoaded && current.ChildrenOfType<OsuSpriteText>().All(t => t.Text.ToString() != "Updating")
+                       && (current != player || !current.ChildrenOfType<GameplayClockContainer>().First().IsRunning);
+            });
+            AddStep("go on", () => ((Player)Game.ScreenStack.CurrentScreen).Resume());
+            AddUntilStep("now it plays", () => (Game.ScreenStack.CurrentScreen as Player)?.ChildrenOfType<GameplayClockContainer>().FirstOrDefault()?.IsRunning == true);
         }
 
         private void writePlay(BeatmapInfo map)

@@ -676,6 +676,27 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         }
 
         /// <summary>
+        /// While it goes back to spots after the map, the score stays as it was, but health still counts the hits: it drains as the song plays, and the screen went red
+        /// while they were hit (2026-12-20: "on endless apeared with red").
+        /// </summary>
+        [Test]
+        public void TestHealthStillCountsHitsAfterTheMap()
+        {
+            double atTheEnd = 0;
+
+            leaveASpotAndFinish();
+
+            AddStep("hit everything from here", () =>
+            {
+                atTheEnd = Player.HealthProcessor.Health.Value;
+                hitting = true;
+            });
+            AddUntilStep("practised there", () => readRecord()?.Any(l => (string?)l["t"] == "backDone") == true);
+            // Measured: 0.88 -> 0.87 with the hits counted, 0.88 -> 0.74 without them.
+            AddAssert("health didn't run down while it was hit", () => Player.HealthProcessor.Health.Value, () => Is.GreaterThan(atTheEnd - 0.05));
+        }
+
+        /// <summary>
         /// A spot that was come back to in the last play and still not learnt: practice goes on at the first miss.
         /// </summary>
         [Test]

@@ -200,6 +200,14 @@ namespace osu.Game.Rulesets.Mods
         public Func<double, bool> IsHardPlace { get; set; } = _ => false;
 
         /// <summary>
+        /// Whether the note at a time has a shape the player misses whatever the speed (<see cref="ShapeCatalog.IsMissedAtAnySpeed"/>).
+        /// A spot missed mostly there is played at full speed: going slower wouldn't help.
+        /// </summary>
+        public Func<double, bool> IsMissedAtAnySpeed { get; set; } = _ => false;
+
+        private bool atAnySpeed;
+
+        /// <summary>
         /// Whether practice at a time didn't finish in the last play.
         /// </summary>
         public Func<double, bool> IsUnfinishedPlace { get; set; } = _ => false;
@@ -261,7 +269,7 @@ namespace osu.Game.Rulesets.Mods
 
         private double slowest => SLOWEST_SPEED / whole;
 
-        private double share => measureSpeed ? measuredSpeed : speedAt(step);
+        private double share => measureSpeed ? measuredSpeed : atAnySpeed && passes < passes_until_easier ? top : speedAt(step);
 
         private bool atFullSpeed => share >= top;
 
@@ -364,6 +372,16 @@ namespace osu.Game.Rulesets.Mods
 
                 measured?.Missed(share, notesBetween(start, time));
 
+                // Slower doesn't help, so it goes on at full speed, until it's been tried as often as it takes before any spot gets easier (settleForLess).
+                if (atAnySpeed && passes < passes_until_easier)
+                {
+                    passes++;
+                    missesInARow++;
+                    cleanInARow = 0;
+                    chooseCleanPasses();
+                    return start;
+                }
+
                 if (atFullSpeed && hasOwnSpeed && ++missesAtFullSpeed >= rewindsBeforeSlowing)
                 {
                     missesAtFullSpeed = 0;
@@ -438,7 +456,8 @@ namespace osu.Game.Rulesets.Mods
             foreach (var (from, missed, triedAt) in triesHere)
                 measured.Missed(triedAt / whole, notesBetween(Math.Max(from, start), missed));
 
-            measuredSpeed = orFullSpeed(measured.Best(slowest));
+            atAnySpeed = here.Count(m => IsMissedAtAnySpeed(m.start)) * 2 > here.Count;
+            measuredSpeed = atAnySpeed ? top : orFullSpeed(measured.Best(slowest));
 
             ForLater = measureSpeed && hasOwnSpeed && MayLeave ? IsForLater(start, end) : null;
             left.RemoveAll(isHere);
@@ -461,6 +480,7 @@ namespace osu.Game.Rulesets.Mods
 
             Repeating = true;
             ComingBack = true;
+            atAnySpeed = false;
             ForLater = true;
             hasOwnSpeed = true;
             start = spot.Start;

@@ -104,6 +104,8 @@ namespace osu.Game.Rulesets.Mods
 
         private readonly HardPlaces hardPlaces;
 
+        private readonly Func<double, bool> atAnySpeed;
+
         private readonly SpeedPrediction prediction;
 
         /// <summary>
@@ -166,17 +168,21 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="expectedFor">The speed to expect of the player by other maps, given the <see cref="Effort"/> of this one, if there were any.</param>
         /// <param name="practiceParts">The parts of other maps that it's made of, if it is.</param>
         public MeasuredMapSpeed(IEnumerable<HitObject> objects, int notesBetweenMisses, double? earlierKeptUp = null, IEnumerable<EarlierPlay>? earlierPlays = null,
-                                Func<HitObject, HitObject?, double>? effortOf = null, Func<double, double?>? expectedFor = null, IReadOnlyList<PracticePart>? practiceParts = null)
-            : this(NotesOf(objects, effortOf), notesBetweenMisses, earlierKeptUp, earlierPlays, expectedFor, practiceParts)
+                                Func<HitObject, HitObject?, double>? effortOf = null, Func<double, double?>? expectedFor = null, IReadOnlyList<PracticePart>? practiceParts = null,
+                                Func<double, bool>? atAnySpeed = null)
+            : this(NotesOf(objects, effortOf), notesBetweenMisses, earlierKeptUp, earlierPlays, expectedFor, practiceParts, atAnySpeed)
         {
         }
 
         /// <param name="notes">When there's something to hit, in order, and how much effort it takes.</param>
-        /// <inheritdoc cref="MeasuredMapSpeed(IEnumerable{HitObject}, int, double?, IEnumerable{EarlierPlay}?, Func{HitObject, HitObject?, double}?, Func{double, double?}?, IReadOnlyList{PracticePart}?)"/>
+        /// <param name="atAnySpeed">Whether the note at a time has a shape the player misses at any speed (<see cref="ShapeCatalog.IsMissedAtAnySpeed"/>).
+        /// Neither a miss nor a hit there says anything about their speed, and the map doesn't slow down for it, as that wouldn't help.</param>
+        /// <inheritdoc cref="MeasuredMapSpeed(IEnumerable{HitObject}, int, double?, IEnumerable{EarlierPlay}?, Func{HitObject, HitObject?, double}?, Func{double, double?}?, IReadOnlyList{PracticePart}?, Func{double, bool}?)"/>
         public MeasuredMapSpeed(IReadOnlyList<(double time, double effort)> notes, int notesBetweenMisses, double? earlierKeptUp, IEnumerable<EarlierPlay>? earlierPlays,
-                                Func<double, double?>? expectedFor, IReadOnlyList<PracticePart>? practiceParts = null)
+                                Func<double, double?>? expectedFor, IReadOnlyList<PracticePart>? practiceParts = null, Func<double, bool>? atAnySpeed = null)
         {
             this.notesBetweenMisses = notesBetweenMisses;
+            this.atAnySpeed = atAnySpeed ?? (_ => false);
 
             KeptUp = earlierKeptUp;
 
@@ -204,7 +210,7 @@ namespace osu.Game.Rulesets.Mods
             learnFrom(plays.Where(p => p.OtherMods));
             learnFrom(plays.Where(p => !p.OtherMods));
 
-            hardPlaces = new HardPlaces(starts, noteWeights, plays.Where(p => !p.OtherMods), parts, notesBetweenMisses);
+            hardPlaces = new HardPlaces(starts, noteWeights, plays.Where(p => !p.OtherMods), parts, notesBetweenMisses, this.atAnySpeed);
 
             exactSpeed = Math.Min(playable(prediction.Speed), playable(earlierKeptUp ?? highest));
             speedHere = Math.Min(exactSpeed, wantedHere);
@@ -246,6 +252,14 @@ namespace osu.Game.Rulesets.Mods
                     // The same as while playing.
                     if (starts[note] <= missedAt + same_spot)
                         continue;
+
+                    if (atAnySpeed(starts[note]))
+                    {
+                        if (missed)
+                            missedAt = starts[note];
+
+                        continue;
+                    }
 
                     prediction.Tried(speed * parts.DemandOf(note), missed, weights[starts[note]]);
 
@@ -307,12 +321,25 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         public IEnumerable<double> Demands => starts.Select((_, i) => parts.DemandOf(i));
 
+        /// <summary>
+        /// The share of the map's speed each note is played at, before anything's known about the player there: slower at harder passages (<see cref="PartDifficulty.SpeedAt"/>).
+        /// </summary>
+        public IEnumerable<double> PlannedShares => starts.Select((_, i) => parts.SpeedAt(i));
+
         private double wantedHere => Math.Clamp(exactSpeed * shareAt(next), StuckSpots.SLOWEST_SPEED, highest);
+
+        /// <summary>
+        /// Whether hard notes play at the map's speed too, without slowing down for them (<see cref="PartDifficulty.SpeedAt"/>, <see cref="HardPlaces"/>).
+        /// For the maps of the parts of a Practice map: everything in it is there to be practised, and slowed down to a miss in so many notes as everywhere else,
+        /// each part was missed about once, and passed at the first try or after 2-3 rewinds (the user, 2026-12-18). The speed still follows the player, by how hard
+        /// each note is, so it's the one they play the rest of that map at.
+        /// </summary>
+        public bool NoSlowerAtHardNotes { get; init; }
 
         /// <summary>
         /// The share of the map's speed to play a note at.
         /// </summary>
-        private double shareAt(int note) => parts.SpeedAt(note) * hardPlaces.SpeedAt(note);
+        private double shareAt(int note) => NoSlowerAtHardNotes ? 1 : parts.SpeedAt(note) * hardPlaces.SpeedAt(note);
 
         /// <summary>
         /// The speed at which the rest of the map is as hard as a note is at the speed it plays at now. Hitting a hard place at 80% of the speed says as much as hitting
@@ -392,7 +419,7 @@ namespace osu.Game.Rulesets.Mods
             playOnAtTopSpeed(weight);
 
             // Nothing at a spot that was missed counts after that, not only the misses. Otherwise the hits there would make the player look better than they are.
-            if (time > lastSpot + same_spot)
+            if (time > lastSpot + same_spot && !atAnySpeed(starts[note]))
             {
                 countedAsHit[starts[note]] = (speedShownBy(note), weight);
                 tried(note, false);
@@ -505,6 +532,9 @@ namespace osu.Game.Rulesets.Mods
             lastSpot = time;
             bool wasAtTopSpeed = AtTopSpeed;
             next = goesBack ? note : Math.Max(next, note);
+
+            if (note < starts.Length && atAnySpeed(starts[note]))
+                return;
 
             if (hit != null)
             {

@@ -287,6 +287,25 @@ namespace osu.Game.Tests.Visual.Gameplay
             Assert.That(osuMap.AllowGameplayWithRuleset(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo, true), Is.True, "still converted to the other modes");
         }
 
+        /// <summary>
+        /// Mania showed two Practice maps: its own, and the osu! one converted, which is made of the player's osu! mistakes.
+        /// </summary>
+        [Test]
+        public void TestThePracticeMapOfOsuIsNotConverted()
+        {
+            var practice = new BeatmapSetInfo { ID = PracticeMapUpdater.SET_ID };
+            var osuPractice = new BeatmapInfo(PracticeMapBuilderTest.RulesetFor(0).RulesetInfo) { BeatmapSet = practice };
+            var maniaPractice = new BeatmapInfo(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo) { BeatmapSet = practice };
+
+            foreach (int other in new[] { 1, 2, 3 })
+                Assert.That(osuPractice.AllowGameplayWithRuleset(PracticeMapBuilderTest.RulesetFor(other).RulesetInfo, true), Is.False, $"not in mode {other}");
+
+            Assert.That(osuPractice.AllowGameplayWithRuleset(PracticeMapBuilderTest.RulesetFor(0).RulesetInfo, true), Is.True, "in osu!");
+            Assert.That(maniaPractice.AllowGameplayWithRuleset(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo, true), Is.True, "mania's own in mania");
+            Assert.That(new BeatmapInfo(PracticeMapBuilderTest.RulesetFor(0).RulesetInfo).AllowGameplayWithRuleset(PracticeMapBuilderTest.RulesetFor(3).RulesetInfo, true),
+                Is.True, "other osu! maps still are");
+        }
+
         [TestCase(1)]
         [TestCase(2)]
         [TestCase(3)]
@@ -329,6 +348,57 @@ namespace osu.Game.Tests.Visual.Gameplay
         /// <summary>
         /// A map made for a mode, saved the usual way: a note every 250 ms for 99 s, every 8th a long one (a hold in mania).
         /// </summary>
+        /// <summary>
+        /// Every mode's hit sounds come from the player's skin, as they do in that mode alone (2026-12-18: "hitsounds that are not from my skin", in every mode).
+        /// </summary>
+        [Test]
+        public void TestHitSoundsAreTheSkins()
+        {
+            AddStep("classic skin", () => skins.CurrentSkinInfo.Value = skins.DefaultClassicSkin.SkinInfo);
+            AddStep("map hit sounds on", () => LocalConfig.SetValue(osu.Game.Configuration.OsuSetting.BeatmapHitsounds, true));
+            AddStep("start", () =>
+            {
+                startPaused = true;
+                ownMap = null;
+                SelectedMods.Value = Array.Empty<Mod>();
+            });
+            CreateTest();
+            AddAssert("only the player's, in every mode", () => string.Join(" | ", Player.ChildrenOfType<ModeSkinProvidingContainer>().Select(c =>
+            {
+                var provider = c.FindProvider(s => s.GetSample(new HitSampleInfo(HitSampleInfo.HIT_NORMAL)) != null);
+                return $"{c.BeatmapHitsounds.Value} {c.BeatmapSkins.Value} {(provider as SkinTransformer)?.Skin.GetType().Name}";
+            })), () => Is.EqualTo(string.Join(" | ", Enumerable.Repeat("False False DefaultLegacySkin", 4))));
+        }
+
+        [Test]
+        public void TestALoneLongNoteStaysLong()
+        {
+            // The first, long for a beat and a half with nothing else until it ends; every 8th after it is as long, with notes during it.
+            var map = legacyMap(3, new[] { 1000 }.Concat(Enumerable.Range(0, 39).Select(i => 3000 + i * 250)), 750);
+
+            foreach (var mode in AllModesRuleset.SplitIntoModes(map).Where(m => m.PlaysIn!.OnlineID != 3))
+            {
+                var playable = new FlatWorkingBeatmap(mode).GetPlayableBeatmap(mode.PlaysIn!);
+
+                if (mode.PlaysIn!.OnlineID == 1)
+                {
+                    // Taiko makes the slider drum hits or a drum roll by its own rule, as it does with any osu! map's.
+                    Assert.That(playable.HitObjects.Count(h => h.StartTime >= 1000 && h.StartTime < 1750), Is.GreaterThan(1), "taiko");
+                    continue;
+                }
+
+                Assert.That(string.Join(", ", playable.HitObjects.Where(h => h is IHasDuration).Select(h => $"{h.GetType().Name} at {h.StartTime}")), Is.EqualTo(mode.PlaysIn!.OnlineID switch
+                {
+                    0 => "Slider at 1000",
+                    1 => "DrumRoll at 1000",
+                    _ => "JuiceStream at 1000",
+                }), mode.PlaysIn.ShortName);
+
+                if (mode.PlaysIn.OnlineID == 0)
+                    Assert.That(((IHasRepeats)playable.HitObjects.First(h => h is IHasDuration)).RepeatCount, Is.EqualTo(1), "too long for one pass: it goes back once");
+            }
+        }
+
         [Test]
         public void TestManiaChordsAreOneNoteInOsuAndCatch()
         {
@@ -353,6 +423,32 @@ namespace osu.Game.Tests.Visual.Gameplay
                     Assert.That(starts, Has.Count.EqualTo(times), $"{mode.PlaysIn.ShortName}: no time without a note");
                 }
             }
+        }
+
+        /// <summary>
+        /// The screen turned red, as when about to fail, in a play of every mode without a miss (2026-12-18): each mode plays the whole song, so the drain has to be one mode's.
+        /// </summary>
+        [Test]
+        public void TestDrainIsOneModes()
+        {
+            AddStep("start playing", () =>
+            {
+                startPaused = true;
+                ownMap = null;
+                SelectedMods.Value = Array.Empty<Mod>();
+            });
+            CreateTest();
+            AddAssert("drains no faster than any mode alone", () => ((DrainingHealthProcessor)Player.HealthProcessor).DrainRate, () => Is.LessThanOrEqualTo(
+                AllModesRuleset.PlayableModes(Player.GameplayState.Beatmap, null).Min(m =>
+                {
+                    var alone = new Beatmap<HitObject> { BeatmapInfo = Player.GameplayState.Beatmap.BeatmapInfo, ControlPointInfo = Player.GameplayState.Beatmap.ControlPointInfo,
+                                                         Difficulty = Player.GameplayState.Beatmap.Difficulty, Breaks = Player.GameplayState.Beatmap.Breaks };
+                    alone.HitObjects.AddRange(m.playable.HitObjects);
+                    var one = new DrainingHealthProcessor(Player.GameplayState.Beatmap.HitObjects.First().StartTime);
+                    one.ApplyBeatmap(alone);
+                    return one.DrainRate;
+                }) * 1.0001));
+            AddAssert("still drains", () => ((DrainingHealthProcessor)Player.HealthProcessor).DrainRate, () => Is.GreaterThan(0));
         }
 
         [Test]
@@ -554,7 +650,7 @@ namespace osu.Game.Tests.Visual.Gameplay
             public IReadOnlyList<Mod> Pick(IReadOnlyList<Mod> before, IReadOnlyList<Mod> after) => ComputeNewModsFromSelection(before, after);
         }
 
-        private static Beatmap legacyMap(int own, IEnumerable<int>? times = null)
+        private static Beatmap legacyMap(int own, IEnumerable<int>? times = null, int holdLength = 200)
         {
             var lines = new List<string> { "osu file format v14", "", "[General]", $"Mode: {own}", "", "[Difficulty]", "CircleSize:7", "OverallDifficulty:8", "", "[TimingPoints]", "0,500,4,2,0,100,1,0", "", "[HitObjects]" };
             int n = 0;
@@ -562,7 +658,7 @@ namespace osu.Game.Tests.Visual.Gameplay
             foreach (int t in times ?? Enumerable.Range(0, 396).Select(i => 1000 + i * 250))
             {
                 int x = 36 + n % 7 * 73;
-                lines.Add(n % 8 == 0 ? $"{x},192,{t},128,0,{t + 200}:0:0:0:0:" : $"{x},192,{t},1,0,0:0:0:0:");
+                lines.Add(n % 8 == 0 ? $"{x},192,{t},128,0,{t + holdLength}:0:0:0:0:" : $"{x},192,{t},1,0,0:0:0:0:");
                 n++;
             }
 
@@ -596,9 +692,9 @@ namespace osu.Game.Tests.Visual.Gameplay
             Assert.That(mod("HD").DeepClone(), Is.EqualTo(mod("HD")));
 
             var hidden = (IHasModeMods)mod("HD").DeepClone();
-            Assert.That(Enumerable.Range(0, 4).Select(i => hidden.ModsFor(PracticeMapBuilderTest.RulesetFor(i)).Single().GetType().Namespace),
+            Assert.That(Enumerable.Range(0, 4).Select(i => hidden.ModsFor(PracticeMapBuilderTest.RulesetFor(i), PracticeMapBuilderTest.RulesetFor(i).ShortName).Single().GetType().Namespace),
                 Is.EqualTo(namespaces.Select(n => $"osu.Game.Rulesets.{n}.Mods")), "each mode plays its own");
-            Assert.That(((IHasModeMods)mod("4K").DeepClone()).ModsFor(PracticeMapBuilderTest.RulesetFor(0)), Is.Empty, "only modes that have it");
+            Assert.That(((IHasModeMods)mod("4K").DeepClone()).ModsFor(PracticeMapBuilderTest.RulesetFor(0), "osu"), Is.Empty, "only modes that have it");
         }
 
         [Test]

@@ -92,6 +92,7 @@ namespace osu.Game.Rulesets.Mania.Mods
                 {
                     Logger.Log($"[rewind] notes {Math.Abs(otherNote.StartTime - note.StartTime):N0} ms apart pressed {Math.Abs(other.TimeAbsolute - result.TimeAbsolute):N0} ms apart: "
                                + $"column {otherNote.Column + 1} at {other.TimeAbsolute:N0} for {otherNote.StartTime:N0}, column {note.Column + 1} at {result.TimeAbsolute:N0} for {note.StartTime:N0}");
+                    brokenBy = (result, result.TimeAbsolute);
                     return true;
                 }
             }
@@ -147,10 +148,19 @@ namespace osu.Game.Rulesets.Mania.Mods
 
             Logger.Log($"[rewind] {(release ? "long notes let go of" : "chord pressed")} {last - first:N0} ms apart (limit {limit:N0}) at {note.StartTime:N0}: "
                        + string.Join(", ", chord.Select(m => $"column {((ManiaHitObject)m).Column + 1} at {chordResults[m].TimeAbsolute:N0}")));
+            brokenBy = (result, result.TimeAbsolute);
             return true;
         }
 
         private static long chordKey(double time) => (long)Math.Round(time);
+
+        /// <summary>
+        /// The latest hit that broke a rule about how keys are pressed (<see cref="ChordSplit"/>, <see cref="PressedTogether"/>), and when it was judged: a result is reset and
+        /// judged again after a rewind.
+        /// </summary>
+        private (JudgementResult result, double judgedAt)? brokenBy;
+
+        public override bool BrokeARule(JudgementResult result) => result.IsHit && brokenBy is var (broken, at) && broken == result && at == result.TimeAbsolute;
 
         private void buildChords(IEnumerable<ManiaHitObject> objects)
         {

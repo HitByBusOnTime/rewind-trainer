@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -10,9 +11,12 @@ using Newtonsoft.Json;
 using NUnit.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Extensions;
+using osu.Framework.Graphics.Containers;
+using osu.Framework.Logging;
 using osu.Framework.Testing;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
+using osu.Game.Rulesets;
 using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu.Mods;
@@ -57,9 +61,25 @@ namespace osu.Game.Tests.Database
             AddAssert("without an error", () => update.Exception, () => Is.Null);
         }
 
-        private void play(bool stuck, int? seed = null, string ruleset = "osu") => AddStep($"play it in {ruleset}, {(stuck ? "getting stuck" : "without a miss")}", () =>
+        /// <summary>
+        /// Each play is on a day of its own, as only the first try of a day shows whether something stuck.
+        /// </summary>
+        private int playedDays;
+
+        /// <param name="share">Played in every mode: this mode's share of the map.</param>
+        /// <param name="keys">Played in mania with this many keys (a mod of the number of keys).</param>
+        /// <param name="other">Another map of the set, by its place among the osu! maps.</param>
+        private void play(bool stuck, int? seed = null, string ruleset = "osu", bool today = false, bool share = false, int? keys = null, int other = 0) => AddStep($"play it in {ruleset}{(keys == null ? "" : $" {keys}K")}, {(stuck ? "getting stuck" : "without a miss")}", () =>
         {
+            var source = importedSet.Beatmaps.Where(b => b.Ruleset.OnlineID == 0).ElementAt(other);
             double[] notes = beatmaps.GetWorkingBeatmap(source).Beatmap.HitObjects.Select(o => o.StartTime).ToArray();
+            object[] mods = new object[] { new { acronym = "RO" } };
+
+            if (seed != null)
+                mods = mods.Append(new { acronym = "RD", settings = new { seed } }).ToArray();
+            if (keys != null)
+                mods = mods.Append(new { acronym = $"{keys}K" }).ToArray();
+
             string id = Guid.NewGuid().ToString("N")[..12];
             var text = new StringBuilder();
 
@@ -67,7 +87,7 @@ namespace osu.Game.Tests.Database
 
             add(new
             {
-                t = "play", v = 15, id, at = DateTimeOffset.UtcNow, ruleset, mod = "RO", mods = seed == null ? new object[] { new { acronym = "RO" } } : new object[] { new { acronym = "RO" }, new { acronym = "RD", settings = new { seed } } }, map = source.MD5Hash,
+                t = "play", v = 15, id, at = today ? DateTimeOffset.UtcNow : DateTimeOffset.UtcNow.AddDays(++playedDays - 1000), ruleset, mod = "RO", mods, map = share ? $"{source.MD5Hash}-{ruleset}" : source.MD5Hash,
                 title = "song [hard]", stars = source.StarRating, start = notes[0], end = notes[^1], speedsUp = true
             });
 
@@ -96,7 +116,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater());
+                Add(updater = new PracticeMapUpdater { Endless = false });
             });
 
             update();
@@ -158,7 +178,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater());
+                Add(updater = new PracticeMapUpdater { Endless = false });
             });
 
             update();
@@ -179,6 +199,283 @@ namespace osu.Game.Tests.Database
             AddAssert("with notes", () => ofEveryMode.HitObjects.Count, () => Is.GreaterThanOrEqualTo(30));
         }
 
+        private RunningUpdater? running;
+        private readonly List<string> logged = new List<string>();
+
+        /// <summary>
+        /// A player that comes once the osu! map is being made.
+        /// </summary>
+        private volatile Container? comesWhileMaking;
+
+        private void listen(LogEntry entry)
+        {
+            lock (logged)
+                logged.Add(entry.Message);
+
+            if (comesWhileMaking is Container player && entry.Message.StartsWith("[practice] osu!: parts start", StringComparison.Ordinal))
+            {
+                comesWhileMaking = null;
+                running?.PlayerComing(player);
+            }
+        }
+
+        [TearDown]
+        public void StopRunning()
+        {
+            Logger.NewEntry -= listen;
+            running?.Expire();
+            running = null;
+        }
+
+        private int madeOsu()
+        {
+            lock (logged)
+                return logged.Count(l => l.StartsWith("[practice] osu!: ", StringComparison.Ordinal) && !l.Contains("parts start", StringComparison.Ordinal));
+        }
+
+        private bool saidLetGo()
+        {
+            lock (logged)
+                return logged.Any(l => l.StartsWith("[practice] a song starts: what was half made is let go of", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// Nothing is made while a player loads, plays or shows the results, and what's half made when one comes is let go of. Paused, it held every map it had opened while
+        /// the song played (2026-12-19: "its lag in osu on any map actualy", the game at 2-3.5 GB). What's left is made once the player is gone.
+        /// </summary>
+        [Test]
+        public void TestNothingIsMadeWhileAPlayerIsThere()
+        {
+            var player = new Container();
+            var later = new Container();
+
+            AddStep("played, and it runs by itself", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                lock (logged)
+                    logged.Clear();
+                Logger.NewEntry += listen;
+            });
+            play(stuck: true);
+            AddStep("start it", () => Add(running = new RunningUpdater { Endless = false }));
+            AddUntilStep("made by itself", () => madeOsu() > 0 && !running!.IsBehind(inOsu.ID));
+
+            AddStep("a player comes", () => running!.PlayerComing(player));
+            play(stuck: true);
+            AddUntilStep("3 s go by, longer than it waits between looks", () => waited(3000));
+            AddAssert("nothing made while the player is there", () => running!.IsBehind(inOsu.ID));
+
+            AddStep("the player is gone", () => running!.PlayerGone(player));
+            madeAgain();
+
+            AddStep("a player comes while it's being made", () => comesWhileMaking = later);
+            play(stuck: true, today: true);
+            AddUntilStep("what was half made is let go of", saidLetGo);
+            AddAssert("so it isn't made", () => running!.IsBehind(inOsu.ID));
+            AddAssert("its memory given back before the song starts", () =>
+            {
+                lock (logged)
+                    return logged.Last(l => l.StartsWith("[practice] a song starts", StringComparison.Ordinal));
+            }, () => Does.Contain(" -> "));
+
+            AddStep("that player is gone too", () => running!.PlayerGone(later));
+            madeAgain();
+        }
+
+        /// <summary>
+        /// Made from the record as it is now, in up to 45 s: in a test the game takes the computer, and this runs at the lowest priority.
+        /// </summary>
+        private void madeAgain()
+        {
+            for (int i = 0; i < 5; i++)
+                AddUntilStep("made then", () => !running!.IsBehind(inOsu.ID) || waited(9000));
+
+            AddAssert("made", () => running!.IsBehind(inOsu.ID), () => Is.False);
+        }
+
+        private System.Diagnostics.Stopwatch? waiting;
+
+        private bool waited(double ms)
+        {
+            waiting ??= System.Diagnostics.Stopwatch.StartNew();
+
+            if (waiting.ElapsedMilliseconds < ms)
+                return false;
+
+            waiting = null;
+            return true;
+        }
+
+        private partial class RunningUpdater : PracticeMapUpdater
+        {
+            protected override bool RunsByItself => true;
+        }
+
+        /// <summary>
+        /// The map of every mode goes on in rounds: the next one is made from the record with the round just played in it, and still has every mode.
+        /// </summary>
+        [Test]
+        public void TestNextRoundHasEveryMode()
+        {
+            Task<BeatmapInfo?> next = null!;
+
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { Endless = false });
+            });
+
+            play(stuck: true);
+            play(stuck: true, ruleset: "taiko");
+            update();
+
+            play(stuck: false, today: true);
+            AddStep("next round", () => next = updater.NextRound(practice!.Beatmaps.Single(b => b.Ruleset.ShortName == AllModesRuleset.SHORT_NAME).ID));
+            AddUntilStep("made", () => next.IsCompleted);
+            AddAssert("the map of every mode", () => next.GetResultSafely()?.Ruleset.ShortName, () => Is.EqualTo(AllModesRuleset.SHORT_NAME));
+            AddAssert("still both modes, though osu! was passed today", () => ofEveryMode.ModeBeatmaps.Select(m => m.BeatmapInfo.Ruleset.OnlineID), () => Is.EqualTo(new[] { 0, 1 }));
+
+            AddStep("next round of osu!'s own", () => next = updater.NextRound(practice!.Beatmaps.First(b => b.Ruleset.ShortName == "osu").ID));
+            AddUntilStep("made", () => next.IsCompleted);
+            AddAssert("osu!'s own again", () => next.GetResultSafely()?.Ruleset.ShortName, () => Is.EqualTo("osu"));
+        }
+
+        /// <summary>
+        /// A round waited for makes only the map that's played next, so it goes on at once. The others are made later.
+        /// </summary>
+        [Test]
+        public void TestARoundMakesOnlyItsMap()
+        {
+            string taikoBefore = null!, osuBefore = null!;
+
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { Endless = false });
+            });
+
+            play(stuck: true);
+            play(stuck: true, ruleset: "taiko");
+            update();
+
+            AddStep("remember them", () => (osuBefore, taikoBefore) = (hashOf("osu"), hashOf("taiko")));
+            play(stuck: false);
+            play(stuck: false);
+            play(stuck: false, ruleset: "taiko");
+            play(stuck: false, ruleset: "taiko");
+
+            Task only = null!;
+            AddStep("make osu!'s", () => only = Task.Run(() => updater.Update(practice!.Beatmaps.First(b => b.Ruleset.ShortName == "osu").ID)));
+            AddUntilStep("made", () => only.IsCompleted);
+            AddAssert("without an error", () => only.Exception, () => Is.Null);
+            AddAssert("osu!'s changed", () => hashOf("osu"), () => Is.Not.EqualTo(osuBefore));
+            AddAssert("taiko's not yet", () => hashOf("taiko"), () => Is.EqualTo(taikoBefore));
+
+            update();
+            AddAssert("then taiko's too", () => hashOf("taiko"), () => Is.Not.EqualTo(taikoBefore));
+
+            string hashOf(string ruleset) => practice!.Beatmaps.First(b => b.Ruleset.ShortName == ruleset).MD5Hash;
+        }
+
+        /// <summary>
+        /// Mania has one Practice map of every key layout, which switches to each part's own: no map of each number of keys
+        /// (2026-12-19: "bro i have like 5 practice maps for mania", "i sayed 1").
+        /// </summary>
+        [Test]
+        public void TestManiaHasOneMapOfEveryKeyLayout()
+        {
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { Endless = false });
+            });
+            update();
+
+            AddStep("a map of 7 keys from before", () => Realm.Write(r =>
+            {
+                var set = r.Find<BeatmapSetInfo>(PracticeMapUpdater.SET_ID)!;
+                byte[] id = PracticeMapUpdater.SET_ID.ToByteArray();
+                id[^2] = 3;
+                id[^1] = 7;
+                set.Beatmaps.Add(new BeatmapInfo(r.Find<RulesetInfo>("mania")!, new BeatmapDifficulty { CircleSize = 7 }, new BeatmapMetadata { Title = "Practice" })
+                {
+                    ID = new Guid(id),
+                    DifficultyName = "7K: 2 parts of 1 map",
+                    BeatmapSet = set,
+                });
+            }));
+
+            play(stuck: true, ruleset: "mania", keys: 4);
+            play(stuck: true, ruleset: "mania", keys: 7, other: 1);
+            update();
+
+            AddAssert("one map in mania", () => practice!.Beatmaps.Where(b => b.Ruleset.OnlineID == 3).Select(b => b.DifficultyName), () => Has.One.StartsWith("mania: 4 parts of 2 maps"));
+            AddAssert("the one from before is gone, with its file", () => practice!.Files.Select(f => f.Filename), () => Has.None.StartsWith("mania7"));
+            AddAssert("with both key layouts", () => maniaMap.ModeBeatmaps.Select(m => m.Difficulty.CircleSize), () => Is.EqualTo(new[] { 4f, 7f }));
+            AddAssert("each part in its own", () => maniaMap.ModeBeatmaps.Select(m => m.PracticeParts.Select(p => p.Map).Distinct().Single()),
+                () => Is.EqualTo(new[] { 0, 1 }.Select(i => importedSet.Beatmaps.Where(b => b.Ruleset.OnlineID == 0).ElementAt(i).MD5Hash)));
+            AddAssert("the map of every mode has both", () => beatmaps.GetWorkingBeatmap(practice!.Beatmaps.Single(b => b.Ruleset.ShortName == AllModesRuleset.SHORT_NAME), true).Beatmap.ModeBeatmaps
+                                                                     .Select(m => m.Difficulty.CircleSize), () => Is.EqualTo(new[] { 4f, 7f }));
+
+            update();
+            AddAssert("still one in mania", () => practice!.Beatmaps.Count(b => b.Ruleset.OnlineID == 3), () => Is.EqualTo(1));
+        }
+
+        private IBeatmap maniaMap => beatmaps.GetWorkingBeatmap(practice!.Beatmaps.Single(b => b.Ruleset.OnlineID == 3), true).Beatmap;
+
+        /// <summary>
+        /// A whole map played in every mode teaches each mode's Practice map, as playing it in that mode does.
+        /// </summary>
+        [Test]
+        public void TestEveryModePlaysTeachEachMode()
+        {
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { Endless = false });
+            });
+
+            play(stuck: true, ruleset: "mania", share: true);
+            play(stuck: true, ruleset: "taiko", share: true);
+            update();
+            AddAssert("parts in mania's and taiko's Practice maps", () => practice?.Beatmaps.Where(b => b.Ruleset.ShortName is "mania" or "taiko" && beatmaps.GetWorkingBeatmap(b, true).Beatmap.HitObjects.Count > 0)
+                                                                          .Select(b => b.Ruleset.ShortName).Distinct().Order(),
+                () => Is.EqualTo(new[] { "mania", "taiko" }));
+        }
+
+        /// <summary>
+        /// After its parts a Practice map goes on with them again, each time with the notes put elsewhere, and the harder ones more often.
+        /// </summary>
+        [Test]
+        public void TestGoesOnWithThePartsElsewhere()
+        {
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater());
+            });
+
+            update();
+            play(stuck: true);
+
+            // As it's the one played: the others go on only as long as the player usually plays.
+            Task made = null!;
+            AddStep("make osu!'s", () => made = Task.Run(() => updater.Update(practice?.Beatmaps.FirstOrDefault(b => b.Ruleset.ShortName == "osu")?.ID ?? Guid.Empty)));
+            AddUntilStep("made", () => made.IsCompleted);
+            AddAssert("without an error", () => made.Exception, () => Is.Null);
+            AddAssert("the two parts, then again", () => osuParts().Count, () => Is.GreaterThan(2));
+            AddAssert("again they're the same parts", () => osuParts().Select(p => (p.Map, p.Start)).Distinct().Count(), () => Is.EqualTo(2));
+            AddAssert("with the notes elsewhere each time", () => osuParts().Skip(2).Select(p => p.Random?.Settings).Distinct().Count(), () => Is.EqualTo(osuParts().Count - 2));
+
+            IReadOnlyList<PracticePart> osuParts() => beatmaps.GetWorkingBeatmap(practice!.Beatmaps.First(b => b.Ruleset.ShortName == "osu"), true).Beatmap.PracticeParts;
+        }
+
         [Test]
         public void TestPartsAreWhereRandomHadPutThem()
         {
@@ -188,7 +485,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater());
+                Add(updater = new PracticeMapUpdater { Endless = false });
             });
 
             play(stuck: true, seed: 1480379812);
@@ -234,7 +531,7 @@ namespace osu.Game.Tests.Database
             AddStep("make it", () =>
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
-                Add(updater = new PracticeMapUpdater());
+                Add(updater = new PracticeMapUpdater { Endless = false });
             });
 
             update();

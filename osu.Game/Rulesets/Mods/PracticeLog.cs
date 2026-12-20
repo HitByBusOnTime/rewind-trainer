@@ -102,6 +102,7 @@ namespace osu.Game.Rulesets.Mods
 
         /// <summary>
         /// Each first try: when, how early (-) or late (+) in real milliseconds if the mode has timing, 1 if missed, and the speed.
+        /// A miss has its cause after those, when the ruleset can tell it (<see cref="UI.MissCauses"/>).
         /// </summary>
         private readonly List<object?[]> firstTryResults = new List<object?[]>();
 
@@ -136,7 +137,7 @@ namespace osu.Game.Rulesets.Mods
                 // How many notes there should be between misses.
                 between = notesBetweenMisses,
                 // Where each part of a map made of other maps comes from, so what happens counts there too.
-                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, pattern = p.Pattern?.ToString(), random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
+                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
             });
         }
 
@@ -152,7 +153,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="result">The result.</param>
         /// <param name="speed">The speed it was played at.</param>
         /// <param name="repeating">Whether a spot is being repeated.</param>
-        public bool Tried(JudgementResult result, double speed, bool repeating)
+        /// <param name="cause">Why it was missed, if it was and that's known (<see cref="UI.MissCauses"/>).</param>
+        public bool Tried(JudgementResult result, double speed, bool repeating, string? cause = null)
         {
             var hitObject = result.HitObject;
 
@@ -175,9 +177,17 @@ namespace osu.Game.Rulesets.Mods
                 if (timed)
                     part.Offsets.Add(result.TimeOffset / speed);
 
-                // Notes and the ends of held ones, not ticks or bonuses.
+                // Notes and the ends of held ones, not ticks or bonuses. Only a miss has a cause, so hits stay as short as they were.
                 if (result.Judgement.MaxResult.IsBasic())
-                    firstTryResults.Add(new object?[] { round(hitObject.StartTime), timed ? round(result.TimeOffset / speed) : null, result.IsHit ? 0 : 1, Math.Round(speed, 4) });
+                {
+                    // Inside a part chosen for timing a hit that isn't the best is missed too, and that's its cause.
+                    bool missed = !result.IsHit || ModRewind.MissesTheBest(beatmap, result);
+                    string? why = missed ? cause ?? (result.IsHit ? "timing" : null) : null;
+
+                    firstTryResults.Add(why == null
+                        ? new object?[] { round(hitObject.StartTime), timed ? round(result.TimeOffset / speed) : null, missed ? 1 : 0, Math.Round(speed, 4) }
+                        : new object?[] { round(hitObject.StartTime), timed ? round(result.TimeOffset / speed) : null, 1, Math.Round(speed, 4), why });
+                }
             }
 
             return true;
@@ -207,7 +217,9 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="repeating">Whether a spot was already being repeated.</param>
         /// <param name="onlyFirstNote">Whether it didn't count, as the first note after a rewind (see <see cref="FirstNote"/>).</param>
         /// <param name="aim">How many notes it was meant to go back (see <see cref="RunUpChoice"/>). The song's start, long notes or a spot being repeated can make it another number.</param>
-        public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean, bool repeating, bool onlyFirstNote = false, int? aim = null)
+        /// <param name="cause">Why it went wrong, if that's known (<see cref="UI.MissCauses"/>).</param>
+        public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean, bool repeating, bool onlyFirstNote = false, int? aim = null, string? cause = null,
+                            bool rule = false)
         {
             // Raw facts only. What they say about how much time the player needs is worked out from this file afterwards, so that can change without changing the game.
             int hit = starts.Count(s => s >= tryFrom && s < missed);
@@ -225,7 +237,8 @@ namespace osu.Game.Rulesets.Mods
             }
 
             // What's practised after the map isn't part of the play, so it has names of its own.
-            write(new { t = ended ? "backRewind" : "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), run, aim, speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating, onlyFirstNote, hold = roundOrNull(Hold) });
+            write(new { t = ended ? "backRewind" : "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), run, aim, speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating, onlyFirstNote, hold = roundOrNull(Hold), cause,
+                rule = rule ? true : (bool?)null });
         }
 
         /// <summary>
@@ -236,7 +249,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="speed">The speed it was played at.</param>
         /// <param name="first">Whether it was the first try in this play.</param>
         /// <param name="repeating">Whether a spot is being repeated.</param>
-        public void Slipped(double from, double missed, double speed, bool first, bool repeating)
+        /// <param name="cause">Why it went wrong, if that's known (<see cref="UI.MissCauses"/>).</param>
+        public void Slipped(double from, double missed, double speed, bool first, bool repeating, string? cause = null, bool rule = false)
         {
             if (first && !repeating)
             {
@@ -244,7 +258,7 @@ namespace osu.Game.Rulesets.Mods
                 partAt(missed).Missed++;
             }
 
-            write(new { t = ended ? "backSlip" : "slip", id, real = round(seconds), from = round(from), missed = round(missed), speed, first, tried = firstTries, repeating });
+            write(new { t = ended ? "backSlip" : "slip", id, real = round(seconds), from = round(from), missed = round(missed), speed, first, tried = firstTries, repeating, cause, rule = rule ? true : (bool?)null });
         }
 
         /// <summary>
@@ -403,7 +417,18 @@ namespace osu.Game.Rulesets.Mods
 
         private static double round(double value) => Math.Round(value, 1);
 
-        private void write(object line, string file = FILENAME)
+        /// <summary>
+        /// Keeps lines until <see cref="Flush"/> or <see cref="End"/>, for a play that writes one for every miss (<see cref="Screens.Play.NormalPlayRecord"/>):
+        /// opening the file for each could make it stutter.
+        /// </summary>
+        public bool WritesAtEnd { get; init; }
+
+        /// <summary>
+        /// Writes what <see cref="WritesAtEnd"/> kept.
+        /// </summary>
+        public void Flush() => write(null);
+
+        private void write(object? line, string file = FILENAME)
         {
             try
             {
@@ -418,7 +443,16 @@ namespace osu.Game.Rulesets.Mods
                         return;
                     }
 
-                    unwritten.Add(JsonConvert.SerializeObject(line, Formatting.None) + "\n");
+                    if (line != null)
+                    {
+                        unwritten.Add(JsonConvert.SerializeObject(line, Formatting.None) + "\n");
+
+                        if (WritesAtEnd && !ended)
+                            return;
+                    }
+
+                    if (unwritten.Count == 0)
+                        return;
 
                     using (var stream = storage.GetStream(FILENAME, FileAccess.Write, FileMode.Append))
                     using (var writer = new StreamWriter(stream))

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using osu.Framework.Input.Bindings;
+using osu.Framework.Logging;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
@@ -436,7 +437,11 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             });
 
             // Only what the mod goes by: the music stays slow, for the frames.
-            AddStep($"as if played at {speed:P0}", () => Player.GameplayState.Mods.OfType<ModRewind>().Single().Speed.Value = speed);
+            AddStep($"as if played at {speed:P0}", () =>
+            {
+                var rewind = Player.GameplayState.Mods.OfType<ModRewind>().Single();
+                rewind.Speed.Value = rewind.PlayedSpeed.Value = speed;
+            });
 
             AddStep("find the key for the first column", () =>
             {
@@ -516,6 +521,10 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         [Test]
         public void TestHoldLimitIsInRealTime() => heldKeyTest(true, new Note { StartTime = 1000 }, 1480, false, speed: 2);
 
+        // At half the speed the same 0.3 s takes up half as much of the song: kept in the song's time, it was let through for 0.6 s.
+        [Test]
+        public void TestHoldLimitIsInRealTimeWhenSlow() => heldKeyTest(true, new Note { StartTime = 1000 }, 3000, true, 100, 250, 0.5);
+
         [Test]
         public void TestHoldingTooLongWhenFastRewinds() => heldKeyTest(true, new Note { StartTime = 1000 }, 3000, true, 550, 750, 2);
 
@@ -545,6 +554,15 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         /// </summary>
         private void chordTest(bool enabled, bool longNotes, double pressGap, double releaseGap, bool expectRewind)
         {
+            AddStep("listen to the rewinds", () =>
+            {
+                lock (rewindLog)
+                    rewindLog.Clear();
+
+                Logger.NewEntry -= listenToRewinds;
+                Logger.NewEntry += listenToRewinds;
+            });
+
             Key[] keys = new Key[2];
             bool[] pressed = new bool[2], released = new bool[2];
             double[] pressedAt = new double[2], releasedAt = new double[2];
@@ -630,6 +648,17 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                     double end = longNotes && releaseGap > 0 ? 2000 : 1000;
                     return furthestAtRewind > end && furthestAtRewind < end + 300;
                 });
+
+                // Slowing down doesn't help a split chord: it rewinds, but isn't a miss for the speed (2026-12-20).
+                AddUntilStep("the speed stays for it", () =>
+                {
+                    lock (rewindLog)
+                    {
+                        // Every rewind here is for the chord; the lines saying how far apart it was pressed come before them.
+                        var forTheChord = rewindLog.Where(m => m.Contains(" -> ", StringComparison.Ordinal)).ToList();
+                        return forTheChord.Count > 0 && forTheChord.All(m => m.Contains(", the speed stays", StringComparison.Ordinal));
+                    }
+                });
             }
             else
             {
@@ -648,6 +677,20 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                 InputManager.ReleaseKey(keys[1]);
             });
         }
+
+        private readonly List<string> rewindLog = new List<string>();
+
+        private void listenToRewinds(LogEntry entry)
+        {
+            if (entry.Message.StartsWith("[rewind] ", StringComparison.Ordinal))
+            {
+                lock (rewindLog)
+                    rewindLog.Add(entry.Message);
+            }
+        }
+
+        [TearDownSteps]
+        public void StopListening() => AddStep("stop listening to the rewinds", () => Logger.NewEntry -= listenToRewinds);
 
         [Test]
         public void TestPressingAChordTogetherIsFine() => chordTest(true, false, 0, 0, false);

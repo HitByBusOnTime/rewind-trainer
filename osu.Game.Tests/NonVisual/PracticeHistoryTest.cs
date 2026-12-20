@@ -123,6 +123,40 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
+        /// What stuck only shows on a later day: the same day the spot is still fresh. The clean passes and run-ups learn from the next day's play.
+        /// </summary>
+        [TestCase(0.5, 0)]
+        [TestCase(20, 1)]
+        [TestCase(30, 1)]
+        public void TestOnlyALaterDayShowsWhatStuck(double hoursLater, int learnt)
+        {
+            var first = new DateTime(2026, 1, 1, 20, 0, 0, DateTimeKind.Utc);
+            string[] record =
+            {
+                start("1", first), section("1", 10000, 12500), rewind("1", 11000, true), "{\"t\":\"clean\",\"id\":\"1\",\"speed\":1,\"next\":1,\"halfClean\":0.95,\"inARow\":1,\"needed\":2,\"chance\":0.5}",
+                "{\"t\":\"clean\",\"id\":\"1\",\"speed\":1,\"next\":null,\"halfClean\":0.95,\"inARow\":2,\"needed\":2,\"chance\":0.5}", end("1", 60000),
+                start("2", first.AddHours(hoursLater)), rewind("2", 11000, true), end("2", 60000),
+            };
+
+            var passes = new CleanPassChoice(1250, new Random(1));
+            PracticeHistory.LearnCleanPasses(record, "osu", "RO", passes);
+            Assert.That(passes.Description, Does.StartWith($"from {learnt} spots"));
+
+            var runUps = new RunUpChoice(1500, 10, new Random(1));
+            PracticeHistory.LearnRunUps(record, "osu", "RO", runUps);
+            Assert.That(System.Text.RegularExpressions.Regex.Matches(runUps.Description, "right next time [^,]*? of ([0-9]+)").Sum(m => int.Parse(m.Groups[1].Value)), Is.EqualTo(learnt),
+                runUps.Description);
+
+            static string start(string id, DateTime at)
+                => $"{{\"t\":\"play\",\"id\":\"{id}\",\"at\":\"{at:yyyy-MM-ddTHH:mm:ss}Z\",\"ruleset\":\"osu\",\"mod\":\"RO\",\"mods\":[{{\"acronym\":\"RO\"}}],\"map\":\"a\"}}";
+
+            static string section(string id, double start, double end) => $"{{\"t\":\"section\",\"id\":\"{id}\",\"start\":{start},\"end\":{end},\"halfClean\":0.9}}";
+            static string rewind(string id, double missed, bool first)
+                => $"{{\"t\":\"rewind\",\"id\":\"{id}\",\"missed\":{missed},\"run\":4,\"aim\":4,\"first\":{(first ? "true" : "false")},\"gap\":150,\"speed\":1,\"halfClean\":0.9,\"repeating\":false}}";
+            static string end(string id, double reached) => $"{{\"t\":\"end\",\"id\":\"{id}\",\"real\":60,\"reached\":{reached}}}";
+        }
+
+        /// <summary>
         /// What clean passes taught shows at the first try in the next play that gets to the whole spot.
         /// </summary>
         [TestCase(true)]
@@ -360,6 +394,75 @@ namespace osu.Game.Tests.NonVisual
 
             Assert.That(first.Where(t => t.missed).Select(t => t.note), Is.EqualTo(new[] { 2 }));
             Assert.That(repeated.Select(t => t.missed), Is.EqualTo(new[] { false }));
+        }
+
+        /// <summary>
+        /// A rewind or slip for a rule about how keys are pressed (a split chord, a stray press) says nothing about the player's speed: the next play doesn't slow down for it.
+        /// In mania they came more often the slower the map played, and the map sank to 60% on 2-star maps (2026-12-20: "it still gives me to easy stuff in mania").
+        /// </summary>
+        [Test]
+        public void TestARuleIsntAMiss()
+        {
+            play(true, ruleset: "mania");
+            string end = lines[^1];
+            lines.RemoveAt(lines.Count - 1);
+            lines.Add("{\"t\":\"rewind\",\"id\":\"p0\",\"from\":20,\"missed\":20,\"to\":0,\"speed\":0.9,\"first\":true,\"repeating\":false,\"hit\":2,\"cause\":\"timing\",\"rule\":true}");
+            lines.Add("{\"t\":\"slip\",\"id\":\"p0\",\"from\":40,\"missed\":40,\"speed\":0.9,\"first\":true,\"repeating\":false,\"cause\":\"wrong\",\"rule\":true}");
+            lines.Add("{\"t\":\"rewind\",\"id\":\"p0\",\"from\":60,\"missed\":60,\"to\":40,\"speed\":0.9,\"first\":true,\"repeating\":false,\"hit\":5,\"cause\":\"none\",\"rule\":null}");
+            lines.Add(end);
+
+            var (first, _) = PracticeHistory.LastPlays(lines, "a", "mania", new[] { "RO" }).Single().TriesOf(Enumerable.Range(0, 10).Select(i => i * 10d).ToArray());
+
+            Assert.That(first.Where(t => t.missed).Select(t => t.note), Is.EqualTo(new[] { 6 }), "only the note missed");
+        }
+
+        /// <summary>
+        /// Older plays didn't say which rewinds were for a rule; the notes do, as the note there was hit. Their top speed was held down by the rules, so it doesn't hold the map back.
+        /// </summary>
+        [Test]
+        public void TestOldRulesAreFoundByTheNotes()
+        {
+            play(true, ruleset: "mania");
+            lines.RemoveAt(lines.Count - 1);
+            add("rewind", "p0", 20, 25, true); // A split chord: the note was hit.
+            add("rewind", "p0", 40, 160, true); // Missed.
+            add("slip", "p0", 50, 50, true); // A stray press, no note there.
+            add("rewind", "p0", 60, 70, false); // A repeated try isn't in the notes.
+            add("rewind", "p0", 80, 900, true); // A long note let go of, judged when it ends.
+            lines.Add("{\"t\":\"end\",\"id\":\"p0\",\"reached\":100,\"finished\":true,\"topSpeed\":0.6}");
+
+            // Another mode, a mod on not SS, and newer lines that say it themselves stay as they were.
+            play(true, mod: "RS", ruleset: "mania");
+            string rs = $"p{lines.Count - 2}";
+            add("rewind", rs, 20, 25, true);
+            play(true);
+            string osu = $"p{lines.Count - 2}";
+            add("rewind", osu, 20, 25, true);
+            lines.Add("{\"t\":\"slip\",\"id\":\"p0\",\"from\":30,\"missed\":30,\"speed\":0.9,\"first\":true,\"repeating\":false,\"rule\":null}");
+
+            const string tries = "\"tries\":[[20.0,5.0,0,0.9],[40.0,null,1,0.9],[60.0,2.0,0,0.9],[80.0,1.0,0,0.9]]";
+            string[] notes = new[] { "p0", rs, osu }.Select(id => $"{{\"t\":\"notes\",\"id\":\"{id}\",\"ruleset\":\"{(id == osu ? "osu" : "mania")}\",\"objects\":[],{tries}}}").ToArray();
+
+            var marked = PracticeHistory.MarkOldRules(lines, notes);
+
+            Assert.That(marked.Where(l => l.Contains("\"rule\":true", StringComparison.Ordinal))
+                              .Select(l => (l.Contains("\"id\":\"p0\"", StringComparison.Ordinal), l.Contains("\"missed\":20,", StringComparison.Ordinal) ? 20 : l.Contains("\"missed\":50,", StringComparison.Ordinal) ? 50 : -1)),
+                Is.EqualTo(new[] { (true, 20), (true, 50) }));
+
+            var (first, _) = PracticeHistory.LastPlays(marked, "a", "mania", new[] { "RO" }).Single().TriesOf(Enumerable.Range(0, 10).Select(i => i * 10d).ToArray());
+            var missed = first.Where(t => t.missed).Select(t => t.note).ToList();
+
+            Assert.That(missed, Does.Contain(4).And.Not.Contain(2).And.Not.Contain(5));
+            Assert.That(PracticeHistory.LastKeptUp(lines, "a", "mania", new[] { "RO" }), Is.Not.Null, "as it was");
+            Assert.That(PracticeHistory.LastKeptUp(marked, "a", "mania", new[] { "RO" }), Is.Null, "held down by the rules");
+
+            // Before the end of its play, if it has one yet.
+            void add(string type, string id, double missedAt, double from, bool firstTry)
+            {
+                int end = lines.FindIndex(l => l.Contains($"\"id\":\"{id}\"", StringComparison.Ordinal) && l.StartsWith("{\"t\":\"end\"", StringComparison.Ordinal));
+                lines.Insert(end < 0 ? lines.Count : end,
+                    $"{{\"t\":\"{type}\",\"id\":\"{id}\",\"from\":{from},\"missed\":{missedAt},\"to\":0,\"speed\":0.9,\"first\":{(firstTry ? "true" : "false")},\"repeating\":false,\"hit\":0}}");
+            }
         }
 
         /// <summary>

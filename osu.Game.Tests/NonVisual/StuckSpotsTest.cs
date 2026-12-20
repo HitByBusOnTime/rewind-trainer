@@ -100,6 +100,33 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
+        /// A spot missed at a pattern the player misses at any speed is played again at full speed, as slowing down wouldn't help. Any other spot gets slower.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestAtAnySpeedStaysAtFullSpeed(bool atAnySpeed)
+        {
+            var spots = create();
+            spots.IsMissedAtAnySpeed = t => atAnySpeed && t == 5000;
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, 1, 1);
+
+            var speeds = new List<double> { spots.Speed };
+
+            for (int i = 0; i < 5; i++)
+            {
+                spots.Missed(5000, spots.Speed, 1);
+                speeds.Add(spots.Speed);
+            }
+
+            if (atAnySpeed)
+                Assert.That(speeds, Is.All.EqualTo(1));
+            else
+                Assert.That(speeds[^1], Is.LessThan(0.95));
+        }
+
+        /// <summary>
         /// For someone who keeps up 140%, a spot goes slower than that and back up to it, just as it does with 100% for others.
         /// </summary>
         [TestCase(true)]

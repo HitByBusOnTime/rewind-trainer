@@ -28,7 +28,8 @@ namespace osu.Game.Beatmaps
     public static class PracticeMapBuilder
     {
         /// <summary>
-        /// The music plays for a measure before the first note of a part, so the player hears the rhythm, but not for longer than this, in milliseconds.
+        /// The music plays for a measure before the first note of a part (or the beats of <see cref="Source.CountIn"/>), so the player hears the rhythm, but not for longer
+        /// than this, in milliseconds.
         /// </summary>
         private const double most_lead = 2000;
 
@@ -40,7 +41,9 @@ namespace osu.Game.Beatmaps
         /// <param name="Spot">What to take from the map.</param>
         /// <param name="Playable">The map, as it's played in the ruleset without mods, apart from the <see cref="PracticeSpots.Spot.Random"/> of the spot. Its objects are moved, so it can't be used for anything else.</param>
         /// <param name="AudioOffset">The offset the player chose for the map.</param>
-        public record Source(PracticeSpots.Spot Spot, IBeatmap Playable, double AudioOffset = 0);
+        /// <param name="CountIn">How many beats of its music the part starts with before its first note (<see cref="PracticeSpots.CountIn"/>), never less than it takes that
+        /// note to come into sight. Null for a measure.</param>
+        public record Source(PracticeSpots.Spot Spot, IBeatmap Playable, double AudioOffset = 0, int? CountIn = null);
 
         /// <summary>
         /// A piece of a song.
@@ -63,7 +66,7 @@ namespace osu.Game.Beatmaps
             if (objects.Count == 0)
                 return 0;
 
-            double start = leadInFor(source.Playable, objects[0]);
+            double start = leadInFor(source.Playable, objects[0], source.CountIn).start;
             double end = objects.Max(o => o.GetEndTime());
 
             return end - start + tailAt(source.Playable, end);
@@ -94,7 +97,7 @@ namespace osu.Game.Beatmaps
                 var here = objectsOf(source);
 
                 // What's still held from before isn't there, as it would have to be pressed first.
-                double from = leadInFor(playable, here[0]);
+                var (from, beats, measure) = leadInFor(playable, here[0], source.CountIn);
                 double lastEnd = here.Max(o => o.GetEndTime());
                 double to = lastEnd + tailAt(playable, lastEnd);
 
@@ -105,11 +108,14 @@ namespace osu.Game.Beatmaps
                 double shift = Math.Ceiling(now - from);
                 double startsAt = from + shift;
 
-                var part = new PracticePart(source.Spot.Map, here[0].StartTime, here.Max(o => o.StartTime), here[0].StartTime + shift, settingsOf(playable, result.Difficulty, ruleset), source.Spot.Pattern, source.Spot.Random);
+                var part = new PracticePart(source.Spot.Map, here[0].StartTime, here.Max(o => o.StartTime), here[0].StartTime + shift, settingsOf(playable, result.Difficulty, ruleset), source.Spot.Chosen, source.Spot.Random,
+                    source.CountIn != null && beats < measure ? beats : null, source.Spot.Predicted, source.Spot.Timing, source.Spot.UsualNotBest);
                 parts.Add(part);
 
                 // The time in the song is the one in the map without what the player set for it.
-                clips.Add(new Clip(source.Spot.Map, from - source.AudioOffset, to - source.AudioOffset, startsAt, (here[0].StartTime - from) / 2, to - lastEnd));
+                // Faded in over a beat at most, so a short count-in can still be heard.
+                double fadeIn = Math.Min((here[0].StartTime - from) / 2, playable.ControlPointInfo.TimingPointAt(here[0].StartTime).BeatLength);
+                clips.Add(new Clip(source.Spot.Map, from - source.AudioOffset, to - source.AudioOffset, startsAt, fadeIn, to - lastEnd));
 
                 addTiming(playable.ControlPointInfo, from, to, shift);
 
@@ -183,9 +189,10 @@ namespace osu.Game.Beatmaps
 
         /// <summary>
         /// Makes one map out of parts for different game modes. It has a map for each mode (see <see cref="IBeatmap.ModeBeatmaps"/>) with only that mode's parts, while the others have theirs.
+        /// Mania parts have a map for each key layout: a mania map has one number of keys.
         /// </summary>
         /// <param name="sources">What to put in with the ruleset it's for, in order.</param>
-        /// <param name="ruleset">The ruleset that plays all of them.</param>
+        /// <param name="ruleset">The ruleset that plays all of them: mania for a mania map of every key layout.</param>
         public static (Beatmap beatmap, IReadOnlyList<Clip> clips, double length) BuildAllModes(IReadOnlyList<(Source source, RulesetInfo ruleset)> sources, RulesetInfo ruleset)
         {
             var timeline = new List<(Source source, RulesetInfo ruleset, double at)>();
@@ -197,8 +204,11 @@ namespace osu.Game.Beatmaps
                 now += Math.Ceiling(LengthOf(source)) + 1;
             }
 
-            var modes = timeline.GroupBy(t => t.ruleset.OnlineID).OrderBy(g => g.Key)
+            var modes = timeline.GroupBy(t => (t.ruleset.OnlineID, columns: KeysOf(t.source.Playable, t.ruleset))).OrderBy(g => g.Key.OnlineID).ThenBy(g => g.Key.columns)
                                 .Select(g => Build(g.Select(t => t.source).ToList(), g.First().ruleset, g.Select(t => t.at).ToList())).ToList();
+
+            // A mania map is saved with a column for each note: the first, of as many as the most keys.
+            bool mania = ruleset.OnlineID == 3;
 
             var result = new Beatmap
             {
@@ -206,8 +216,12 @@ namespace osu.Game.Beatmaps
                 ModeBeatmaps = modes.Select(m => m.beatmap).ToList(),
                 PracticeParts = modes.SelectMany(m => m.beatmap.PracticeParts).OrderBy(p => p.At).ToList(),
                 // Only to know when there's something to hit. What it is says each mode's own map.
-                HitObjects = modes.SelectMany(m => m.beatmap.HitObjects).Select(o => o.StartTime).Distinct().Order().Select(t => (HitObject)new ConvertHitCircle { StartTime = t, Position = new Vector2(256, 192) }).ToList(),
+                HitObjects = modes.SelectMany(m => m.beatmap.HitObjects).Select(o => o.StartTime).Distinct().Order()
+                                  .Select(t => (HitObject)new ConvertHitCircle { StartTime = t, Position = mania ? Vector2.Zero : new Vector2(256, 192) }).ToList(),
             };
+
+            if (mania)
+                result.Difficulty.CircleSize = modes.Select(m => m.beatmap.Difficulty.CircleSize).DefaultIfEmpty(4).Max();
 
             foreach (var point in modes.SelectMany(m => m.beatmap.ControlPointInfo.TimingPoints).OrderBy(p => p.Time))
                 result.ControlPointInfo.Add(point.Time, (TimingControlPoint)point.DeepClone());
@@ -216,12 +230,21 @@ namespace osu.Game.Beatmaps
         }
 
         /// <summary>
+        /// The number of keys of a mania map as it's played (0 in the other modes).
+        /// </summary>
+        public static int KeysOf(IBeatmap playable, RulesetInfo ruleset) => ruleset.OnlineID == 3 ? (playable as IBeatmapWithColumns)?.TotalColumns ?? 4 : 0;
+
+        /// <summary>
         /// Puts parts in an order to learn them in: what was played the longest time ago first, and as few as possible of the same song one after another.
         /// Going back and forth between things is harder than doing one after another, and much more of it stays.
         /// </summary>
-        public static IReadOnlyList<PracticeSpots.Spot> Arrange(IEnumerable<PracticeSpots.Spot> spots)
+        /// <param name="spots">The parts.</param>
+        /// <param name="likeliestMissedFirst">Whether the likeliest to be missed at the first try come first (<see cref="PracticeSpots.Spot.Predicted"/>) instead of what was played the
+        /// longest time ago: once that's predicted well, the parts the player gets to are those they'd miss (2026-12-20, "the objective its perfect prediction").</param>
+        public static IReadOnlyList<PracticeSpots.Spot> Arrange(IEnumerable<PracticeSpots.Spot> spots, bool likeliestMissedFirst = false)
         {
-            var left = spots.OrderBy(s => s.LastTried).ThenBy(s => s.Map, StringComparer.Ordinal).ThenBy(s => s.Start).ToList();
+            var left = (likeliestMissedFirst ? spots.OrderByDescending(s => s.Predicted ?? double.PositiveInfinity) : spots.OrderBy(s => s.LastTried))
+                       .ThenBy(s => s.Map, StringComparer.Ordinal).ThenBy(s => s.Start).ToList();
             var result = new List<PracticeSpots.Spot>();
 
             while (left.Count > 0)
@@ -251,7 +274,7 @@ namespace osu.Game.Beatmaps
                 return here;
 
             // One of these is only as long as it was chosen to be.
-            if (source.Spot.Pattern != null)
+            if (source.Spot.Chosen != null)
                 return here;
 
             // A note or two after it, as in the map there's no time to rest after the hard one either.
@@ -262,19 +285,27 @@ namespace osu.Game.Beatmaps
         }
 
         /// <summary>
-        /// When the music starts for a part: at a beat, about a measure before its first note, and early enough to see that one coming.
+        /// When the music starts for a part: at a beat, about a measure (or <paramref name="countIn"/> beats) before its first note, and early enough to see that one coming.
         /// </summary>
-        private static double leadInFor(IBeatmap playable, HitObject first)
+        /// <returns>When it starts, how many beats that is before the note, and how many beats a measure has there.</returns>
+        private static (double start, int beats, int measure) leadInFor(IBeatmap playable, HitObject first, int? countIn)
         {
             var timing = playable.ControlPointInfo.TimingPointAt(first.StartTime);
             double approach = (first as IHasTimePreempt)?.TimePreempt ?? 0;
-            double lead = Math.Max(approach, Math.Min(timing.BeatLength * timing.TimeSignature.Numerator, most_lead));
+            int measure = timing.TimeSignature.Numerator;
+            double lead = Math.Max(approach, Math.Min(timing.BeatLength * Math.Clamp(countIn ?? measure, 1, measure), most_lead));
             double beats = Math.Ceiling(lead / timing.BeatLength - 0.1);
 
             // Counted from the note instead of the timing, notes aren't always on a beat.
             double start = timing.Time + Math.Round((first.StartTime - timing.Time) / timing.BeatLength) * timing.BeatLength - beats * timing.BeatLength;
 
-            return first.StartTime - start < approach ? start - timing.BeatLength : start;
+            if (first.StartTime - start < approach)
+            {
+                start -= timing.BeatLength;
+                beats++;
+            }
+
+            return (start, (int)beats, measure);
         }
 
         private static double tailAt(IBeatmap playable, double end) => Math.Clamp(playable.ControlPointInfo.TimingPointAt(end).BeatLength, least_tail, most_lead / 2);

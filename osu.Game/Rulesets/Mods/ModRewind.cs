@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using osu.Framework.Allocation;
 using osu.Framework.Audio;
 using osu.Framework.Bindables;
@@ -200,14 +201,23 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
-        /// For limits meant in real time, like how long a key may stay down: how much longer they are in the song's time when it plays faster.
+        /// For limits meant in real time, like how long a key may stay down: how much longer they are in the song's time when it plays faster, and shorter when slower.
+        /// Below full speed too: kept in the song's time there, 0.3 s held at half speed was let through as 0.6 s.
         /// </summary>
-        protected double RealTime => Math.Max(1, Speed.Value);
+        protected double RealTime => PlayedSpeed.Value;
 
         /// <summary>
         /// Whether a result should trigger a rewind.
         /// </summary>
         public abstract bool ShouldRewind(JudgementResult result);
+
+        /// <summary>
+        /// Whether a rewind for a result was for one of the rules about how keys are pressed (a split chord, notes pressed together), not for missing the note.
+        /// It still rewinds, but the map doesn't slow down for it, nor learn the player's speed from it: slowing down doesn't help those. In mania they were more frequent
+        /// the slower the map played (2026-12-20: a split chord 1 in 4 below 70% of the speed, 1 in 21 at 85-100%), and the map sank to 60% on the user's 2-star maps:
+        /// "it still gives me to easy stuff in mania for all modes practice".
+        /// </summary>
+        public virtual bool BrokeARule(JudgementResult result) => false;
 
         /// <summary>
         /// Anything missed which the game counts as a miss. Not only combo breaks: dropping the end of a slider or a hold
@@ -224,6 +234,58 @@ namespace osu.Game.Rulesets.Mods
                && result.Type != result.Judgement.MaxResult;
 
         private static bool costsSS(HitResult result) => result.AffectsAccuracy() || result.AffectsCombo();
+
+        /// <summary>
+        /// Whether a result is missing in a part of a Practice map chosen for the player's timing (<see cref="PracticePart.Timing"/>): there a hit that isn't the best there is
+        /// (osu!'s 300, taiko's GREAT, mania's best judgement) counts as a miss once a pass through the part has as many of them as the player usually has in so many notes
+        /// (<see cref="PracticePart.UsualNotBest"/>, <see cref="PracticeSpots.AllowedNotBest"/>): they pass it by beating their usual timing there. Outside such parts it never is.
+        /// Only what's judged by its timing: catch has none.
+        /// </summary>
+        /// <remarks>
+        /// At first every hit that wasn't the best rewound there (2026-12-20, "do all of them" to "Accuracy, not only misses ... turning 100s into 300s"). The user: "the circles required
+        /// SS presses nearly to count as hit", and to how hard it should be, "whathever its the best for improving the player". All the best is about one pass in 400 for ten notes at
+        /// their timing, so it taught little but rewinds; only misses made the parts easy again. A pass starts where the latest rewind landed (<see cref="StartTimingPass"/>).
+        /// The same result may be asked about more than once: the answer stays the same.
+        /// </remarks>
+        /// <param name="beatmap">The map that's played, with its parts.</param>
+        /// <param name="result">The result.</param>
+        public static bool MissesTheBest(IBeatmap beatmap, JudgementResult result)
+        {
+            if (!result.IsHit || !result.Judgement.MaxResult.IsBasic() || !HitEventExtensions.AffectsUnstableRate(result.HitObject, result.Type)
+                || beatmap.PracticeParts.PartAt(result.HitObject.StartTime) is not { Timing: true } part || !part.Contains(result.HitObject.StartTime))
+                return false;
+
+            var pass = timing_passes.GetValue(beatmap, _ => new TimingPass());
+            double time = result.HitObject.StartTime;
+            bool notBest = result.Type != result.Judgement.MaxResult;
+
+            pass.NotBest[result.HitObject] = notBest;
+
+            if (!notBest)
+                return false;
+
+            double from = Math.Max(pass.From, part.At - 1);
+            int notes = beatmap.HitObjects.Count(h => h.StartTime >= from && part.Contains(h.StartTime));
+            int offHere = pass.NotBest.Count(h => h.Value && h.Key.StartTime >= from && h.Key.StartTime <= time && part.Contains(h.Key.StartTime));
+
+            return offHere > PracticeSpots.AllowedNotBest(part.UsualNotBest, notes);
+        }
+
+        /// <summary>
+        /// A new pass through the parts for timing starts at a time: where a rewind landed. Hits before it don't count in the pass (<see cref="MissesTheBest"/>).
+        /// </summary>
+        public static void StartTimingPass(IBeatmap beatmap, double from) => timing_passes.GetValue(beatmap, _ => new TimingPass()).From = from;
+
+        /// <summary>
+        /// For each map that's played, which notes in parts for timing were last hit not the best there is, and where the latest pass started.
+        /// </summary>
+        private static readonly ConditionalWeakTable<IBeatmap, TimingPass> timing_passes = new ConditionalWeakTable<IBeatmap, TimingPass>();
+
+        private class TimingPass
+        {
+            public readonly Dictionary<HitObject, bool> NotBest = new Dictionary<HitObject, bool>();
+            public double From = double.MinValue;
+        }
 
         // Misses are undone by the rewind, so the run never fails.
         public bool PerformFail() => false;
@@ -551,7 +613,7 @@ namespace osu.Game.Rulesets.Mods
                 a => IgnoreDuringRewind(a), () => LetPressThrough(drawableRuleset), () => OnRewindSettled(drawableRuleset),
                 (missed, speed, landings) => FindLanding(togetherWith(missed), missed, speed, landings, staysDone), IsOnlyHeld, AnimationSeconds.Value * 1000, HoldSeconds.Value * 1000,
                 a => LaneOf(a, drawableRuleset), LaneOf, o => PlaceOf(o, drawableRuleset), EffortOf, CountStrayPresses, (a, time) => drawableRuleset.Playfield.TopLevelEntries.Any(e => IsFor(a, time, e.HitObject, e.Result)), CountHeldKeys, NormalNoteHoldLimit, () => Rewinds++, s => TopSpeed = s,
-                stuckSpots, RunUps, ComesBack, Speed, PlayedSpeed, SlowsDownWhenStuck && SpeedUpEasyParts.Value ? NotesBetweenMisses.Value : null);
+                stuckSpots, RunUps, ComesBack, Speed, PlayedSpeed, SlowsDownWhenStuck && SpeedUpEasyParts.Value ? NotesBetweenMisses.Value : null, BrokeARule);
 
             overlay.EarliestStart = time => EarliestStart?.Invoke(time) ?? double.NegativeInfinity;
             drawableRuleset.Overlays.Add(overlay);
@@ -585,6 +647,11 @@ namespace osu.Game.Rulesets.Mods
         /// Whether a result to rewind for is only a slip. Null if those always rewind too.
         /// </summary>
         private readonly Func<JudgementResult, bool>? isSlip;
+
+        /// <summary>
+        /// Whether a rewind for a result was for a rule about how keys are pressed (see <see cref="ModRewind.BrokeARule"/>).
+        /// </summary>
+        private readonly Func<JudgementResult, bool>? brokeARule;
 
         private readonly Slips? slips;
         private readonly RunUpChoice? runUps;
@@ -786,9 +853,9 @@ namespace osu.Game.Rulesets.Mods
         private double currentSpeed => stuckSpots?.Repeating == true && !resultsAreNext ? stuckSpots.Speed : mapSpeed?.Speed ?? 1;
 
         /// <summary>
-        /// For limits meant in real time.
+        /// For limits meant in real time, faster and slower alike (see <see cref="ModRewind.PlayedSpeed"/>).
         /// </summary>
-        private double realTime => Math.Max(1, speed.Value);
+        private double realTime => playedSpeed.Value;
 
         private static readonly Color4 rewind_colour = Color4Extensions.FromHex("3d7cff");
         private static readonly Color4 clean_pass_colour = Color4Extensions.FromHex("3dff8a");
@@ -805,15 +872,17 @@ namespace osu.Game.Rulesets.Mods
                              Func<TAction, int?> laneOfAction, Func<HitObject, int?> laneOfObject, Func<HitObject, (Vector2 centre, float radius)?> placeOf,
                              Func<HitObject, HitObject?, double> effortOf, bool countStrayPresses, Func<TAction, double, bool> isForSomething, bool countHeldKeys,
                              double normalNoteHoldLimit, Action rewound, Action<double?> topSpeedChanged, StuckSpots? stuckSpots, RunUpChoice? runUps, Bindable<ModRewind.ComingBack> comesBack,
-                             BindableDouble speed, BindableDouble playedSpeed, int? notesBetweenMisses)
+                             BindableDouble speed, BindableDouble playedSpeed, int? notesBetweenMisses, Func<JudgementResult, bool>? brokeARule = null)
         {
+            this.brokeARule = brokeARule;
             this.comesBack = comesBack;
             currentHold = holdLength;
             this.notesBetweenMisses = notesBetweenMisses;
             topLevelObjects = drawableRuleset.Objects.ToHashSet<HitObject>();
             notes = topLevelObjects.Select(o => isOnlyHeld(o) && o.NestedHitObjects.Count > 0 ? o.NestedHitObjects[0] : o).ToHashSet();
             beginnings = topLevelObjects.SelectMany(o => o.NestedHitObjects.Where(n => n.StartTime == o.StartTime).Prepend(o)).ToHashSet();
-            this.isSlip = isSlip;
+            // In a part chosen for the player's timing, a hit that isn't the best rewinds as a miss does, and it's never only a slip that plays on (see ModRewind.MissesTheBest).
+            this.isSlip = isSlip == null ? null : r => !ModRewind.MissesTheBest(drawableRuleset.Beatmap, r) && isSlip(r);
             slips = isSlip == null ? null : new Slips(topLevelObjects.Select(o => o.StartTime));
             firstNote = new FirstNote(topLevelObjects, stuckSpots?.RewindsBeforeSlowing ?? int.MaxValue);
             mapStart = topLevelObjects.Select(o => o.StartTime).DefaultIfEmpty(double.PositiveInfinity).Min();
@@ -824,7 +893,7 @@ namespace osu.Game.Rulesets.Mods
             this.speed = speed;
             this.playedSpeed = playedSpeed;
             this.drawableRuleset = drawableRuleset;
-            this.shouldRewind = shouldRewind;
+            this.shouldRewind = r => shouldRewind(r) || ModRewind.MissesTheBest(drawableRuleset.Beatmap, r);
             this.ignoreDuringRewind = ignoreDuringRewind;
             this.letPressThrough = letPressThrough;
             this.settled = settled;
@@ -918,6 +987,7 @@ namespace osu.Game.Rulesets.Mods
 
             string ruleset = drawableRuleset.Ruleset.ShortName;
             var everything = storage == null ? Array.Empty<string>() : PracticeHistory.AllLines(storage);
+            var playLines = new Lazy<List<string>>(() => everything.Where(l => l.StartsWith("{\"t\":\"play\"", StringComparison.Ordinal)).ToList());
 
             pause = new GetReadyPause(drawableRuleset.Objects.Select(o => o.StartTime), holdLength, PracticeHistory.LastPause(everything, ruleset));
 
@@ -941,24 +1011,43 @@ namespace osu.Game.Rulesets.Mods
 
             var parts = drawableRuleset.Beatmap.PracticeParts;
             var speedLines = PracticeHistory.SpeedLinesOf(everything, ruleset);
+
+            // Shapes of notes the player misses whatever the speed: slowing down for them doesn't help (ShapeCatalog.IsMissedAtAnySpeed).
+            var catalog = PracticeSpots.CATALOGS.TryGetValue(ruleset, out var learnt) ? learnt.catalog : null;
+            var playedAtAnySpeed = atAnySpeedIn(drawableRuleset.Beatmap, true);
+
+            Func<double, bool> atAnySpeedIn(IBeatmap beatmap, bool log = false)
+            {
+                if (catalog == null || catalog.Gain <= 0)
+                    return _ => false;
+
+                var shapes = ShapeCatalog.Of(beatmap, drawableRuleset.Ruleset.RulesetInfo.OnlineID);
+                var times = shapes.Where(n => catalog.IsMissedAtAnySpeed(n.Value)).Select(n => Math.Round(n.Key)).ToHashSet();
+
+                if (log && times.Count > 0)
+                    Logger.Log($"[start] missed at any speed: {times.Count} of {shapes.Count} notes, by their shapes; not slower there");
+
+                return time => times.Contains(Math.Round(time));
+            }
             var record = PracticeHistory.LinesOf(everything, parts.Select(p => p.Map).Append(map).Distinct().ToArray());
 
             if (parts.Count == 0)
             {
                 sharedNotes = findSharedNotes(everything, map, drawableRuleset.Beatmap.Metadata, ruleset, mods);
                 record = PracticeHistory.LinesOf(everything, sharedNotes.Keys.Append(map).ToArray());
-                mapSpeed = speedOf(map, MeasuredMapSpeed.NotesOf(drawableRuleset.Objects, effortOf), record, sharedNotes);
+                mapSpeed = speedOf(map, MeasuredMapSpeed.NotesOf(drawableRuleset.Objects, effortOf), record, sharedNotes, playedAtAnySpeed);
                 between = mapSpeed.NotesPerMiss;
             }
             else
             {
                 between = betweenMisses(drawableRuleset.Objects.Select(o => o.StartTime).Distinct().Order().ToArray());
-                mapSpeed = new PracticeMapSpeed(drawableRuleset.Objects.ToList<HitObject>(), between.Value, parts, speedOfSource, effortOf);
+                mapSpeed = new PracticeMapSpeed(drawableRuleset.Objects.ToList<HitObject>(), between.Value, parts, speedOfSource, effortOf, playedAtAnySpeed);
             }
 
             int betweenMisses(IReadOnlyList<double> starts) => MeasuredMapSpeed.NotesBetweenMisses(starts, notesBetweenMisses.Value, animationLength + holdLength + RunUp.LEAST_LEAD);
 
-            MeasuredMapSpeed speedOf(string hash, IReadOnlyList<(double time, double effort)> notes, IReadOnlyList<string> lines, IReadOnlyDictionary<string, SharedNotes> shared)
+            MeasuredMapSpeed speedOf(string hash, IReadOnlyList<(double time, double effort)> notes, IReadOnlyList<string> lines, IReadOnlyDictionary<string, SharedNotes> shared,
+                                     Func<double, bool> notesAtAnySpeed)
             {
                 int perMiss = betweenMisses(notes.Select(n => n.time).ToArray());
                 var earlier = PracticeHistory.LastPlays(lines, hash, ruleset, mods, shared);
@@ -967,9 +1056,11 @@ namespace osu.Game.Rulesets.Mods
                 var result = new MeasuredMapSpeed(notes, perMiss, PracticeHistory.LastKeptUp(lines, hash, ruleset, mods, perMiss), earlier, effort =>
                     expected = drawableRuleset.Mods.OfType<ModRewind>().FirstOrDefault()?.Acronym is string mod
                         ? PracticeHistory.ExpectedSpeed(speedLines, ruleset, mod, effort, ModUtils.CalculateRateWithMods(drawableRuleset.Mods), perMiss)
-                        : null)
+                        : null, atAnySpeed: notesAtAnySpeed)
                 {
                     Timing = new SteadyTiming(PracticeHistory.TimingOf(lines, ruleset, hash), PracticeHistory.TimingOf(speedLines, ruleset)),
+                    // The parts of a Practice map are there to be practised at the speed of the rest of their maps.
+                    NoSlowerAtHardNotes = parts.Count > 0,
                 };
 
                 Logger.Log($"[start] a miss in {perMiss} notes, {result.Estimate:P0} by {earlier.Count} earlier plays, {earlier.Count(p => p.OtherMods)} of them with other mods"
@@ -983,14 +1074,18 @@ namespace osu.Game.Rulesets.Mods
             {
                 try
                 {
-                    if (beatmaps?.QueryBeatmap(b => b.MD5Hash == hash) is BeatmapInfo info)
+                    // A map never played, nor any other version of its song, says no more about the player's speed than its parts do, and opening each takes long
+                    // (2026-12-18: 12 s for the 42 maps of an endless Practice map).
+                    if (beatmaps?.QueryBeatmap(b => b.MD5Hash == hash) is BeatmapInfo info
+                        && playLines.Value.Any(l => l.Contains(hash, StringComparison.Ordinal) || l.Contains(info.Metadata.Title, StringComparison.Ordinal)))
                     {
                         // Its own copies, as some mods keep what they did to a map.
                         var playable = beatmaps.GetWorkingBeatmap(info).GetPlayableBeatmap(drawableRuleset.Ruleset.RulesetInfo, drawableRuleset.Mods.Select(m => m.DeepClone()).ToArray());
                         var shared = findSharedNotes(everything, hash, info.Metadata, ruleset, mods);
 
                         Logger.Log($"[start] {info.Metadata.Title} [{info.DifficultyName}]:");
-                        return speedOf(hash, MeasuredMapSpeed.NotesOf(playable.HitObjects, effortOf), shared.Count == 0 ? record : PracticeHistory.LinesOf(everything, shared.Keys.Append(hash).ToArray()), shared);
+                        return speedOf(hash, MeasuredMapSpeed.NotesOf(playable.HitObjects, effortOf), shared.Count == 0 ? record : PracticeHistory.LinesOf(everything, shared.Keys.Append(hash).ToArray()), shared,
+                            atAnySpeedIn(playable));
                     }
                 }
                 catch (Exception e)
@@ -1003,7 +1098,7 @@ namespace osu.Game.Rulesets.Mods
                                             .Select(n => (n, part: parts.PartAt(n.time)!)).Where(n => n.part.Map == hash).Select(n => (time: n.n.time - n.part.Shift, n.n.effort))
                                             .GroupBy(n => Math.Round(n.time)).Select(g => g.First()).OrderBy(n => n.time).ToArray();
 
-                return speedOf(hash, notes, record, new Dictionary<string, SharedNotes>());
+                return speedOf(hash, notes, record, new Dictionary<string, SharedNotes>(), time => playedAtAnySpeed(time + parts.First(p => p.Map == hash).Shift));
             }
 
             if (stuckSpots != null)
@@ -1011,6 +1106,7 @@ namespace osu.Game.Rulesets.Mods
                 var unfinished = PracticeHistory.UnfinishedSpots(record, map, ruleset, mods, sharedNotes, parts);
 
                 stuckSpots.IsHardPlace = mapSpeed.IsHardPlace;
+                stuckSpots.IsMissedAtAnySpeed = playedAtAnySpeed;
                 stuckSpots.IsUnfinishedPlace = time => unfinished.Any(s => time >= s.start && time <= s.end);
                 stuckSpots.IsForLater = new SpotWays(PracticeHistory.SpotsOf(record, map, ruleset, mods, sharedNotes, parts)).ComesBackLater;
 
@@ -1124,6 +1220,10 @@ namespace osu.Game.Rulesets.Mods
         {
             bool firstTry = false;
 
+            // Told now, from the presses up to this moment (see MissCauses). Only misses have one in the record of first tries.
+            // A hit that isn't the best in a part for timing (MissesTheBest) is missed for its timing.
+            string? cause = result.IsHit ? ModRewind.MissesTheBest(drawableRuleset.Beatmap, result) ? "timing" : null : drawableRuleset.CauseOf(result);
+
             if (!mapIsOver && !drawableRuleset.HasReplayLoaded.Value && storage != null)
             {
                 if (practiceLog == null)
@@ -1142,7 +1242,7 @@ namespace osu.Game.Rulesets.Mods
                     }
                 }
 
-                firstTry = practiceLog.Tried(result, speed.Value, stuckSpots?.Repeating == true);
+                firstTry = practiceLog.Tried(result, speed.Value, stuckSpots?.Repeating == true, cause);
 
                 if (firstTry && HitEventExtensions.AffectsUnstableRate(result.HitObject, result.Type))
                     mapSpeed?.Timed(result.HitObject.StartTime, result.TimeOffset / speed.Value);
@@ -1171,7 +1271,7 @@ namespace osu.Game.Rulesets.Mods
             }
 
             rewindFor(result.HitObject.StartTime, $"{result.Type} on {describe(result.HitObject)}, judged at {result.TimeAbsolute:N0} ({result.TimeOffset:+0;-0;0} ms)", firstTry, isSlip?.Invoke(result) == true,
-                beginnings.Contains(result.HitObject));
+                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), brokeARule?.Invoke(result) == true);
         }
 
         /// <summary>
@@ -1201,7 +1301,9 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="firstTry">Whether this was the first try at it in this play.</param>
         /// <param name="slip">Whether every note was hit, so it only rewinds if it happens again.</param>
         /// <param name="isBeginning">Whether it's a note, or where a long one begins, and not something on the way or a press for nothing.</param>
-        private void rewindFor(double missedTime, string reason, bool firstTry, bool slip, bool isBeginning = false)
+        /// <param name="cause">Why it went wrong, for the record (see <see cref="MissCauses"/>).</param>
+        /// <param name="byRule">Whether it was for a rule about how keys are pressed, not a note missed: it rewinds the same, but the speed stays (see <see cref="ModRewind.BrokeARule"/>).</param>
+        private void rewindFor(double missedTime, string reason, bool firstTry, bool slip, bool isBeginning = false, string? cause = null, bool byRule = false)
         {
             if (mapIsOver && (stuckSpots?.Repeating != true || resultsAreNext))
                 return;
@@ -1218,12 +1320,12 @@ namespace osu.Game.Rulesets.Mods
                 slips?.Missed(missedTime);
             else if (slips?.IsAgain(missedTime, wasRepeating ? stuckSpots!.Spot.start : findLanding(missedTime, currentSpeed, Array.Empty<double>())) == false)
             {
-                // It says as much about the player's speed, also if there's nothing to practise.
-                if (!wasRepeating)
+                // It says as much about the player's speed, also if there's nothing to practise. Not a rule about how keys are pressed.
+                if (!wasRepeating && !byRule)
                     mapSpeed?.Missed(missedTime, false);
 
                 Logger.Log($"[slip] {fromTime:N0}: {reason}, playing on");
-                practiceLog?.Slipped(fromTime, missedTime, speed.Value, firstTry, wasRepeating);
+                practiceLog?.Slipped(fromTime, missedTime, speed.Value, firstTry, wasRepeating, cause, byRule);
                 updateTopSpeed();
                 return;
             }
@@ -1231,9 +1333,10 @@ namespace osu.Game.Rulesets.Mods
             bool onlyFirstNote = firstNote.Missed(noteTime);
 
             // A spot goes slower than the map and back up to the map's speed, whether that's 80% or 140%.
-            double? target = stuckSpots?.Missed(missedTime, speed.Value, mapSpeed?.SpeedFor(missedTime), fromTime, !onlyFirstNote);
+            // A rule about how keys are pressed is practised again at the same speed: slowing down doesn't help it.
+            double? target = stuckSpots?.Missed(missedTime, speed.Value, mapSpeed?.SpeedFor(missedTime), fromTime, !onlyFirstNote && !byRule);
 
-            if (!wasRepeating && !onlyFirstNote)
+            if (!wasRepeating && !onlyFirstNote && !byRule)
                 mapSpeed?.Missed(missedTime);
 
             if (target == null)
@@ -1251,11 +1354,12 @@ namespace osu.Game.Rulesets.Mods
 
             landing = Math.Max(target.Value, gameplayClock.StartTime);
             landings.Add(landing);
+            ModRewind.StartTimingPass(drawableRuleset.Beatmap, landing);
             stuckSpots?.Landed(landing);
             slips?.WentBack(fromTime, landing);
             firstNote.Landed(landing);
             int? aim = runUps?.ChosenFor(missedTime);
-            Logger.Log($"[rewind] {fromTime:N0} -> {landing:N0}: {reason}" + (aim == null ? string.Empty : $", {aim} notes back") + (onlyFirstNote ? ", the first note after a rewind" : string.Empty) + (stuckSpots?.Repeating == true ? $", next pass at {stuckSpots.Description}" : mapSpeed != null ? $", {speed.Value:P0} -> {currentSpeed:P0}" : string.Empty));
+            Logger.Log($"[rewind] {fromTime:N0} -> {landing:N0}: {reason}" + (aim == null ? string.Empty : $", {aim} notes back") + (onlyFirstNote ? ", the first note after a rewind" : string.Empty) + (byRule ? ", the speed stays" : string.Empty) + (stuckSpots?.Repeating == true ? $", next pass at {stuckSpots.Description}" : mapSpeed != null ? $", {speed.Value:P0} -> {currentSpeed:P0}" : string.Empty));
 
             wentBack(firstNote.StartOf(noteTime));
 
@@ -1263,7 +1367,7 @@ namespace osu.Game.Rulesets.Mods
             if (!mapIsOver)
                 rewound();
 
-            practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim);
+            practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule);
 
             if (stuckSpots?.Repeating == true && !wasRepeating)
                 practiceLog?.Stuck(stuckSpots.Spot.start, stuckSpots.Spot.end, stuckSpots.Speed, stuckSpots.HalfCleanSpeed, stuckSpots.FullSpeed, stuckSpots.ForLater);
@@ -1686,7 +1790,7 @@ namespace osu.Game.Rulesets.Mods
                 pendingPress = null;
 
                 if (phase == Phase.Idle)
-                    rewindFor(press.time, $"stray press in column {press.lane + 1} at {press.time:N0}", practiceLog?.IsNew(press.time) == true, true);
+                    rewindFor(press.time, $"stray press in column {press.lane + 1} at {press.time:N0}", practiceLog?.IsNew(press.time) == true, true, cause: MissCauses.WRONG, byRule: true);
             }
 
             // A pause may end with a key let go of where gameplay doesn't see it, so start afresh after one.
@@ -1702,7 +1806,8 @@ namespace osu.Game.Rulesets.Mods
                     if (now > held.letGoBy && duringPlay(now))
                     {
                         heldKeys.Remove(lane);
-                        rewindFor(held.pressed, $"key in column {lane + 1} pressed at {held.pressed:N0} still down past {held.letGoBy:N0}", practiceLog?.IsNew(held.pressed) == true, true);
+                        rewindFor(held.pressed, $"key in column {lane + 1} pressed at {held.pressed:N0} still down past {held.letGoBy:N0}", practiceLog?.IsNew(held.pressed) == true, true,
+                            cause: MissCauses.TIMING, byRule: true);
                         break;
                     }
                 }

@@ -38,8 +38,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="speedOf">The speed of a map that parts are from, given its hash. It has all of that map's notes, at the times they're at there.</param>
         /// <param name="effortOf">How much effort an object takes, given the one before it.</param>
         public PracticeMapSpeed(IReadOnlyList<HitObject> objects, int notesBetweenMisses, IReadOnlyList<PracticePart> parts, Func<string, MeasuredMapSpeed> speedOf,
-                                Func<HitObject, HitObject?, double>? effortOf = null)
-            : base(objects, notesBetweenMisses, effortOf: effortOf, practiceParts: parts)
+                                Func<HitObject, HitObject?, double>? effortOf = null, Func<double, bool>? atAnySpeed = null)
+            : base(objects, notesBetweenMisses, effortOf: effortOf, practiceParts: parts, atAnySpeed: atAnySpeed)
         {
             this.parts = parts.OrderBy(p => p.At).ToArray();
 

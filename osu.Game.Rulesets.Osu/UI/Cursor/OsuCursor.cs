@@ -3,6 +3,7 @@
 
 #nullable disable
 
+using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Extensions.Color4Extensions;
@@ -107,7 +108,9 @@ namespace osu.Game.Rulesets.Osu.UI.Cursor
             if (autoCursorScale.Value && state != null)
             {
                 // if we have a beatmap available, let's get its circle size to figure out an automatic cursor scale modifier.
-                scale *= GetScaleForCircleSize(state.Beatmap.Difficulty.CircleSize);
+                // In all modes the map is every mode's: osu!'s part has a circle size of its own (a mania map's is its number of keys, which made the cursor small).
+                var osuPart = state.Beatmap.ModeBeatmaps.FirstOrDefault(m => (m.PlaysIn ?? m.BeatmapInfo.Ruleset).OnlineID == 0);
+                scale *= GetScaleForCircleSize(osuPart?.Difficulty.CircleSize ?? state.Beatmap.Difficulty.CircleSize);
             }
 
             return scale;

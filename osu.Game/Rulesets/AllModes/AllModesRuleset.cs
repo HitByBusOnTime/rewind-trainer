@@ -34,11 +34,21 @@ namespace osu.Game.Rulesets.AllModes
     {
         public const string SHORT_NAME = "allmodes";
 
-        public override string Description => "all modes";
+        /// <summary>
+        /// What it's called, also in the Practice difficulty's name (2026-12-19: "name it all the gamemodes not all the modes").
+        /// </summary>
+        public const string NAME = "all the gamemodes";
+
+        /// <summary>
+        /// What it was called before, as the plays in the practice record still say.
+        /// </summary>
+        public const string OLD_NAME = "all modes";
+
+        public override string Description => NAME;
 
         public override string ShortName => SHORT_NAME;
 
-        public override string PlayingVerb => "Practising every mode";
+        public override string PlayingVerb => "Practising all the gamemodes";
 
         public override string RulesetAPIVersionSupported => CURRENT_RULESET_API_VERSION;
 
@@ -85,16 +95,19 @@ namespace osu.Game.Rulesets.AllModes
             if (playable_modes.TryGetValue(beatmap, out var known))
                 return known;
 
-            var result = beatmap.ModeBeatmaps.Select(map =>
+            var keys = KeysOf(beatmap);
+
+            var result = beatmap.ModeBeatmaps.Select((map, index) =>
             {
                 var info = ModeOf(map);
                 var ruleset = info.CreateInstance();
-                var modeMods = (mods ?? Array.Empty<Mod>()).OfType<IHasModeMods>().SelectMany(m => m.ModsFor(ruleset)).ToArray();
+                string key = keys[index];
+                var modeMods = (mods ?? Array.Empty<Mod>()).OfType<IHasModeMods>().SelectMany(m => m.ModsFor(ruleset, key)).ToArray();
 
-                // Named as the map, apart for each mode, so each mode's practice record is its own.
-                map.BeatmapInfo.MD5Hash = $"{beatmap.BeatmapInfo.MD5Hash}-{ruleset.ShortName}";
+                // Named as the map, apart for each mode (and each key layout), so each one's practice record is its own.
+                map.BeatmapInfo.MD5Hash = $"{beatmap.BeatmapInfo.MD5Hash}-{key}";
                 map.BeatmapInfo.Metadata = beatmap.BeatmapInfo.Metadata;
-                map.BeatmapInfo.DifficultyName = $"{beatmap.BeatmapInfo.DifficultyName} ({ruleset.Description})";
+                map.BeatmapInfo.DifficultyName = $"{beatmap.BeatmapInfo.DifficultyName} ({ruleset.Description}{(key == ruleset.ShortName ? string.Empty : $" {LayoutOf(map)}")})";
 
                 return (ruleset, new FlatWorkingBeatmap(map).GetPlayableBeatmap(info, modeMods), modeMods);
             }).ToList();
@@ -102,6 +115,20 @@ namespace osu.Game.Rulesets.AllModes
             playable_modes.AddOrUpdate(beatmap, result);
             return result;
         }
+
+        /// <summary>
+        /// The name of each of a map's <see cref="IBeatmap.ModeBeatmaps"/>: its mode's short name, and where a mode has more than one (mania's key layouts) the keys too, like "mania7K".
+        /// </summary>
+        public static IReadOnlyList<string> KeysOf(IBeatmap beatmap)
+        {
+            var modes = beatmap.ModeBeatmaps.Select(m => ModeOf(m).ShortName).ToList();
+            return beatmap.ModeBeatmaps.Select((map, i) => modes.Count(m => m == modes[i]) > 1 ? modes[i] + LayoutOf(map) : modes[i]).ToList();
+        }
+
+        /// <summary>
+        /// A mania map's keys, like "7K": its circle size is its number of keys.
+        /// </summary>
+        public static string LayoutOf(IBeatmap map) => $"{(int)Math.Round(map.Difficulty.CircleSize)}K";
 
         private static IReadOnlyList<Ruleset>? modes;
 
@@ -174,7 +201,7 @@ namespace osu.Game.Rulesets.AllModes
                     Breaks = original.Breaks,
                     PlaysIn = target,
                 };
-                map.HitObjects.AddRange(placed(own == 3 && target.OnlineID != 3 ? oneAtATime(objects.Select(asTap), target) : objects, original, target, map.Difficulty));
+                map.HitObjects.AddRange(placed(own == 3 && target.OnlineID != 3 ? oneAtATime(asTaps(objects, original), target) : objects, original, target, map.Difficulty));
                 return map;
             }).ToList();
         }
@@ -258,6 +285,53 @@ namespace osu.Game.Rulesets.AllModes
 
             return result;
         }
+
+        /// <summary>
+        /// Mania long notes in another mode. One alone, a beat long at least with nothing else starting until it ends, stays long: up to a measure a slider
+        /// (a drum roll in taiko, a juice stream in catch), going back and forth when it's too long for one pass; longer a spinner, a drum swell or a banana shower.
+        /// The others become notes to hit where they start, as those can't be played along with other notes.
+        /// </summary>
+        private static IEnumerable<HitObject> asTaps(IEnumerable<HitObject> objects, IBeatmap original)
+        {
+            var all = objects.ToList();
+            double[] starts = all.Select(h => h.StartTime).ToArray();
+
+            return all.Select(h => h is IHasDuration && h.GetEndTime() - h.StartTime >= original.ControlPointInfo.TimingPointAt(h.StartTime).BeatLength
+                                                     && starts.Count(t => t >= h.StartTime && t <= h.GetEndTime()) == 1
+                ? asSlider(h, original)
+                : asTap(h));
+        }
+
+        private static HitObject asSlider(HitObject hitObject, IBeatmap original)
+        {
+            var timing = original.ControlPointInfo.TimingPointAt(hitObject.StartTime);
+            double duration = hitObject.GetEndTime() - hitObject.StartTime;
+
+            if (hitObject is not ConvertHitObject hold || duration > timing.BeatLength * timing.TimeSignature.Numerator)
+                return hitObject;
+
+            // How fast it'll move, in osu! pixels a millisecond, and as long a pass as fits well in the playfield: going back as often as it takes.
+            double velocity = 100 * original.Difficulty.SliderMultiplier / timing.BeatLength;
+            int spans = Math.Max(1, (int)Math.Ceiling(duration * velocity / longest_slider_pass));
+            double length = duration * velocity / spans;
+
+            return new ConvertSlider
+            {
+                StartTime = hold.StartTime,
+                Position = hold.Position,
+                NewCombo = hold.NewCombo,
+                Samples = hold.Samples,
+                // Towards the middle, so it stays in the playfield.
+                Path = new SliderPath(PathType.LINEAR, new[] { Vector2.Zero, new Vector2(hold.Position.X > 256 ? -(float)length : (float)length, 0) }, length),
+                RepeatCount = spans - 1,
+                NodeSamples = Enumerable.Range(0, spans + 1).Select(_ => (IList<HitSampleInfo>)hold.Samples.ToList()).ToList(),
+            };
+        }
+
+        /// <summary>
+        /// The longest pass of a slider made from a mania long note, in osu! pixels: about half the playfield's height.
+        /// </summary>
+        private const double longest_slider_pass = 200;
 
         private static HitObject asTap(HitObject hitObject)
         {
@@ -477,6 +551,35 @@ namespace osu.Game.Rulesets.AllModes
             lastFrameTime = Time.Current;
         }
 
-        public override void ApplyBeatmap(IBeatmap beatmap) => base.ApplyBeatmap(AllModesRuleset.PlayableObjectsOf(beatmap, null));
+        /// <summary>
+        /// The slowest drain of one mode played alone.
+        /// </summary>
+        private double? oneMode;
+
+        // A map played through in each mode has every mode's notes at the same times of the song, but only one mode's are played at a time:
+        // from all of them together it drained four times too fast, and the screen went red with no miss (2026-12-18).
+        public override void ApplyBeatmap(IBeatmap beatmap)
+        {
+            oneMode = null;
+
+            if (beatmap.ModeBeatmaps.Count > 0)
+            {
+                double slowest = double.MaxValue;
+
+                foreach (var mode in AllModesRuleset.PlayableModes(beatmap, null))
+                {
+                    var alone = new Beatmap<HitObject> { BeatmapInfo = beatmap.BeatmapInfo, ControlPointInfo = beatmap.ControlPointInfo, Difficulty = beatmap.Difficulty, Breaks = beatmap.Breaks };
+                    alone.HitObjects.AddRange(mode.playable.HitObjects);
+                    base.ApplyBeatmap(alone);
+                    slowest = Math.Min(slowest, DrainRate);
+                }
+
+                oneMode = slowest;
+            }
+
+            base.ApplyBeatmap(AllModesRuleset.PlayableObjectsOf(beatmap, null));
+        }
+
+        protected override double ComputeDrainRate() => Math.Min(base.ComputeDrainRate(), oneMode ?? double.MaxValue);
     }
 }

@@ -21,6 +21,7 @@ using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.UI;
 using osu.Game.Rulesets.UI.Scrolling;
+using osu.Game.Rulesets.UI.Scrolling.Algorithms;
 using osu.Game.Scoring;
 using osu.Game.Screens.Play;
 
@@ -82,8 +83,11 @@ namespace osu.Game.Rulesets.AllModes
             }
 
             Modes = modes;
+            keys = AllModesRuleset.KeysOf(beatmap);
+            names = NamesOf(beatmap);
             laps = beatmap.ModeBeatmaps.Count > 1 && beatmap.ModeBeatmaps.All(m => m.PlaysIn != null);
             turns = laps ? new[] { (double.NegativeInfinity, 0) } : Turns(parts);
+            doneBefore = turns.Select(t => parts.Where(p => p.end <= t.from).Select(p => p.end).DefaultIfEmpty(t.from).Max()).ToArray();
             judged = new int[modes.Count];
             expected = playableMaps.Select(m => m.HitObjects.Sum(resultsOf)).ToArray();
 
@@ -142,6 +146,32 @@ namespace osu.Game.Rulesets.AllModes
         private readonly Container modesLayer;
         private readonly List<IBeatmap> playableMaps = new List<IBeatmap>();
 
+        /// <summary>
+        /// Which of the map's modes each of <see cref="Modes"/> is (<see cref="AllModesRuleset.KeysOf"/>).
+        /// </summary>
+        private readonly IReadOnlyList<string> keys;
+
+        /// <summary>
+        /// What's shown when each of <see cref="Modes"/> takes over.
+        /// </summary>
+        private readonly IReadOnlyList<string> names;
+
+        /// <summary>
+        /// What's shown when each of a map's modes takes over: the mode's name, with the keys for mania ("osu!mania 7K"), and only the keys ("7K") in a map of
+        /// one mode's key layouts. Mania says its keys also where it has only one layout (2026-12-19: "in the practice map from all modes gamemode dose make it show K on
+        /// mania maps as well").
+        /// </summary>
+        public static IReadOnlyList<string> NamesOf(IBeatmap beatmap)
+        {
+            var keys = AllModesRuleset.KeysOf(beatmap);
+            var modes = beatmap.ModeBeatmaps.Select(AllModesRuleset.ModeOf).ToList();
+            bool oneMode = modes.Select(m => m.ShortName).Distinct().Count() == 1;
+
+            return beatmap.ModeBeatmaps.Select((map, i) => keys[i] == modes[i].ShortName && modes[i].ShortName != "mania" ? modes[i].CreateInstance().Description
+                : oneMode ? AllModesRuleset.LayoutOf(map)
+                : $"{modes[i].CreateInstance().Description} {AllModesRuleset.LayoutOf(map)}").ToList();
+        }
+
         [BackgroundDependencyLoader]
         private void load(IBindable<WorkingBeatmap> working)
         {
@@ -159,7 +189,9 @@ namespace osu.Game.Rulesets.AllModes
                     containers[i].IsPlaying = i == p.NewValue;
 
                 foreach (var mod in Mods.OfType<IHasModeMods>())
-                    mod.Playing(Modes.ElementAtOrDefault(p.NewValue)?.Ruleset.ShortName ?? string.Empty);
+                    mod.Playing(keys.ElementAtOrDefault(p.NewValue) ?? string.Empty);
+
+                scrollingInfo.Follow((Modes.ElementAtOrDefault(p.NewValue) as IDrawableScrollingRuleset)?.ScrollingInfo);
             }, true);
         }
 
@@ -182,6 +214,11 @@ namespace osu.Game.Rulesets.AllModes
 
         private int furthestTurn;
 
+        /// <summary>
+        /// For each turn, where the part before it is over.
+        /// </summary>
+        private readonly double[] doneBefore;
+
         // The Practice map's parts take turns in their modes. Going on into a part of another mode, the song stops for a measure with the mode's name shown, as between laps:
         // only the first time it gets there, not when a rewind went back over it.
         private void updateTurns()
@@ -189,7 +226,12 @@ namespace osu.Game.Rulesets.AllModes
             double now = gameplayClock.CurrentTime;
             int turn = turns.Count(t => t.from <= now) - 1;
 
-            Playing.Value = ModeAt(turns, now);
+            // Once it took over, the new keys stay where nothing of the part before is left. Stopping the song to say their name puts its time back where the music is,
+            // a little before what was shown, so the last layout came back for the whole measure (2026-12-19: "its still spases when it changes K, i can see bouth 4K and 7K").
+            if (turn == furthestTurn - 1 && now >= doneBefore[furthestTurn])
+                turn = furthestTurn;
+
+            Playing.Value = turns[Math.Max(turn, 0)].mode;
 
             // The game refuses a jump of more than half a second while play is frame-stable: a mode left behind by one stood still while the song played on.
             var playing = Modes[Playing.Value];
@@ -227,7 +269,7 @@ namespace osu.Game.Rulesets.AllModes
         {
             Debug.Assert(clockContainer != null);
 
-            modeName.Text = Modes[mode].Ruleset.Description;
+            modeName.Text = names[mode];
             modeName.FadeIn(100);
 
             Scheduler.AddDelayed(() =>
@@ -348,6 +390,38 @@ namespace osu.Game.Rulesets.AllModes
             => turns.Count == 0 ? 0 : turns.LastOrDefault(t => time >= t.from, turns[0]).mode;
 
         public override IAdjustableAudioComponent Audio => audio;
+
+        /// <summary>
+        /// How the mode that plays now scrolls, for what's shown around its playfield (mania's combo counter, in the mania map of every key layout).
+        /// </summary>
+        public IScrollingInfo ScrollingInfo => scrollingInfo;
+
+        private readonly PlayingScrollingInfo scrollingInfo = new PlayingScrollingInfo();
+
+        private sealed class PlayingScrollingInfo : IScrollingInfo
+        {
+            private readonly Bindable<ScrollingDirection> direction = new Bindable<ScrollingDirection>();
+            private readonly BindableDouble timeRange = new BindableDouble(1000);
+            private readonly Bindable<IScrollAlgorithm> algorithm = new Bindable<IScrollAlgorithm>(new osu.Game.Rulesets.UI.Scrolling.Algorithms.ConstantScrollAlgorithm());
+
+            public IBindable<ScrollingDirection> Direction => direction;
+            public IBindable<double> TimeRange => timeRange;
+            public IBindable<IScrollAlgorithm> Algorithm => algorithm;
+
+            public void Follow(IScrollingInfo? info)
+            {
+                direction.UnbindBindings();
+                timeRange.UnbindBindings();
+                algorithm.UnbindBindings();
+
+                if (info == null)
+                    return;
+
+                ((IBindable<ScrollingDirection>)direction).BindTo(info.Direction);
+                ((IBindable<double>)timeRange).BindTo(info.TimeRange);
+                ((IBindable<IScrollAlgorithm>)algorithm).BindTo(info.Algorithm);
+            }
+        }
 
         public override Playfield Playfield => playfield;
 

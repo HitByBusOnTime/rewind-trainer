@@ -77,8 +77,10 @@ namespace osu.Game.Beatmaps
             if (ruleset.ShortName == Rulesets.AllModes.AllModesRuleset.SHORT_NAME)
                 return beatmap.Ruleset.OnlineID is >= 0 and <= 3 && (beatmap as BeatmapInfo)?.BeatmapSet?.ID != Database.PracticeMapUpdater.SET_ID;
 
+            // Not the osu! Practice map: it's made of the player's osu! mistakes, and each mode has its own made of its own (2026-12-19: "why are there 2 maps
+            // for practice on mania").
             if (allowConversion && beatmap.Ruleset.OnlineID == 0 && ruleset.OnlineID != 0)
-                return true;
+                return (beatmap as BeatmapInfo)?.BeatmapSet?.ID != Database.PracticeMapUpdater.SET_ID;
 
             return false;
         }

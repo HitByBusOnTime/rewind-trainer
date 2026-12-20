@@ -1,0 +1,189 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Newtonsoft.Json;
+using NUnit.Framework;
+using osu.Framework.Allocation;
+using osu.Framework.Extensions;
+using osu.Framework.Platform;
+using osu.Framework.Testing;
+using osu.Game.Beatmaps;
+using osu.Game.Database;
+using osu.Game.Rulesets.AllModes;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Osu.Scoring;
+using osu.Game.Rulesets.Scoring;
+using osu.Game.Tests.Beatmaps.IO;
+using osu.Game.Tests.Visual;
+
+namespace osu.Game.Tests.Database
+{
+    /// <summary>
+    /// The Practice maps have the places where the player's timing is off after the parts for misses, in what's left of their length
+    /// (2026-12-20, "do all of them" to "Accuracy, not only misses. Getting good also means turning 100s into 300s").
+    /// </summary>
+    [HeadlessTest]
+    public partial class PracticeMapTimingTests : OsuTestScene
+    {
+        [Resolved]
+        private BeatmapManager beatmaps { get; set; } = null!;
+
+        private BeatmapSetInfo importedSet = null!;
+        private PracticeMapUpdater updater = null!;
+
+        private BeatmapInfo source => importedSet.Beatmaps.First(b => b.Ruleset.OnlineID == 0);
+
+        [BackgroundDependencyLoader]
+        private void load(OsuGameBase osu)
+        {
+            importedSet = BeatmapImportHelper.LoadOszIntoOsu(osu).GetResultSafely();
+        }
+
+        private BeatmapSetInfo? practice => Realm.Run(r =>
+        {
+            r.Refresh();
+            return r.Find<BeatmapSetInfo>(PracticeMapUpdater.SET_ID)?.Detach();
+        });
+
+        private IBeatmap inOsu => beatmaps.GetWorkingBeatmap(practice!.Beatmaps.Single(b => b.Ruleset.OnlineID == 0), true).Beatmap;
+
+        private IBeatmap osuOfEveryMode => ((Beatmap)beatmaps.GetWorkingBeatmap(practice!.Beatmaps.Single(b => b.Ruleset.ShortName == AllModesRuleset.SHORT_NAME), true).Beatmap)
+                                           .ModeBeatmaps.Single(m => m.BeatmapInfo.Ruleset.OnlineID == 0);
+
+        private double[] notes => beatmaps.GetWorkingBeatmap(source).Beatmap.HitObjects.Select(o => o.StartTime).ToArray();
+
+        /// <summary>
+        /// The notes hit late at every first try: far from the notes the player gets stuck at (40 and 100).
+        /// </summary>
+        private static readonly int[] hit_late = Enumerable.Range(150, 6).ToArray();
+
+        private void update()
+        {
+            Task update = null!;
+            AddStep("update", () => update = Task.Run(() => updater.Update()));
+            AddUntilStep("updated", () => update.IsCompleted);
+            AddAssert("without an error", () => update.Exception, () => Is.Null);
+        }
+
+        private void start() => AddStep("nothing played yet", () =>
+        {
+            LocalStorage.Delete(PracticeLog.FILENAME);
+            LocalStorage.Delete(PracticeLog.NOTES_FILENAME);
+            Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+            Add(updater = new PracticeMapUpdater { Endless = false });
+        });
+
+        private int playedDays;
+
+        private static void append(Storage storage, string file, StringBuilder text)
+        {
+            using (var stream = storage.GetStream(file, FileAccess.Write, FileMode.Append))
+                stream.Write(Encoding.UTF8.GetBytes(text.ToString()));
+        }
+
+        /// <summary>
+        /// A play on a day of its own, stuck at notes 40 and 100 and with the notes of <see cref="hit_late"/> hit late, 100s, at the first try. The others are 300s.
+        /// </summary>
+        private void play() => AddStep("play it, stuck twice and late at some notes", () =>
+        {
+            double[] starts = notes;
+            string id = Guid.NewGuid().ToString("N")[..12];
+            var text = new StringBuilder();
+            var windows = new OsuHitWindows();
+            windows.SetDifficulty(source.Difficulty.OverallDifficulty);
+            double late = (windows.WindowFor(HitResult.Great) + windows.WindowFor(HitResult.Ok)) / 2;
+
+            void add(object line) => text.AppendLine(JsonConvert.SerializeObject(line));
+
+            add(new
+            {
+                t = "play", v = 15, id, at = DateTimeOffset.UtcNow.AddDays(++playedDays - 1000), ruleset = "osu", mod = "RO", mods = new object[] { new { acronym = "RO" } },
+                map = source.MD5Hash, title = "song [hard]", stars = source.StarRating, start = starts[0], end = starts[^1], speedsUp = true
+            });
+
+            foreach (int note in new[] { 40, 100 })
+            {
+                add(new { t = "rewind", id, missed = starts[note + 4], speed = 1, hit = 4 });
+                add(new { t = "section", id, start = starts[note], end = starts[note + 8] + 1 });
+                add(new { t = "clean", id, from = starts[note], speed = 1, next = (double?)null });
+            }
+
+            add(new { t = "end", id, reached = starts[^1], finished = true });
+            append(LocalStorage, PracticeLog.FILENAME, text);
+
+            bool missed(int i) => i == 44 || i == 104;
+
+            var tries = Enumerable.Range(0, starts.Length).Select(i => new object?[] { starts[i], missed(i) ? null : hit_late.Contains(i) ? late : 0, missed(i) ? 1 : 0, 1 }).ToArray();
+            text.Clear();
+            add(new { t = "notes", id, ruleset = "osu", objects = Array.Empty<object>(), tries });
+            append(LocalStorage, PracticeLog.NOTES_FILENAME, text);
+        });
+
+        /// <summary>
+        /// A play that took a millisecond for a millisecond of its song, so the Practice map is as short as can be: only one part fits.
+        /// </summary>
+        private void playQuickly() => AddStep("a quick play without a miss", () =>
+        {
+            double[] starts = notes;
+            string id = Guid.NewGuid().ToString("N")[..12];
+            var text = new StringBuilder();
+
+            void add(object line) => text.AppendLine(JsonConvert.SerializeObject(line));
+
+            add(new
+            {
+                t = "play", v = 15, id, at = DateTimeOffset.UtcNow.AddDays(++playedDays - 1000), ruleset = "osu", mod = "RO", mods = new object[] { new { acronym = "RO" } },
+                map = source.MD5Hash, title = "song [hard]", stars = source.StarRating, start = starts[0], end = starts[^1], speedsUp = true
+            });
+            add(new { t = "end", id, reached = starts[0] + 1, finished = true, real = 0.001 });
+            append(LocalStorage, PracticeLog.FILENAME, text);
+        });
+
+        private static bool overlap(PracticePart a, PracticePart b) => a.Map == b.Map && a.Start <= b.End && a.End >= b.Start;
+
+        /// <summary>
+        /// The parts for misses, and after them a part for timing where the notes were hit late: in osu!'s own map and in the map of every mode.
+        /// </summary>
+        [Test]
+        public void TestTimingPartsAfterThePartsForMisses()
+        {
+            start();
+            play();
+            play();
+            play();
+            update();
+
+            AddAssert("both parts for misses", () => inOsu.PracticeParts.Count(p => !p.Timing), () => Is.EqualTo(2));
+            AddAssert("and one for timing", () => inOsu.PracticeParts.Count(p => p.Timing), () => Is.EqualTo(1));
+            AddAssert("where the notes were hit late", () =>
+            {
+                var part = inOsu.PracticeParts.Single(p => p.Timing);
+                return hit_late.Select(i => notes[i]).Count(t => t >= part.Start && t <= part.End);
+            }, () => Is.GreaterThan(0));
+            AddAssert("not where a part for misses is", () => inOsu.PracticeParts.Where(p => p.Timing).Any(t => inOsu.PracticeParts.Where(p => !p.Timing).Any(m => overlap(t, m))), () => Is.False);
+            AddAssert("also in the map of every mode", () => osuOfEveryMode.PracticeParts.Select(p => p.Timing).Order(), () => Is.EqualTo(new[] { false, false, true }));
+        }
+
+        /// <summary>
+        /// The parts for misses come first: in a map with room for only one, that's one for misses.
+        /// </summary>
+        [Test]
+        public void TestTimingWaitsForRoom()
+        {
+            start();
+            playQuickly();
+            play();
+            play();
+            play();
+            update();
+
+            AddAssert("one part", () => inOsu.PracticeParts.Count, () => Is.EqualTo(1));
+            AddAssert("for misses", () => inOsu.PracticeParts.Single().Timing, () => Is.False);
+        }
+    }
+}

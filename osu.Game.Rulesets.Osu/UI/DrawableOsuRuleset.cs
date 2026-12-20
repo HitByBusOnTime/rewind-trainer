@@ -79,6 +79,8 @@ namespace osu.Game.Rulesets.Osu.UI
 
         protected override ReplayRecorder CreateReplayRecorder(Score score) => new OsuReplayRecorder(score);
 
+        protected override MissCauses CreateMissCauses() => new OsuMissCauses(this);
+
         public override double GameplayStartTime
         {
             get

@@ -8,6 +8,7 @@ using osu.Framework.Audio;
 using osu.Framework.Bindables;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Localisation;
+using osu.Game.Beatmaps;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Scoring;
@@ -23,7 +24,9 @@ namespace osu.Game.Rulesets.AllModes
         /// <summary>
         /// The mods a game mode plays this with, made once for each mode.
         /// </summary>
-        IEnumerable<Mod> ModsFor(Ruleset ruleset);
+        /// <param name="ruleset">The mode.</param>
+        /// <param name="key">Which of the map's modes it is (<see cref="AllModesRuleset.KeysOf"/>): one mode may have more than one, like mania's key layouts.</param>
+        IEnumerable<Mod> ModsFor(Ruleset ruleset, string key);
 
         /// <summary>
         /// All of them so far.
@@ -31,9 +34,9 @@ namespace osu.Game.Rulesets.AllModes
         IEnumerable<Mod> ModeMods { get; }
 
         /// <summary>
-        /// Called when another mode takes over.
+        /// Called when another mode takes over, with its key (<see cref="AllModesRuleset.KeysOf"/>).
         /// </summary>
-        void Playing(string shortName);
+        void Playing(string key);
     }
 
     public abstract class AllModesMod : Mod, IHasModeMods, IApplicableToTrack, IApplicableFailOverride,
@@ -63,11 +66,11 @@ namespace osu.Game.Rulesets.AllModes
         private IBindable<double>? playingFrequency;
         private bool appliedToTrack;
 
-        public IEnumerable<Mod> ModsFor(Ruleset ruleset)
+        public IEnumerable<Mod> ModsFor(Ruleset ruleset, string key)
         {
-            if (!modes.TryGetValue(ruleset.ShortName, out var mod))
+            if (!modes.TryGetValue(key, out var mod))
             {
-                mod = modes[ruleset.ShortName] = ruleset.CreateModFromAcronym(Acronym)!;
+                mod = modes[key] = CreateFor(ruleset)!;
 
                 if (mod == null)
                     return Array.Empty<Mod>();
@@ -77,11 +80,16 @@ namespace osu.Game.Rulesets.AllModes
                     rewind.MayLeaveSpots = false;
 
                 if (appliedToTrack)
-                    applyToMusic(ruleset.ShortName, mod);
+                    applyToMusic(key, mod);
             }
 
             return mod == null ? Array.Empty<Mod>() : new[] { mod };
         }
+
+        /// <summary>
+        /// A mode's own mod for this, with its default settings.
+        /// </summary>
+        protected virtual Mod? CreateFor(Ruleset ruleset) => ruleset.CreateModFromAcronym(Acronym);
 
         public IEnumerable<Mod> ModeMods => modes.Values.Where(m => m != null);
 
@@ -113,13 +121,13 @@ namespace osu.Game.Rulesets.AllModes
 
         private string? playing;
 
-        public void Playing(string shortName)
+        public void Playing(string key)
         {
-            playing = shortName;
+            playing = key;
             playingTempo?.UnbindAll();
             playingFrequency?.UnbindAll();
 
-            if (!music.TryGetValue(shortName, out var adjustments))
+            if (!music.TryGetValue(key, out var adjustments))
             {
                 tempo.Value = frequency.Value = 1;
                 return;
@@ -161,6 +169,44 @@ namespace osu.Game.Rulesets.AllModes
             foreach (var mod in ModeMods.OfType<IApplicableToHUD>())
                 mod.ApplyToHUD(overlay);
         }
+    }
+
+    /// <summary>
+    /// One of a mode's own mods, in a map of that mode that switches between key layouts (2026-12-19, the mania Practice map: "i want just 1 map that switches when a section
+    /// its finished to the key layout of the section"). Each layout plays with its own copy, with the player's settings, as each mode does in a map of every mode.
+    /// </summary>
+    public class LayoutMod : AllModesMod
+    {
+        public readonly Mod Mod;
+
+        public LayoutMod(Mod mod)
+        {
+            Mod = mod;
+        }
+
+        public override string Name => Mod.Name;
+        public override string Acronym => Mod.Acronym;
+        public override IconUsage? Icon => Mod.Icon;
+        public override ModType Type => Mod.Type;
+        public override double ScoreMultiplier => Mod.ScoreMultiplier;
+        public override LocalisableString Description => Mod.Description;
+        public override Type[] IncompatibleMods => Mod.IncompatibleMods;
+
+        protected override Mod CreateFor(Ruleset ruleset) => Mod.DeepClone();
+
+        public override Mod DeepClone() => new LayoutMod(Mod.DeepClone());
+
+        /// <summary>
+        /// The mods to play a map with: for one that switches between key layouts of its own mode, a <see cref="LayoutMod"/> for each.
+        /// A map of every mode has its own mods for that (<see cref="AllModesMods"/>).
+        /// </summary>
+        public static Mod[] For(IBeatmap beatmap, IRulesetInfo ruleset, Mod[] mods)
+            => beatmap.ModeBeatmaps.Count == 0 || ruleset.ShortName == AllModesRuleset.SHORT_NAME ? mods : mods.Select(m => (Mod)new LayoutMod(m)).ToArray();
+
+        /// <summary>
+        /// The player's own mods, as they chose them.
+        /// </summary>
+        public static IEnumerable<Mod> Unwrap(IEnumerable<Mod> mods) => mods.Select(m => m is LayoutMod layout ? layout.Mod : m);
     }
 
     /// <summary>

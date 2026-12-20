@@ -217,6 +217,8 @@ namespace osu.Game.Rulesets.Mania.UI
 
         protected override ReplayRecorder CreateReplayRecorder(Score score) => new ManiaReplayRecorder(score);
 
+        protected override MissCauses CreateMissCauses() => new ManiaMissCauses(this);
+
         protected override ResumeOverlay CreateResumeOverlay() => new DelayedResumeOverlay();
 
         protected override void Dispose(bool isDisposing)
