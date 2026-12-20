@@ -167,10 +167,12 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="effortOf">How much effort an object takes, given the one before it, to know the hard parts from. The same for all if there's none.</param>
         /// <param name="expectedFor">The speed to expect of the player by other maps, given the <see cref="Effort"/> of this one, if there were any.</param>
         /// <param name="practiceParts">The parts of other maps that it's made of, if it is.</param>
+        /// <param name="hardnessByMap">How hard each note is by the map's own shape, as a share of the map's speed (1 = nothing special), for what earlier plays can't show yet.</param>
+        /// <param name="now">When the map is played, to know how fresh each earlier play is. Now if not given.</param>
         public MeasuredMapSpeed(IEnumerable<HitObject> objects, int notesBetweenMisses, double? earlierKeptUp = null, IEnumerable<EarlierPlay>? earlierPlays = null,
                                 Func<HitObject, HitObject?, double>? effortOf = null, Func<double, double?>? expectedFor = null, IReadOnlyList<PracticePart>? practiceParts = null,
-                                Func<double, bool>? atAnySpeed = null)
-            : this(NotesOf(objects, effortOf), notesBetweenMisses, earlierKeptUp, earlierPlays, expectedFor, practiceParts, atAnySpeed)
+                                Func<double, bool>? atAnySpeed = null, Func<double, double>? hardnessByMap = null, DateTime? now = null)
+            : this(NotesOf(objects, effortOf), notesBetweenMisses, earlierKeptUp, earlierPlays, expectedFor, practiceParts, atAnySpeed, hardnessByMap, now)
         {
         }
 
@@ -179,9 +181,11 @@ namespace osu.Game.Rulesets.Mods
         /// Neither a miss nor a hit there says anything about their speed, and the map doesn't slow down for it, as that wouldn't help.</param>
         /// <inheritdoc cref="MeasuredMapSpeed(IEnumerable{HitObject}, int, double?, IEnumerable{EarlierPlay}?, Func{HitObject, HitObject?, double}?, Func{double, double?}?, IReadOnlyList{PracticePart}?, Func{double, bool}?)"/>
         public MeasuredMapSpeed(IReadOnlyList<(double time, double effort)> notes, int notesBetweenMisses, double? earlierKeptUp, IEnumerable<EarlierPlay>? earlierPlays,
-                                Func<double, double?>? expectedFor, IReadOnlyList<PracticePart>? practiceParts = null, Func<double, bool>? atAnySpeed = null)
+                                Func<double, double?>? expectedFor, IReadOnlyList<PracticePart>? practiceParts = null, Func<double, bool>? atAnySpeed = null,
+                                Func<double, double>? hardnessByMap = null, DateTime? now = null)
         {
             this.notesBetweenMisses = notesBetweenMisses;
+            this.now = now ?? DateTime.UtcNow;
             this.atAnySpeed = atAnySpeed ?? (_ => false);
 
             KeptUp = earlierKeptUp;
@@ -210,7 +214,7 @@ namespace osu.Game.Rulesets.Mods
             learnFrom(plays.Where(p => p.OtherMods));
             learnFrom(plays.Where(p => !p.OtherMods));
 
-            hardPlaces = new HardPlaces(starts, noteWeights, plays.Where(p => !p.OtherMods), parts, notesBetweenMisses, this.atAnySpeed);
+            hardPlaces = new HardPlaces(starts, noteWeights, plays.Where(p => !p.OtherMods), parts, notesBetweenMisses, this.atAnySpeed, hardnessByMap);
 
             exactSpeed = Math.Min(playable(prediction.Speed), playable(earlierKeptUp ?? highest));
             speedHere = Math.Min(exactSpeed, wantedHere);
@@ -233,6 +237,30 @@ namespace osu.Game.Rulesets.Mods
             return efforts.Select(e => (e.Key, e.Value)).ToArray();
         }
 
+        /// <summary>
+        /// When the map is played.
+        /// </summary>
+        private readonly DateTime now;
+
+        /// <summary>
+        /// How much better than a play showed the player still is soon after it, and how many hours that takes to wear off.
+        /// In the record of 2026-12-20 a replay in the same session went 9% better than predicted, and one a day or more later 5-8% worse:
+        /// what was learnt in a play is partly fresh and doesn't all last. People practising a new skill for 15 days gained everything while
+        /// practising and lost about a seventh of it by the next morning (Rachaveti and Varadhan 2020, Data in Brief 29:105234).
+        /// Fitted on 26,625 first tries: 6% for 2 hours predicted misses within 1% (10% fitted a little better but predicted 3% too few).
+        /// A loss after days on top of it fitted worse.
+        /// </summary>
+        private const double fresh = 0.06, fresh_hours = 2;
+
+        /// <summary>
+        /// The share of a play's speeds the player can do now: more than then while it's fresh.
+        /// </summary>
+        public static double Freshness(DateTime then, DateTime now)
+        {
+            double hours = Math.Max(0, (now - then).TotalHours);
+            return 1 + fresh * Math.Exp(-hours / fresh_hours);
+        }
+
         private void learnFrom(IEnumerable<EarlierPlay> plays)
         {
             bool otherMods = false;
@@ -240,6 +268,7 @@ namespace osu.Game.Rulesets.Mods
             foreach (var play in plays)
             {
                 var tries = play.TriesOf(starts).first;
+                double freshness = play.At == default ? 1 : Freshness(play.At, now);
 
                 // Left before it got to the part that this map has too.
                 if (tries.Count == 0)
@@ -261,7 +290,7 @@ namespace osu.Game.Rulesets.Mods
                         continue;
                     }
 
-                    prediction.Tried(speed * parts.DemandOf(note), missed, weights[starts[note]]);
+                    prediction.Tried(speed * freshness * parts.DemandOf(note), missed, weights[starts[note]]);
 
                     if (missed)
                         missedAt = starts[note];

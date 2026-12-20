@@ -118,6 +118,13 @@ This software is free and must stay non-commercial, because it includes the game
 | Inter font | SIL Open Font License 1.1, Copyright 2016-2019 The Inter Project Authors | `licences/Inter-OFL.txt` |
 | Noto font | Apache License 2.0 | `licences/Noto-LICENSE.txt` |
 
+Two rules of Rewind Overload were checked against public research data. Nothing from these datasets is included in the download.
+
+| Dataset | Used for | Licence |
+| --- | --- | --- |
+| Rachaveti & Varadhan (2020), "Data on the motor learning of a sequential task over 15 days", *Data in Brief* 29:105234 | How much of a day's practice is still there the next morning | CC BY 4.0 |
+| Dhakal, Feit, Kristensson & Oulasvirta (2018), "Observations on Typing from 136 Million Keystrokes", CHI '18, doi:10.1145/3173574.3174220 | Pressing the same key again soon after is slow and improves little with practice; the mania limits for held keys and notes pressed together | Non-commercial research use, with this credit |
+
 These changes were made to the original client: the rewind mods, online features turned off, a new name and logo, a changed intro and a font swap. The commit history has the details.
 
 The software and resources come with no warranty, as described in their licences. Other libraries it uses are under their own licences, listed by their packages.

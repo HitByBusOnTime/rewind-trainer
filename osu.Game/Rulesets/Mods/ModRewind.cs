@@ -95,6 +95,11 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         public abstract double MeasureEffort(HitObject hitObject, HitObject? previous);
 
+        /// <summary>
+        /// How hard each note of a map is by its shape alone, as a share of the map's speed (1 = nothing special), or null if nothing is known.
+        /// </summary>
+        public virtual Func<double, double>? HardnessByMap(IEnumerable<HitObject> objects) => null;
+
         private RunUpChoice? runUps;
 
         /// <summary>
@@ -1035,7 +1040,7 @@ namespace osu.Game.Rulesets.Mods
             {
                 sharedNotes = findSharedNotes(everything, map, drawableRuleset.Beatmap.Metadata, ruleset, mods);
                 record = PracticeHistory.LinesOf(everything, sharedNotes.Keys.Append(map).ToArray());
-                mapSpeed = speedOf(map, MeasuredMapSpeed.NotesOf(drawableRuleset.Objects, effortOf), record, sharedNotes, playedAtAnySpeed);
+                mapSpeed = speedOf(map, MeasuredMapSpeed.NotesOf(drawableRuleset.Objects, effortOf), record, sharedNotes, playedAtAnySpeed, byMapOf(drawableRuleset.Objects));
                 between = mapSpeed.NotesPerMiss;
             }
             else
@@ -1044,10 +1049,12 @@ namespace osu.Game.Rulesets.Mods
                 mapSpeed = new PracticeMapSpeed(drawableRuleset.Objects.ToList<HitObject>(), between.Value, parts, speedOfSource, effortOf, playedAtAnySpeed);
             }
 
+            Func<double, double>? byMapOf(IEnumerable<HitObject> objects) => drawableRuleset.Mods.OfType<ModRewind>().FirstOrDefault()?.HardnessByMap(objects);
+
             int betweenMisses(IReadOnlyList<double> starts) => MeasuredMapSpeed.NotesBetweenMisses(starts, notesBetweenMisses.Value, animationLength + holdLength + RunUp.LEAST_LEAD);
 
             MeasuredMapSpeed speedOf(string hash, IReadOnlyList<(double time, double effort)> notes, IReadOnlyList<string> lines, IReadOnlyDictionary<string, SharedNotes> shared,
-                                     Func<double, bool> notesAtAnySpeed)
+                                     Func<double, bool> notesAtAnySpeed, Func<double, double>? byMap = null)
             {
                 int perMiss = betweenMisses(notes.Select(n => n.time).ToArray());
                 var earlier = PracticeHistory.LastPlays(lines, hash, ruleset, mods, shared);
@@ -1056,7 +1063,7 @@ namespace osu.Game.Rulesets.Mods
                 var result = new MeasuredMapSpeed(notes, perMiss, PracticeHistory.LastKeptUp(lines, hash, ruleset, mods, perMiss), earlier, effort =>
                     expected = drawableRuleset.Mods.OfType<ModRewind>().FirstOrDefault()?.Acronym is string mod
                         ? PracticeHistory.ExpectedSpeed(speedLines, ruleset, mod, effort, ModUtils.CalculateRateWithMods(drawableRuleset.Mods), perMiss)
-                        : null, atAnySpeed: notesAtAnySpeed)
+                        : null, atAnySpeed: notesAtAnySpeed, hardnessByMap: byMap)
                 {
                     Timing = new SteadyTiming(PracticeHistory.TimingOf(lines, ruleset, hash), PracticeHistory.TimingOf(speedLines, ruleset)),
                     // The parts of a Practice map are there to be practised at the speed of the rest of their maps.
@@ -1085,7 +1092,7 @@ namespace osu.Game.Rulesets.Mods
 
                         Logger.Log($"[start] {info.Metadata.Title} [{info.DifficultyName}]:");
                         return speedOf(hash, MeasuredMapSpeed.NotesOf(playable.HitObjects, effortOf), shared.Count == 0 ? record : PracticeHistory.LinesOf(everything, shared.Keys.Append(hash).ToArray()), shared,
-                            atAnySpeedIn(playable));
+                            atAnySpeedIn(playable), byMapOf(playable.HitObjects));
                     }
                 }
                 catch (Exception e)

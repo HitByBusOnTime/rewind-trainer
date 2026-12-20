@@ -42,6 +42,40 @@ namespace osu.Game.Rulesets.Mania.Mods
 
         protected override double NormalNoteHoldLimit => NormalNoteHoldSeconds.Value * 1000;
 
+        public override Func<double, double>? HardnessByMap(IEnumerable<HitObject> objects) => RecentColumns(objects);
+
+        /// <summary>
+        /// Notes in a column pressed this many ms (map time) before or less are harder.
+        /// </summary>
+        public const double RECENT_COLUMN = 400;
+
+        /// <summary>
+        /// How much harder: in the record of 2026-12-20 such notes were missed 21% more often than predicted (118 of 97), and counting them
+        /// 5-10% harder fitted the first tries best. Pressing the same key again is also what practice speeds up least: typists 2.6 times as
+        /// fast across other keys were only 1.3 times as fast at the same key twice (Dhakal et al. 2018, 136M Keystrokes).
+        /// </summary>
+        public const double RECENT_COLUMN_HARDER = 1.07;
+
+        /// <summary>
+        /// The share of the map's speed each note needs by its shape: less where a column is pressed again soon after.
+        /// </summary>
+        public static Func<double, double> RecentColumns(IEnumerable<HitObject> objects)
+        {
+            var harder = new HashSet<double>();
+            var lastInColumn = new Dictionary<int, double>();
+
+            foreach (var moment in objects.OfType<ManiaHitObject>().GroupBy(o => o.StartTime).OrderBy(g => g.Key))
+            {
+                if (moment.Any(o => lastInColumn.TryGetValue(o.Column, out double was) && moment.Key - was <= RECENT_COLUMN))
+                    harder.Add(moment.Key);
+
+                foreach (var o in moment)
+                    lastInColumn[o.Column] = o.StartTime;
+            }
+
+            return time => harder.Contains(time) ? 1 / RECENT_COLUMN_HARDER : 1;
+        }
+
         [SettingSource("Rewind on split chords", "Notes meant to be pressed together count as a miss if they're pressed further apart than the chord limit, and so do long notes meant to be let go of together.")]
         public BindableBool RewindOnSplitChords { get; } = new BindableBool(true);
 

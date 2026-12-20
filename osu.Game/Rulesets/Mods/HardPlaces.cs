@@ -88,7 +88,10 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="parts">How hard the notes are by the map itself, which doesn't make them a hard place.</param>
         /// <param name="notesBetweenMisses">How many notes there are between misses at the <see cref="EarlierPlay.PlayerSpeed"/>.</param>
         /// <param name="atAnySpeed">Whether the note at a time has a shape the player misses at any speed (<see cref="ShapeCatalog.IsMissedAtAnySpeed"/>). Misses there don't make a hard place.</param>
-        public HardPlaces(double[] starts, double[] weights, IEnumerable<EarlierPlay>? plays = null, PartDifficulty? parts = null, int notesBetweenMisses = 30, Func<double, bool>? atAnySpeed = null)
+        /// <param name="byMap">How hard each note is by the map's own shape, as a share of the map's speed (1 = nothing special). It slows the map
+        /// the same way, but doesn't make a place: that's for what the player was seen to miss.</param>
+        public HardPlaces(double[] starts, double[] weights, IEnumerable<EarlierPlay>? plays = null, PartDifficulty? parts = null, int notesBetweenMisses = 30, Func<double, bool>? atAnySpeed = null,
+                          Func<double, double>? byMap = null)
         {
             this.atAnySpeed = atAnySpeed;
             this.starts = starts;
@@ -115,8 +118,10 @@ namespace osu.Game.Rulesets.Mods
                 }
             }
 
+            this.byMap = starts.Select(s => byMap?.Invoke(s) ?? 1).ToArray();
+
             // Already slower when the place starts, without a jump.
-            speeds = hardness.Select(h => Math.Pow(h, slowed_by)).ToArray();
+            speeds = hardness.Select((h, i) => Math.Pow(h * this.byMap[i], slowed_by)).ToArray();
 
             for (int i = starts.Length - 2; i >= 0; i--)
                 speeds[i] = Math.Min(speeds[i], speeds[i + 1] * (1 + slower_per_note));
@@ -128,7 +133,9 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// The share of the map's speed there at which a note is as hard as the rest of the map is at its own.
         /// </summary>
-        public double HardnessOf(int note) => note < 0 || note >= hardness.Length ? 1 : hardness[note];
+        public double HardnessOf(int note) => note < 0 || note >= hardness.Length ? 1 : hardness[note] * byMap[note];
+
+        private readonly double[] byMap;
 
         /// <summary>
         /// The share of the map's speed to play a note at: closer to what it needs, or on the way to or from one that needs less.

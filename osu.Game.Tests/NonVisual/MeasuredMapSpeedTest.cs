@@ -30,6 +30,32 @@ namespace osu.Game.Tests.NonVisual
             return play;
         }).ToArray();
 
+        /// <summary>
+        /// What a play showed is partly fresh: a replay soon after goes better than it, and a day later that bonus is gone.
+        /// </summary>
+        [Test]
+        public void TestAPlayJustBeforeIsStillFresh()
+        {
+            var now = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+            Assert.That(MeasuredMapSpeed.Freshness(now, now), Is.EqualTo(1.06));
+            Assert.That(MeasuredMapSpeed.Freshness(now.AddHours(-2), now), Is.EqualTo(1 + 0.06 / Math.E));
+            Assert.That(MeasuredMapSpeed.Freshness(now.AddDays(-1), now), Is.EqualTo(1));
+
+            var objects = notes(300);
+            EarlierPlay[] at(TimeSpan before) => playsAt(objects, 0.9).Select(p =>
+            {
+                p.At = now - before;
+                return p;
+            }).ToArray();
+
+            double justBefore = new MeasuredMapSpeed(objects, between_misses, null, at(TimeSpan.FromMinutes(10)), now: now).Estimate;
+            double daysBefore = new MeasuredMapSpeed(objects, between_misses, null, at(TimeSpan.FromDays(3)), now: now).Estimate;
+            double unknown = new MeasuredMapSpeed(objects, between_misses, null, playsAt(objects, 0.9), now: now).Estimate;
+
+            Assert.That(justBefore, Is.GreaterThan(daysBefore * 1.04));
+            Assert.That(daysBefore, Is.EqualTo(unknown));
+        }
+
         private static MeasuredMapSpeed known(int count, double speed, double? keptUp = null)
         {
             var objects = notes(count);
