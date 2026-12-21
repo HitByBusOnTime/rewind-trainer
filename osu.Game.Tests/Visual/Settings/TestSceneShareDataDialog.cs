@@ -10,6 +10,7 @@ using osu.Game.Online.PracticeSharing;
 using osu.Game.Overlays.Dialog;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Bindables;
 
 namespace osu.Game.Tests.Visual.Settings
 {
@@ -55,6 +56,59 @@ namespace osu.Game.Tests.Visual.Settings
                 dialogs.CurrentDialog?.Hide();
                 config.SetValue(OsuSetting.SharePracticeDataAsked, false);
             });
+        }
+
+        /// <summary>
+        /// The game starts with the intro, where no pop-up can show: the question waits for the menu instead of being lost
+        /// (2026-12-21: nobody was ever asked).
+        /// </summary>
+        [Test]
+        public void TestAskedOnceThePopUpCanBeSeen()
+        {
+            DialogOverlay dialogs = null!;
+            var overlays = new Overlays();
+
+            AddStep("not asked yet", () =>
+            {
+                config.SetValue(OsuSetting.SharePracticeDataAsked, false);
+                config.SetValue(OsuSetting.SharePracticeData, false);
+            });
+            AddStep("start in the intro", () =>
+            {
+                overlays.Mode.Value = OverlayActivation.Disabled;
+                Child = new DependencyProvidingContainer
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    CachedDependencies = new (Type, object)[] { (typeof(IDialogOverlay), dialogs = new DialogOverlay()), (typeof(IOverlayManager), overlays) },
+                    Children = new Drawable[] { dialogs, new PracticeDataSharing(new Uri("http://localhost:9/")) },
+                };
+            });
+            AddWaitStep("the intro plays", 40);
+            AddAssert("nothing up", () => dialogs.CurrentDialog == null);
+            AddStep("the menu", () => overlays.Mode.Value = OverlayActivation.All);
+            AddUntilStep("asked", () => dialogs.CurrentDialog is ShareDataDialog && dialogs.State.Value == Visibility.Visible);
+            AddStep("put back", () =>
+            {
+                dialogs.CurrentDialog?.Hide();
+                config.SetValue(OsuSetting.SharePracticeDataAsked, false);
+            });
+        }
+
+        private class Overlays : IOverlayManager
+        {
+            public readonly Bindable<OverlayActivation> Mode = new Bindable<OverlayActivation>(OverlayActivation.All);
+
+            public IBindable<OverlayActivation> OverlayActivationMode => Mode;
+
+            public IDisposable RegisterBlockingOverlay(OverlayContainer overlayContainer) => new InvokeOnDisposal(() => { });
+
+            public void ShowBlockingOverlay(OverlayContainer overlay)
+            {
+            }
+
+            public void HideBlockingOverlay(OverlayContainer overlay)
+            {
+            }
         }
 
         [TestCase(true)]

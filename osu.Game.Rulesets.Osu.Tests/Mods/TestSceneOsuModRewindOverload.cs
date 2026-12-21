@@ -16,6 +16,7 @@ using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
+using osu.Game.Audio;
 using osu.Game.Beatmaps;
 using osu.Game.Configuration;
 using osu.Game.Rulesets.Judgements;
@@ -740,6 +741,8 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("nothing more to come back to", () => mod.ComesBack.Value, () => Is.EqualTo(ModRewind.ComingBack.Nothing));
             AddAssert("the music isn't cut off", () => Player.GameplayClockContainer.IsRunning);
             AddUntilStep("but fades out", () => Player.GameplayClockContainer.IsRunning, () => Is.False);
+            // A slider still held when the results came kept its looping sound going there (2026-12-21).
+            AddAssert("the map makes no more sounds", () => ((ISamplePlaybackDisabler)Player).SamplePlaybackDisabled.Value);
         }
 
         /// <summary>

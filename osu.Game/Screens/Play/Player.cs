@@ -623,8 +623,14 @@ namespace osu.Game.Screens.Play
 
         private void updateSampleDisabledState()
         {
-            samplePlaybackDisabled.Value = DrawableRuleset.FrameStableClock.IsCatchingUp.Value || GameplayClockContainer.IsPaused.Value;
+            samplePlaybackDisabled.Value = behindResults || DrawableRuleset.FrameStableClock.IsCatchingUp.Value || GameplayClockContainer.IsPaused.Value;
         }
+
+        /// <summary>
+        /// Rewind Trainer: the results are up. The map's clock is held there without a pause (<see cref="GameplayClockContainer.HoldClock"/>), so a slider that was
+        /// still held when they came kept its looping sound going on the results screen (2026-12-21: "in this meniu i can hear the slider hold sound").
+        /// </summary>
+        private bool behindResults;
 
         private void updatePauseOnFocusLostState()
         {
@@ -1529,6 +1535,9 @@ namespace osu.Game.Screens.Play
             // If these are not disposed, audio volume dimming can get stuck.
             retryOverlay?.RemoveAndDisposeImmediately();
             exitOverlay?.RemoveAndDisposeImmediately();
+
+            behindResults = true;
+            updateSampleDisabledState();
 
             // Rewind Trainer: the song can go on for long after the map. Song select goes on with it from there.
             if (GameplayClockContainer is MasterGameplayClockContainer)

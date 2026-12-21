@@ -7,6 +7,7 @@ using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Development;
 using osu.Framework.Graphics;
+using osu.Framework.Graphics.Containers;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Game.Configuration;
@@ -54,6 +55,21 @@ namespace osu.Game.Online.PracticeSharing
         [Resolved]
         private ILocalUserPlayInfo? playInfo { get; set; }
 
+        [Resolved]
+        private IOverlayManager? overlays { get; set; }
+
+        /// <summary>
+        /// The question while it's up, and when it went up.
+        /// </summary>
+        private ShareDataDialog? asking;
+
+        private double askedAt;
+
+        /// <summary>
+        /// The question was seen and closed without an answer: asked again at the next start, not now.
+        /// </summary>
+        private bool notNow;
+
         private readonly Uri? endpoint;
         private Bindable<bool> share = null!;
         private PracticeDataUploader? uploader;
@@ -83,11 +99,38 @@ namespace osu.Game.Online.PracticeSharing
                     start(() => uploader.DeleteAsync());
             });
 
+            // Asked once the menu can show it. Pushed at a fixed 3 s after the start, it came during the intro, which closes every
+            // pop-up at once: nobody was ever asked, and nothing was shared (found 2026-12-21, 0 uploads after v1.22 and v1.23).
             if (!config.Get<bool>(OsuSetting.SharePracticeDataAsked))
-                Scheduler.AddDelayed(() => dialogs?.Push(new ShareDataDialog()), 3000);
+                Scheduler.AddDelayed(askWhenItCanBeSeen, 500, true);
 
             Scheduler.AddDelayed(check, 10_000);
             Scheduler.AddDelayed(check, check_every, true);
+        }
+
+        private void askWhenItCanBeSeen()
+        {
+            if (notNow || dialogs == null || config.Get<bool>(OsuSetting.SharePracticeDataAsked))
+                return;
+
+            if (asking != null)
+            {
+                if (asking.State.Value == Visibility.Visible)
+                    return;
+
+                // Closed the moment it came up (a screen that allows no pop-ups came first): it wasn't seen, so ask again.
+                // Closed later without an answer (Esc, a click outside): that's "not now".
+                notNow = Time.Current - askedAt > 1000;
+                asking = null;
+                return;
+            }
+
+            if (overlays?.OverlayActivationMode.Value is OverlayActivation.Disabled or OverlayActivation.UserTriggered
+                || playInfo?.PlayingState.Value is LocalUserPlayingState.Playing or LocalUserPlayingState.Break)
+                return;
+
+            dialogs.Push(asking = new ShareDataDialog());
+            askedAt = Time.Current;
         }
 
         private void check()
