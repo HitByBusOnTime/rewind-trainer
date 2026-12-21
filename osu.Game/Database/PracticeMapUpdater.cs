@@ -851,6 +851,15 @@ namespace osu.Game.Database
             var sources = new Sources(this, instance, record);
             var effort = instance.CreateModFromAcronym("RO") as ModRewind;
 
+            sources.LateJumps = LateJumpSpeed(record, ruleset.ShortName, instance, hash =>
+            {
+                waitWhilePlaying();
+                return sources.Open(hash);
+            });
+
+            if (sources.LateJumps is double late)
+                Logger.Log($"[practice] {ruleset.Name}: new layouts get jumps of {late:N1} radii a second at least, where the hand is late");
+
             var spots = new PracticeSpots(record, ruleset.ShortName, ruleset.OnlineID, hash =>
             {
                 waitWhilePlaying();
@@ -1053,6 +1062,65 @@ namespace osu.Game.Database
         }
 
         /// <summary>
+        /// How many jumps missed short of their circle it takes to say how fast the hand is late, and how many of the latest count.
+        /// </summary>
+        private const int least_late_jumps = 10, most_late_jumps = 100;
+
+        /// <summary>
+        /// How fast the jumps are that the player's hand doesn't get to in time, in radii per second: the middle one of the latest jumps missed short of their circle,
+        /// with the click on time and the cursor still on the way (2026-12-21, the player's replays: 41% of aim misses, most of them on jumps of 6 radii or more).
+        /// In real time, at the speed each was played at. Null if there are too few of them, or the ruleset has no jumps.
+        /// </summary>
+        /// <remarks>
+        /// New layouts in the practice map get jumps at least this fast (<see cref="Ruleset.PlaceJumps"/>): where the hand falls behind is what it has to practise,
+        /// and the easy jumps of a part taught it nothing new.
+        /// </remarks>
+        internal static double? LateJumpSpeed(IReadOnlyList<string> record, string ruleset, Ruleset instance, Func<string, PracticeSpots.Map?> open)
+        {
+            var maps = new Dictionary<string, string>();
+            var speeds = new List<double>();
+
+            foreach (string line in record)
+            {
+                try
+                {
+                    if (line.Contains("\"t\":\"play\"", StringComparison.Ordinal))
+                    {
+                        var play = JObject.Parse(line);
+
+                        if ((string?)play["ruleset"] == ruleset && (string?)play["id"] is string id && (string?)play["map"] is string map)
+                            maps[id] = map;
+
+                        continue;
+                    }
+
+                    // A slider left is measured in follow circles, and not by the jump to it.
+                    if (!line.Contains("\"aimKind\":\"short\"", StringComparison.Ordinal) || line.Contains("\"aimSlider\":true", StringComparison.Ordinal))
+                        continue;
+
+                    var rewind = JObject.Parse(line);
+
+                    if ((string?)rewind["t"] != "rewind" || (string?)rewind["id"] is not string playId || !maps.TryGetValue(playId, out string? hash) || (double?)rewind["missed"] is not double missed)
+                        continue;
+
+                    if (open(hash) is not PracticeSpots.Map opened || instance.JumpTo(opened.Playable, missed) is not var (distance, gap) || distance < 2 || gap <= 0)
+                        continue;
+
+                    speeds.Add(distance / gap * 1000 * ((double?)rewind["speed"] ?? 1));
+                }
+                catch (Newtonsoft.Json.JsonException)
+                {
+                }
+            }
+
+            if (speeds.Count < least_late_jumps)
+                return null;
+
+            var latest = speeds.TakeLast(most_late_jumps).Order().ToList();
+            return Math.Round(latest[latest.Count / 2]);
+        }
+
+        /// <summary>
         /// One of each in turn, until all of them are used up.
         /// </summary>
         internal static IEnumerable<T> TakeTurns<T>(IEnumerable<IEnumerable<T>> all)
@@ -1170,7 +1238,7 @@ namespace osu.Game.Database
         }
 
         private static PracticeSpots.Spot withRandom(PracticeSpots.Spot spot, int turn)
-            => spot with { Random = new RandomPlacement(spot.Map, $"{{\"seed\":{(uint)HashCode.Combine(spot.Map, spot.Start, spot.Tries, turn) % 1_000_000}}}") };
+            => spot with { Random = new RandomPlacement(spot.Map, $"{{\"seed\":{(uint)HashCode.Combine(spot.Map, spot.Start, spot.Tries, turn) % 1_000_000}}}"), NewLayout = true };
 
         /// <summary>
         /// The spots again, as many times as they're missed for each pass. Not one passed at the first try the last time it came: that's passed again half the time.
@@ -1328,7 +1396,8 @@ namespace osu.Game.Database
             var difficulty = currentSet()!.Beatmaps.FirstOrDefault(b => b.ID == idOf(ruleset, columns));
             var before = partsOf(difficulty);
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing)).ToHashSet().SetEquals(parts.Select(p => (p.Spot.Map, p.Spot.Chosen, p.Spot.Start, p.Spot.Random, p.Spot.Timing))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps)).ToHashSet()
+                                            .SetEquals(parts.Select(p => (p.Spot.Map, p.Spot.Chosen, p.Spot.Start, p.Spot.Random, p.Spot.Timing, p.Spot.Jumps))))
                 return;
 
             var arranged = PracticeMapBuilder.Arrange(parts.Select(p => p.Spot), likeliestMissedFirst).Select(s => parts.Single(p => p.Spot == s)).ToList();
@@ -1367,7 +1436,7 @@ namespace osu.Game.Database
 
             Logger.Log($"[practice] {difficulty.DifficultyName}, {total / 1000:N0} s, {all.Count} to learn in all, {all.Sum(s => s.Passed)} of {all.Sum(s => s.Tries)} tries passed there, "
                        + $"{parts.Sum(p => p.Spot.Passed)} of {parts.Sum(p => p.Spot.Tries)} at those in the map"
-                       + string.Concat(parts.Where(p => !before.Any(b => b.Map == p.Spot.Map && b.Start == p.Spot.Start && b.Random == p.Spot.Random)).Select(p => $"\n  new: {p.Playable.Metadata.Title} {p.Spot.Start:N0}-{p.Spot.End:N0} {ShapeCatalog.DescribeCode(ruleset.OnlineID, p.Spot.Chosen)}{(p.Spot.Random == null ? string.Empty : $" random {p.Spot.Random.Settings}")}{(p.Spot.Predicted is double chance ? $" missed {chance:P0}" : string.Empty)}"))
+                       + string.Concat(parts.Where(p => !before.Any(b => b.Map == p.Spot.Map && b.Start == p.Spot.Start && b.Random == p.Spot.Random)).Select(p => $"\n  new: {p.Playable.Metadata.Title} {p.Spot.Start:N0}-{p.Spot.End:N0} {ShapeCatalog.DescribeCode(ruleset.OnlineID, p.Spot.Chosen)}{(p.Spot.Random == null ? string.Empty : $" random {p.Spot.Random.Settings}")}{(p.Spot.Jumps is double jumps ? $" jumps {jumps:N1} radii/s" : string.Empty)}{(p.Spot.Predicted is double chance ? $" missed {chance:P0}" : string.Empty)}"))
                        + string.Concat(before.Where(b => !all.Any(s => s.Map == b.Map && s.Start == b.Start)).Select(b => $"\n  gone: {b.Map} {b.Start:N0}-{b.End:N0}")));
         }
 
@@ -1661,10 +1730,21 @@ namespace osu.Game.Database
                 // As it was made, if it can't be put back to where it was missed any more.
                 var playable = openRandom(spot);
 
-                return playable == null
+                var source = playable == null
                     ? new PracticeMapBuilder.Source(spot with { Random = null }, open(info, spot.Map).Playable, info.UserSettings.Offset, CountIn)
                     : new PracticeMapBuilder.Source(spot, playable, info.UserSettings.Offset, CountIn);
+
+                // A new layout gets the jumps the hand is late on (2026-12-21).
+                if (spot.NewLayout && LateJumps is double late && ruleset.PlaceJumps(source.Playable, spot.Start, spot.End, late))
+                    source = source with { Spot = source.Spot with { Jumps = Math.Round(late, 1) } };
+
+                return source;
             }
+
+            /// <summary>
+            /// How fast the jumps the player is late on are, in radii per second of the song (<see cref="LateJumpSpeed"/>). Null if that isn't known.
+            /// </summary>
+            public double? LateJumps { get; set; }
 
             /// <summary>
             /// The map a spot was missed in, with the notes where the mod Random had put them. Null if it wasn't played with that, or if that map isn't there any more.

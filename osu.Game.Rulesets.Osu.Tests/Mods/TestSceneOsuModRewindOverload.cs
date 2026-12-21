@@ -247,7 +247,8 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         private Vector2? missMarkShownAt()
         {
             var overlay = Player.ChildrenOfType<CompositeDrawable>().FirstOrDefault(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal));
-            return (Vector2?)overlay?.GetType().GetProperty("MissMarkShownAt")!.GetValue(overlay);
+            var shown = ((Vector2 dot, Vector2 ring, float radius)?)overlay?.GetType().GetProperty("MissMarkShown")!.GetValue(overlay);
+            return shown is { } s ? Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(s.dot) : null;
         }
 
         [TestCase(false)]

@@ -9,7 +9,9 @@ using NUnit.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Audio;
 using osu.Framework.Bindables;
+using osu.Framework.Graphics;
 using osu.Framework.Input.Bindings;
+using osu.Framework.Input.Events;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps.ControlPoints;
@@ -296,6 +298,155 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         /// <summary>
         /// Every note is hit, but now and then another key is pressed too.
         /// </summary>
+        /// <summary>
+        /// After a rewind the music starts a little before the first note. A key pressed then that can't miss anything goes through as usual (its light shows), and isn't a stray press;
+        /// one that would miss the first note by being early for it is held back, and the note can still be hit (2026-12-21: "i press J after a rewind and it does nothing for a short period").
+        /// </summary>
+        [Test]
+        public void TestPressesBeforeTheFirstNoteAfterARewind()
+        {
+            ManiaHitObject[] notes = Enumerable.Range(0, 30).Select(i => (ManiaHitObject)new Note { StartTime = 1000 + i * 300, Column = 0 }).ToArray();
+            Key[] keys = null!;
+            ModRewind mod = null!;
+            PressProbe probe = null!;
+            bool resumed = false, freePressed = false, earlyPressed = false;
+            double first = double.NaN, lastPress = double.NegativeInfinity, early = double.NaN;
+            int rewindsThen = -1, rewindsSeen = 0, rewindsAtFree = -1;
+            bool freeRewound = false;
+
+            AddUntilStep("never played before", forgetPlays);
+
+            CreateModTest(new ModTestData
+            {
+                Mods = new Mod[] { new ManiaModRewindOverloadOnMiss(), new ManiaModHalfTime { SpeedChange = { Value = 0.5 } } },
+                Autoplay = false,
+                CreateBeatmap = () =>
+                {
+                    var beatmap = new ManiaBeatmap(new StageDefinition(4));
+                    beatmap.HitObjects.AddRange(notes);
+                    beatmap.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 300 });
+                    return beatmap;
+                },
+                PassCondition = () => true,
+            });
+
+            AddStep("play, missing one note until both presses are made", () =>
+            {
+                mod = Player.GameplayState.Mods.OfType<ModRewind>().Single();
+                notes = Player.GameplayState.Beatmap.HitObjects.Cast<ManiaHitObject>().ToArray();
+                int columns = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).TotalColumns;
+                var bindings = new ManiaRuleset().GetDefaultKeyBindings(columns).ToArray();
+                keys = Enumerable.Range(0, columns).Select(i => (Key)bindings.First(b => b.GetAction<ManiaAction>() == ManiaAction.Key1 + i).KeyCombination.Keys.First()).ToArray();
+
+                // Behind the rewind's overlay, in front of the notes: it hears what gets through to them.
+                Player.DrawableRuleset.Overlays.Add(probe = new PressProbe { Depth = float.MaxValue });
+
+                player = Scheduler.AddDelayed(() =>
+                {
+                    if (Player?.GameplayClockContainer == null || !Player.IsLoaded)
+                        return;
+
+                    double t = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+
+                    if (t < lastPress - 100)
+                        lastPress = double.NegativeInfinity;
+
+                    // A stray press would rewind before that note.
+                    if (rewindsAtFree >= 0 && mod.Rewinds != rewindsAtFree)
+                    {
+                        freeRewound = t < first;
+                        rewindsAtFree = -1;
+                    }
+
+                    if (rewindsAtFree >= 0 && t > first)
+                        rewindsAtFree = -1;
+
+                    if (!Player.GameplayClockContainer.IsRunning)
+                        return;
+
+                    // The time to press early is a few hundredths of a second, so a slow frame can miss it: then it's tried again after the next rewind.
+                    if (mod.Rewinds > rewindsSeen)
+                    {
+                        rewindsSeen = mod.Rewinds;
+                        resumed = false;
+                    }
+
+                    if (mod.Rewinds > 0 && !resumed)
+                    {
+                        resumed = true;
+                        first = notes.Where(n => n.StartTime > t).Min(n => n.StartTime);
+                    }
+
+                    if (resumed && t < first && !(freePressed && earlyPressed))
+                    {
+                        var note = notes.First(n => n.StartTime == first);
+                        double miss = note.HitWindows.WindowFor(HitResult.Miss), meh = note.HitWindows.WindowFor(HitResult.Meh);
+
+                        // A column with no notes, while nothing is near.
+                        if (!freePressed && t < first - miss - 20)
+                        {
+                            freePressed = true;
+                            rewindsAtFree = mod.Rewinds;
+                            tap(3);
+                        }
+                        // The note's column, when pressing it would be an early miss.
+                        else if (!earlyPressed && t > first - miss + 2 && t < first - meh - 2)
+                        {
+                            earlyPressed = true;
+                            early = t;
+                            tap(0);
+                        }
+
+                        if (freePressed && earlyPressed)
+                            rewindsThen = mod.Rewinds;
+
+                        if (early == t)
+                            return;
+                    }
+
+                    foreach (var note in notes)
+                    {
+                        if (note.StartTime == 4000 && !(freePressed && earlyPressed))
+                            continue;
+
+                        if (t >= note.StartTime - 10 && t <= note.StartTime + 60 && lastPress < note.StartTime - 20)
+                        {
+                            lastPress = t;
+                            tap(note.Column);
+                        }
+                    }
+
+                    void tap(int column)
+                    {
+                        InputManager.PressKey(keys[column]);
+                        InputManager.ReleaseKey(keys[column]);
+                    }
+                }, 0, true);
+            });
+
+            AddUntilStep("pressed both before the first note after the rewind", () => freePressed && earlyPressed);
+            AddUntilStep("past that note", () => Player.DrawableRuleset.FrameStableClock.CurrentTime > first + 200);
+            AddAssert("the free press went through", () => probe.Pressed.Any(p => p.action == ManiaAction.Key4));
+            AddAssert("and was no stray press", () => freeRewound, () => Is.False);
+            AddAssert("the early one was held back", () => probe.Pressed.Count(p => p.action == ManiaAction.Key1 && Math.Abs(p.time - early) < 1), () => Is.Zero);
+            AddAssert("no rewind for either, and the note was hit", () => mod.Rewinds, () => Is.EqualTo(rewindsThen));
+        }
+
+        private partial class PressProbe : Component, IKeyBindingHandler<ManiaAction>
+        {
+            public readonly List<(ManiaAction action, double time)> Pressed = new List<(ManiaAction, double)>();
+
+            public bool OnPressed(KeyBindingPressEvent<ManiaAction> e)
+            {
+                Pressed.Add((e.Action, Time.Current));
+                return false;
+            }
+
+            public void OnReleased(KeyBindingReleaseEvent<ManiaAction> e)
+            {
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void TestPlaysOnAfterASlip(bool strict)

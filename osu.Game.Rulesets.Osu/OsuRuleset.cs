@@ -22,6 +22,7 @@ using osu.Game.Rulesets.Configuration;
 using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Edit;
 using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Legacy;
 using osu.Game.Rulesets.Osu.Beatmaps;
 using osu.Game.Rulesets.Osu.Configuration;
@@ -30,6 +31,7 @@ using osu.Game.Rulesets.Osu.Edit;
 using osu.Game.Rulesets.Osu.Edit.Setup;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Objects;
+using osu.Game.Rulesets.Osu.Utils;
 using osu.Game.Rulesets.Osu.Replays;
 using osu.Game.Rulesets.Osu.Scoring;
 using osu.Game.Rulesets.Osu.Skinning.Argon;
@@ -499,5 +501,64 @@ namespace osu.Game.Rulesets.Osu
         }
 
         public override bool EditorShowScrollSpeed => false;
+
+        public override (double distance, double gap)? JumpTo(IBeatmap playable, double time)
+        {
+            var objects = playable.HitObjects;
+            int index = -1;
+
+            for (int i = 0; i < objects.Count; i++)
+            {
+                if (Math.Abs(objects[i].StartTime - time) < 1)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            if (index < 1 || objects[index] is not OsuHitObject to || objects[index - 1] is not OsuHitObject from || to is Spinner || from is Spinner)
+                return null;
+
+            return ((to.Position - from.EndPosition).Length / to.Radius, to.StartTime - from.GetEndTime());
+        }
+
+        public override bool PlaceJumps(IBeatmap playable, double from, double to, double radiiPerSecond)
+        {
+            var all = playable.HitObjects.OfType<OsuHitObject>().ToList();
+
+            // Never further than the mapper went anywhere in the map.
+            float farthest = all.Zip(all.Skip(1), (a, b) => a is Spinner || b is Spinner ? 0 : (b.Position - a.EndPosition).Length).DefaultIfEmpty(0).Max();
+
+            var here = all.Where(o => o.StartTime >= from - 1 && o.StartTime <= to + 1).ToList();
+
+            if (here.Count < 2)
+                return false;
+
+            var infos = OsuHitObjectGenerationUtils.GeneratePositionInfos(here);
+            bool moved = false;
+
+            for (int i = 1; i < here.Count; i++)
+            {
+                OsuHitObject before = here[i - 1], hitObject = here[i];
+                double gap = hitObject.StartTime - before.GetEndTime();
+
+                // Streams and stacks stay: only what's a jump already, a circle or more apart.
+                if (hitObject is Spinner || before is Spinner || gap <= 0 || infos[i].DistanceFromPrevious < 2 * hitObject.Radius)
+                    continue;
+
+                float wanted = (float)Math.Min(radiiPerSecond * hitObject.Radius * gap / 1000, farthest);
+
+                if (wanted > infos[i].DistanceFromPrevious + 1)
+                {
+                    infos[i].DistanceFromPrevious = wanted;
+                    moved = true;
+                }
+            }
+
+            if (moved)
+                OsuHitObjectGenerationUtils.RepositionHitObjects(infos);
+
+            return moved;
+        }
     }
 }

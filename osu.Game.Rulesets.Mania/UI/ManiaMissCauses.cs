@@ -6,8 +6,11 @@ using System.Collections.Generic;
 using System.Linq;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Mania.Objects;
+using osu.Game.Rulesets.Mania.Objects.Drawables;
+using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.UI;
+using osuTK;
 
 namespace osu.Game.Rulesets.Mania.UI
 {
@@ -64,6 +67,9 @@ namespace osu.Game.Rulesets.Mania.UI
             double now = Time.Current;
             double earliest = start - MissWindowOf(note);
             bool own = false, other = false;
+            double ownAt = double.NaN;
+            ManiaAction wrong = default;
+            double wrongOffBy = double.MaxValue;
 
             for (int ago = 0; ago < PressCount; ago++)
             {
@@ -77,12 +83,115 @@ namespace osu.Game.Rulesets.Mania.UI
                     continue;
 
                 if (columnOf(press.Action) == note.Column)
+                {
                     own = true;
+
+                    if (double.IsNaN(ownAt) || Math.Abs(press.Time - start) < Math.Abs(ownAt - start))
+                        ownAt = press.Time;
+                }
                 else if (Math.Abs(press.Time - start) <= hit)
+                {
                     other = true;
+
+                    // The one nearest its time is taken to be the one meant for it.
+                    if (Math.Abs(press.Time - start) < wrongOffBy)
+                    {
+                        wrongOffBy = Math.Abs(press.Time - start);
+                        wrong = press.Action;
+                    }
+                }
             }
 
+            if (!own && other && result != null)
+                rememberWrong(result, note.Column, columnOf(wrong), note.StartTime);
+
+            if (own && result != null && timingMark(note, ownAt) is { } mark)
+                lastMark = (result, mark);
+
             return own ? TIMING : other ? WRONG : NONE;
+        }
+
+        private (JudgementResult result, MissMark mark)? lastMark;
+
+        public override MissMark? MarkOf(JudgementResult result)
+        {
+            if (lastMark is { } last && last.result == result)
+                return last.mark;
+
+            // Hits count in a part for timing, and so do presses so early the game misses the note at once.
+            if (result.HitObject is Note note && (result.IsHit || result.TimeOffset < -HitWindowOf(note)))
+                return timingMark(note, result.TimeAbsolute);
+
+            return null;
+        }
+
+        /// <summary>
+        /// A press in the right column that was too early or too late: the ring is on the line, the dot where the note was then (2026-12-21: "can it be added something like that for taiko, mania and catch").
+        /// </summary>
+        private MissMark? timingMark(Note note, double pressed) => columnAt(note.Column) is Column column
+            ? TimingMark(column.HitObjectContainer, column.ScreenSpaceDrawQuad.Width / 2, note.StartTime, pressed)
+            : null;
+
+        public override MissMark? MarkOfStrayPress(int lane, double time)
+        {
+            Note? meant = null;
+            double nearest = double.MaxValue;
+
+            foreach (var drawable in ruleset.Playfield.AllHitObjects)
+            {
+                // A long note is meant for by its start.
+                DrawableHitObject start = drawable is DrawableHoldNote hold ? hold.Head : drawable;
+
+                if (start.HitObject is not Note note || note.Column == lane || start.Judged)
+                    continue;
+
+                double off = Math.Abs(note.StartTime - time);
+
+                if (off <= HitWindowOf(note) && off < nearest)
+                {
+                    nearest = off;
+                    meant = note;
+                }
+            }
+
+            return meant == null ? null : markOf(meant.Column, lane, meant.StartTime);
+        }
+
+        /// <summary>
+        /// A wrong key: the note's column and the one pressed, both at the judgement line.
+        /// </summary>
+        private void rememberWrong(JudgementResult result, int right, int pressed, double time)
+        {
+            if (markOf(right, pressed, time) is { } mark)
+                lastMark = (result, mark);
+        }
+
+        /// <summary>
+        /// The ring on the note, wherever it is (it follows it back in a rewind), the dot level with it in the column pressed.
+        /// </summary>
+        private MissMark? markOf(int right, int pressed, double time)
+        {
+            if (columnAt(right) is not Column column || columnAt(pressed) is not Column other)
+                return null;
+
+            MissMark at() => new MissMark(column.HitObjectContainer.ScreenSpacePositionAtTime(time), column.ScreenSpaceDrawQuad.Width / 2,
+                other.HitObjectContainer.ScreenSpacePositionAtTime(time)) { WrongBy = pressed - right };
+
+            return at() with { Follow = at };
+        }
+
+        private Column? columnAt(int index)
+        {
+            foreach (var stage in ruleset.Playfield.Stages)
+            {
+                foreach (var column in stage.Columns)
+                {
+                    if (column.Index == index)
+                        return column;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>

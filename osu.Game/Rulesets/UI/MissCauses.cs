@@ -58,9 +58,32 @@ namespace osu.Game.Rulesets.UI
         public abstract string? CauseOf(JudgementResult result);
 
         /// <summary>
-        /// Where the click was, for a miss whose cause is <see cref="AIM"/>: asked like <see cref="CauseOf"/>, right after it. Null for other misses or modes.
+        /// What to show for a miss whose cause is <see cref="AIM"/> or <see cref="WRONG"/>: asked like <see cref="CauseOf"/>, right after it. Null for other misses or modes.
         /// </summary>
-        public virtual AimMiss? AimMissOf(JudgementResult result) => null;
+        public virtual MissMark? MarkOf(JudgementResult result) => null;
+
+        /// <summary>
+        /// What to show for a press in a lane with nothing to hit there (a rewind by rule, before any note is missed): the note it was likely meant for, in another
+        /// lane near its time. Null if there's none.
+        /// </summary>
+        public virtual MissMark? MarkOfStrayPress(int lane, double time) => null;
+
+        /// <summary>
+        /// For notes that scroll to a line: a mark of a press that was too early or too late. The ring is where the note had to be (on the line), the dot where it was
+        /// when the key was pressed, as the osu! mark shows where the cursor was (2026-12-21: "can it be added something like that for taiko, mania and catch").
+        /// </summary>
+        /// <param name="container">What the note scrolls in.</param>
+        /// <param name="line">Where on the screen the note is hit.</param>
+        /// <param name="radius">Half the note's size, on the screen.</param>
+        /// <param name="noteTime">When the note had to be hit.</param>
+        /// <param name="pressed">When it was pressed.</param>
+        protected static MissMark TimingMark(Scrolling.ScrollingHitObjectContainer container, float radius, double noteTime, double pressed)
+        {
+            // On the note, wherever it is: after a rewind it's further back, where that part is played again (2026-12-21: "whould it make more sence to apear on the
+            // section you made that mistake"). The press is where its time is: before the note if early.
+            MissMark at() => new MissMark(container.ScreenSpacePositionAtTime(noteTime), radius, container.ScreenSpacePositionAtTime(pressed)) { OffBy = pressed - noteTime };
+            return at() with { Follow = at };
+        }
 
         private static readonly HitResult[] widest_first = { HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect };
 
@@ -93,6 +116,46 @@ namespace osu.Game.Rulesets.UI
 
             return Math.Max(hit, windows.WindowFor(HitResult.Miss));
         }
+    }
+
+    /// <summary>
+    /// Rewind Trainer: what the rewind's pause shows for a miss (2026-12-21, "show me what I did wrong"): a ring where it should have been, a dot where it was.
+    /// In screen space, taken when the miss is new.
+    /// </summary>
+    /// <param name="Target">The middle of where it should have been: the circle, the slider's ball, the note's column at the judgement line.</param>
+    /// <param name="Radius">How far from <paramref name="Target"/> still counts, on the screen.</param>
+    /// <param name="Pressed">Where it was: the cursor, or the column that was pressed.</param>
+    public readonly record struct MissMark(Vector2 Target, float Radius, Vector2 Pressed)
+    {
+        /// <summary>
+        /// For osu!: where the cursor was, in the playfield's units, for the record.
+        /// </summary>
+        public AimMiss? Aim { get; init; }
+
+        /// <summary>
+        /// For osu!: the cursor left a slider's follow circle while a button was held. <see cref="Aim"/> is then measured in follow-circle radii, and its way is the ball's.
+        /// </summary>
+        public bool Slider { get; init; }
+
+        /// <summary>
+        /// For a slider: where its ball went, from a moment before the cursor left it to a moment after, on the screen. The ring is the ball then.
+        /// </summary>
+        public System.Collections.Generic.IReadOnlyList<Vector2>? BallPath { get; init; }
+
+        /// <summary>
+        /// For notes that scroll: the mark where the note is now, so it goes back with it in a rewind and stays on it.
+        /// </summary>
+        public Func<MissMark>? Follow { get; init; }
+
+        /// <summary>
+        /// For mania: the column pressed less the column of the note (-1: the one to its left).
+        /// </summary>
+        public int? WrongBy { get; init; }
+
+        /// <summary>
+        /// For a press that was too early (below 0) or too late: by how much, in the song's milliseconds.
+        /// </summary>
+        public double? OffBy { get; init; }
     }
 
     /// <summary>

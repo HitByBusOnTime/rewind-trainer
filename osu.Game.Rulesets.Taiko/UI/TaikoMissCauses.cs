@@ -15,9 +15,35 @@ namespace osu.Game.Rulesets.Taiko.UI
     /// </summary>
     public partial class TaikoMissCauses : MissCauses<TaikoAction>
     {
+        private readonly DrawableTaikoRuleset ruleset;
+
         public TaikoMissCauses(DrawableTaikoRuleset ruleset)
             : base(ruleset)
         {
+            this.ruleset = ruleset;
+        }
+
+        private (JudgementResult result, double pressed)? lastTiming;
+
+        /// <summary>
+        /// A press of the right colour that was too early or too late: the ring is on the drum, the dot where the note was then (2026-12-21: "can it be added something like that for taiko, mania and catch").
+        /// Hits count in a part for timing, and so do presses so early the game misses the note at once.
+        /// </summary>
+        public override MissMark? MarkOf(JudgementResult result)
+        {
+            if (result.HitObject is not Hit hit)
+                return null;
+
+            double? pressed = result.IsHit || result.TimeOffset < -HitWindowOf(hit) ? result.TimeAbsolute
+                : lastTiming is { } last && last.result == result ? last.pressed
+                : null;
+
+            if (pressed == null)
+                return null;
+
+            var playfield = (TaikoPlayfield)ruleset.Playfield;
+            var drum = playfield.HitTarget.ScreenSpaceDrawQuad;
+            return TimingMark(playfield.HitObjectContainer, drum.Height / 2, hit.StartTime, pressed.Value);
         }
 
         protected override bool Counts(TaikoAction action) => action is TaikoAction.LeftCentre or TaikoAction.RightCentre or TaikoAction.LeftRim or TaikoAction.RightRim;
@@ -61,6 +87,7 @@ namespace osu.Game.Rulesets.Taiko.UI
             double now = Time.Current;
             double earliest = start - MissWindowOf(note);
             bool right = false, other = false;
+            double rightAt = double.NaN;
 
             for (int ago = 0; ago < PressCount; ago++)
             {
@@ -74,10 +101,18 @@ namespace osu.Game.Rulesets.Taiko.UI
                     continue;
 
                 if (colourOf(press.Action) == note.Type)
+                {
                     right = true;
+
+                    if (double.IsNaN(rightAt) || Math.Abs(press.Time - start) < Math.Abs(rightAt - start))
+                        rightAt = press.Time;
+                }
                 else if (Math.Abs(press.Time - start) <= hit)
                     other = true;
             }
+
+            if (right)
+                lastTiming = (result, rightAt);
 
             return right ? TIMING : other ? WRONG : NONE;
         }

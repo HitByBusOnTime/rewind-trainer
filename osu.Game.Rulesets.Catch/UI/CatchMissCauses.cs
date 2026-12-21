@@ -1,8 +1,13 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
+using System.Linq;
+using osu.Framework.Graphics;
+using osu.Game.Rulesets.Catch.Objects;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.UI;
+using osuTK;
 
 namespace osu.Game.Rulesets.Catch.UI
 {
@@ -11,6 +16,53 @@ namespace osu.Game.Rulesets.Catch.UI
     /// </summary>
     public partial class CatchMissCauses : MissCauses
     {
+        private readonly DrawableCatchRuleset ruleset;
+
+        /// <summary>
+        /// Everything the catcher has to be under, in order. Bananas are left out: missing them costs nothing.
+        /// </summary>
+        private PalpableCatchHitObject[]? toCatch;
+
+        public CatchMissCauses(DrawableCatchRuleset ruleset)
+        {
+            this.ruleset = ruleset;
+        }
+
         public override string? CauseOf(JudgementResult result) => AIM;
+
+        /// <summary>
+        /// As for an osu! circle: the ring is where the fruit came down, the dot where the catcher was, both on the plate's line. Whether the catcher stopped short
+        /// on the way from the fruit before, or went past, goes in the record (2026-12-21: "can it be added something like that for taiko, mania and catch").
+        /// </summary>
+        public override MissMark? MarkOf(JudgementResult result)
+        {
+            if (result.IsHit || result.HitObject is not PalpableCatchHitObject fruit || fruit is Banana)
+                return null;
+
+            var catcher = ((CatchPlayfield)ruleset.Playfield).CatcherArea.Catcher;
+
+            if (catcher.Parent is not Drawable space)
+                return null;
+
+            Vector2 at(float x) => space.ToScreenSpace(new Vector2(x, catcher.Y));
+
+            Vector2 target = at(fruit.EffectiveX);
+            Vector2 caughtAt = at(catcher.X);
+            float radius = (at(fruit.EffectiveX + catcher.CatchWidth / 2) - target).Length;
+            Vector2 from = previous(fruit) is PalpableCatchHitObject before ? at(before.EffectiveX) : target;
+
+            return new MissMark(target, radius, caughtAt) { Aim = new AimMiss(caughtAt, target, radius, from) };
+        }
+
+        private PalpableCatchHitObject? previous(PalpableCatchHitObject fruit)
+        {
+            toCatch ??= ruleset.Objects.SelectMany(o => o is JuiceStream stream ? stream.NestedHitObjects.OfType<PalpableCatchHitObject>() : o is PalpableCatchHitObject p ? new[] { p } : Array.Empty<PalpableCatchHitObject>())
+                               .Where(o => o is not Banana)
+                               .OrderBy(o => o.StartTime)
+                               .ToArray();
+
+            int index = Array.IndexOf(toCatch, fruit);
+            return index > 0 ? toCatch[index - 1] : null;
+        }
     }
 }

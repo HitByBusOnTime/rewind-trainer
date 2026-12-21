@@ -53,7 +53,7 @@ namespace osu.Game.Rulesets.Catch.UI
 
         protected override PassThroughInputManager CreateInputManager() => new CatchInputManager(Ruleset.RulesetInfo);
 
-        protected override MissCauses CreateMissCauses() => new CatchMissCauses();
+        protected override MissCauses CreateMissCauses() => new CatchMissCauses(this);
 
         public override DrawableHitObject<CatchHitObject>? CreateDrawableRepresentation(CatchHitObject h) => null;
 

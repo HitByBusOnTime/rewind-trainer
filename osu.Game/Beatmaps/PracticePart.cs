@@ -31,8 +31,9 @@ namespace osu.Game.Beatmaps
     /// as the player usually has (<paramref name="UsualNotBest"/>).</param>
     /// <param name="UsualNotBest">For a part chosen for timing, the player's usual share of hits that aren't the best: fewer than that in it passes it (2026-12-20). Zero for parts
     /// made before, where any hit that isn't the best counts as missing.</param>
+    /// <param name="Jumps">If its jumps were made faster, to the speed the player's hand is late at (osu!): that, in radii per second of the song (2026-12-21). Null if they're as made.</param>
     public record PracticePart(string Map, double Start, double End, double At, BeatmapDifficulty Difficulty, string? Chosen = null, RandomPlacement? Random = null, int? CountIn = null,
-                               double? Predicted = null, bool Timing = false, double UsualNotBest = 0)
+                               double? Predicted = null, bool Timing = false, double UsualNotBest = 0, double? Jumps = null)
     {
         /// <summary>
         /// How much later everything is here than in the map it's from.
@@ -55,7 +56,8 @@ namespace osu.Game.Beatmaps
         /// </summary>
         private string extras => (CountIn?.ToString(CultureInfo.InvariantCulture) ?? string.Empty)
                                  + (Predicted is double predicted ? ";p" + predicted.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty)
-                                 + (Timing ? ";t" + (UsualNotBest > 0 ? UsualNotBest.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty) : string.Empty);
+                                 + (Timing ? ";t" + (UsualNotBest > 0 ? UsualNotBest.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty) : string.Empty)
+                                 + (Jumps is double jumps ? ";j" + jumps.ToString("0.#", CultureInfo.InvariantCulture) : string.Empty);
 
         public static PracticePart Decode(string line)
         {
@@ -66,6 +68,7 @@ namespace osu.Game.Beatmaps
             double? predicted = null;
             bool timing = false;
             double usualNotBest = 0;
+            double? jumps = null;
 
             // The count-in came after 2026-12-18, before the placement: a map's hash is much longer.
             if (rest != null)
@@ -73,7 +76,8 @@ namespace osu.Game.Beatmaps
                 int comma = rest.IndexOf(',');
                 string first = comma < 0 ? rest : rest[..comma];
 
-                if (first.Length < 16)
+                // With all of them it can be longer than that, but a hash has no semicolons.
+                if (first.Length < 16 || first.Contains(';'))
                 {
                     string[] extras = first.Split(';');
                     countIn = int.TryParse(extras[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int beats) ? beats : null;
@@ -89,6 +93,8 @@ namespace osu.Game.Beatmaps
                         }
                         else if (extra.StartsWith('p') && double.TryParse(extra[1..], NumberStyles.Float, CultureInfo.InvariantCulture, out double chance))
                             predicted = chance;
+                        else if (extra.StartsWith('j') && double.TryParse(extra[1..], NumberStyles.Float, CultureInfo.InvariantCulture, out double speed))
+                            jumps = speed;
                     }
 
                     rest = comma < 0 ? null : rest[(comma + 1)..];
@@ -110,7 +116,7 @@ namespace osu.Game.Beatmaps
             };
 
             return new PracticePart(values[0], at(1), at(2), at(3), difficulty, string.IsNullOrEmpty(values.ElementAtOrDefault(10)) ? null : values[10],
-                placement?.Length == 2 ? new RandomPlacement(placement[0], placement[1]) : null, countIn, predicted, timing, usualNotBest);
+                placement?.Length == 2 ? new RandomPlacement(placement[0], placement[1]) : null, countIn, predicted, timing, usualNotBest, jumps);
         }
 
         private static string number(double value) => value.ToString(CultureInfo.InvariantCulture);

@@ -495,5 +495,17 @@ namespace osu.Game.Rulesets
         /// Can be overridden to avoid showing scroll speed changes in the editor.
         /// </summary>
         public virtual bool EditorShowScrollSpeed => true;
+
+        /// <summary>
+        /// Rewind Trainer: the jump to the object at a time, from the one before: how far, in the object's radii, and in how many milliseconds of the song.
+        /// Null where nothing is aimed at, or there's no object before.
+        /// </summary>
+        public virtual (double distance, double gap)? JumpTo(IBeatmap playable, double time) => null;
+
+        /// <summary>
+        /// Rewind Trainer: makes each jump between two times at least as fast as a speed, in radii per second of the song, by moving the objects further apart.
+        /// The directions stay, and nothing goes further than the farthest jump of the map. Returns whether anything moved.
+        /// </summary>
+        public virtual bool PlaceJumps(IBeatmap playable, double from, double to, double radiiPerSecond) => false;
     }
 }

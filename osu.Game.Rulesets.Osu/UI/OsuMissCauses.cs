@@ -6,6 +6,7 @@ using System.Linq;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Osu.Objects;
+using osu.Game.Rulesets.Osu.Objects.Drawables;
 using osu.Game.Rulesets.UI;
 using osuTK;
 
@@ -44,7 +45,11 @@ namespace osu.Game.Rulesets.Osu.UI
                 case SliderEndCircle:
                 case SliderTick:
                 case Slider:
-                    return result.IsHit || !anyHeld() ? TIMING : AIM;
+                    if (result.IsHit || !anyHeld())
+                        return TIMING;
+
+                    rememberSliderLeft(result);
+                    return AIM;
 
                 case HitCircle circle:
                     return result.IsHit ? TIMING : causeAt(circle, result);
@@ -98,7 +103,7 @@ namespace osu.Game.Rulesets.Osu.UI
 
             if (elsewhereInTime && !onItInTime)
             {
-                lastAimMiss = (result, new AimMiss(elsewhere, circle.StackedPosition, (float)circle.Radius, comingFrom(circle)));
+                remember(result, new AimMiss(elsewhere, circle.StackedPosition, (float)circle.Radius, comingFrom(circle)), false);
                 return AIM;
             }
 
@@ -112,9 +117,84 @@ namespace osu.Game.Rulesets.Osu.UI
             return NONE;
         }
 
-        private (JudgementResult result, AimMiss miss)? lastAimMiss;
+        private (JudgementResult result, MissMark mark)? lastMark;
 
-        public override AimMiss? AimMissOf(JudgementResult result) => lastAimMiss is { } last && last.result == result ? last.miss : null;
+        public override MissMark? MarkOf(JudgementResult result) => lastMark is { } last && last.result == result ? last.mark : null;
+
+        private void remember(JudgementResult result, AimMiss miss, bool slider)
+        {
+            var toScreen = ruleset.Playfield.GamefieldToScreenSpace;
+            Vector2 target = toScreen(miss.Target);
+            float radius = (toScreen(miss.Target + new Vector2(miss.Radius, 0)) - target).Length;
+
+            lastMark = (result, new MissMark(target, radius, toScreen(miss.Clicked)) { Aim = miss, Slider = slider });
+        }
+
+        /// <summary>
+        /// A slider let go of by leaving it with a button held: where the ball was and where the cursor was, the way being the ball's (behind it is short, ahead past).
+        /// </summary>
+        private void rememberSliderLeft(JudgementResult result)
+        {
+            if (sliderOf(result.HitObject) is not Slider slider)
+                return;
+
+            double time = Math.Clamp(Time.Current, slider.StartTime, slider.EndTime);
+            Vector2 ball = ballAt(slider, time);
+            float follow = (float)slider.Radius * DrawableSliderBall.FOLLOW_AREA;
+
+            // Where the ball came from, a little before; further back if it barely moved.
+            Vector2 way = Vector2.Zero;
+
+            foreach (double back in new[] { 60.0, 250.0 })
+            {
+                Vector2 moved = ball - ballAt(slider, Math.Max(slider.StartTime, time - back));
+
+                if (moved.Length > 1)
+                {
+                    way = Vector2.Normalize(moved);
+                    break;
+                }
+            }
+
+            Vector2 cursor = PositionOf(ruleset.KeyBindingInputManager.CurrentState.Mouse.Position);
+            remember(result, new AimMiss(cursor, ball, follow, ball - way * follow * 2), true);
+
+            // The ring alone, as big as the follow circle, said nothing about what happened (2026-12-21). It's the ball now, with the way the ball went:
+            // a third of a second before, as long as there's the slider, and a little after. Whether the cursor fell behind, went ahead or cut the curve shows against it.
+            if (lastMark is { } last && last.result == result)
+            {
+                var toScreen = ruleset.Playfield.GamefieldToScreenSpace;
+                double from = Math.Max(slider.StartTime, time - 330), to = Math.Min(slider.EndTime, time + 150);
+                float circle = (toScreen(ball + new Vector2((float)slider.Radius, 0)) - toScreen(ball)).Length;
+                var path = Enumerable.Range(0, 25).Select(i => toScreen(ballAt(slider, from + (to - from) * i / 24))).ToArray();
+
+                lastMark = (result, last.mark with { Radius = circle, BallPath = path });
+            }
+        }
+
+        private static Vector2 ballAt(Slider slider, double time) => slider.StackedPositionAt(slider.Duration > 0 ? Math.Clamp((time - slider.StartTime) / slider.Duration, 0, 1) : 0);
+
+        private Slider? sliderOf(HitObject hitObject)
+        {
+            if (hitObject is Slider slider)
+                return slider;
+
+            var objects = ruleset.Beatmap.HitObjects;
+            starts ??= objects.Select(o => o.StartTime).ToArray();
+
+            int at = Array.BinarySearch(starts, hitObject.StartTime + 0.5);
+            if (at < 0)
+                at = ~at;
+
+            // Objects can start while a slider still goes on: look back a few.
+            for (int i = at - 1; i >= 0 && i >= at - 8; i--)
+            {
+                if (objects[i] is Slider s && s.NestedHitObjects.Contains(hitObject))
+                    return s;
+            }
+
+            return null;
+        }
 
         private double[]? starts;
 

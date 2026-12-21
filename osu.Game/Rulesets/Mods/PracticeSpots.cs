@@ -79,8 +79,11 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="Predicted">The chance it's missed at the first try the next time, if that was predicted (<see cref="Beatmaps.PracticePart.Predicted"/>).</param>
         /// <param name="Timing">Whether it's chosen for the player's timing there, not for misses (<see cref="Beatmaps.PracticePart.Timing"/>).</param>
         /// <param name="UsualNotBest">For one chosen for timing, the player's usual share of hits that aren't the best (<see cref="Beatmaps.PracticePart.UsualNotBest"/>).</param>
+        /// <param name="NewLayout">Whether its notes are put in new places for the practice map, not where they were played.</param>
+        /// <param name="Jumps">If its jumps were made faster, to the speed the player's hand is late at: that, in radii per second (<see cref="Beatmaps.PracticePart.Jumps"/>).</param>
         public record Spot(string Map, double Start, double End, DateTime LastTried, int Tries = 0, int Passed = 0, string? Chosen = null, RandomPlacement? Random = null,
-                           DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0);
+                           DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0, bool NewLayout = false,
+                           double? Jumps = null);
 
         /// <param name="Raw">The map as it was made.</param>
         /// <param name="Playable">The map as it's played in the ruleset, without mods.</param>

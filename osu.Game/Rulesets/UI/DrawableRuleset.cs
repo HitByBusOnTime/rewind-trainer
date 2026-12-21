@@ -362,7 +362,9 @@ namespace osu.Game.Rulesets.UI
 
         public override string CauseOf(JudgementResult result) => missCauses?.CauseOf(result);
 
-        public override AimMiss? AimMissOf(JudgementResult result) => missCauses?.AimMissOf(result);
+        public override MissMark? MarkOf(JudgementResult result) => missCauses?.MarkOf(result);
+
+        public override MissMark? MarkOfStrayPress(int lane, double time) => missCauses?.MarkOfStrayPress(lane, time);
 
         protected virtual ReplayInputHandler CreateReplayInputHandler(Replay replay) => null;
 
@@ -518,9 +520,14 @@ namespace osu.Game.Rulesets.UI
         public virtual string CauseOf(JudgementResult result) => null;
 
         /// <summary>
-        /// Rewind Trainer: where the click was, for a miss whose cause is <see cref="MissCauses.AIM"/> (see <see cref="MissCauses.AimMissOf"/>). Ask right after <see cref="CauseOf"/>.
+        /// Rewind Trainer: what to show for a miss by aim or a wrong key (see <see cref="MissCauses.MarkOf"/>). Ask right after <see cref="CauseOf"/>.
         /// </summary>
-        public virtual AimMiss? AimMissOf(JudgementResult result) => null;
+        public virtual MissMark? MarkOf(JudgementResult result) => null;
+
+        /// <summary>
+        /// Rewind Trainer: what to show for a press with nothing to hit in its lane (see <see cref="MissCauses.MarkOfStrayPress"/>).
+        /// </summary>
+        public virtual MissMark? MarkOfStrayPress(int lane, double time) => null;
 
         /// <summary>
         /// The point in time at which gameplay starts, including any required lead-in for display purposes.
