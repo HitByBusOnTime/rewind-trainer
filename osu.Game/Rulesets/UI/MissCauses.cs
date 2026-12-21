@@ -57,6 +57,11 @@ namespace osu.Game.Rulesets.UI
         /// <returns>One of <see cref="ALL"/>, or null if it can't be told.</returns>
         public abstract string? CauseOf(JudgementResult result);
 
+        /// <summary>
+        /// Where the click was, for a miss whose cause is <see cref="AIM"/>: asked like <see cref="CauseOf"/>, right after it. Null for other misses or modes.
+        /// </summary>
+        public virtual AimMiss? AimMissOf(JudgementResult result) => null;
+
         private static readonly HitResult[] widest_first = { HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect };
 
         /// <summary>
@@ -88,6 +93,38 @@ namespace osu.Game.Rulesets.UI
 
             return Math.Max(hit, windows.WindowFor(HitResult.Miss));
         }
+    }
+
+    /// <summary>
+    /// Rewind Trainer: a click in time that missed by where the cursor was (2026-12-21, from the player's replays: 39% still on the way there, 26% past it,
+    /// 35% to the side). Positions are in the playfield's own units.
+    /// </summary>
+    /// <param name="Clicked">Where the cursor was at the click.</param>
+    /// <param name="Target">The middle of the note that was missed.</param>
+    /// <param name="Radius">The note's radius.</param>
+    /// <param name="From">Where the cursor came from: the end of the note before. The same as <paramref name="Target"/> if there's none.</param>
+    public readonly record struct AimMiss(Vector2 Clicked, Vector2 Target, float Radius, Vector2 From)
+    {
+        public const string SHORT = "short";
+        public const string PAST = "past";
+        public const string SIDE = "side";
+
+        private Vector2 way => (Target - From).Length > Radius ? Vector2.Normalize(Target - From) : Vector2.Zero;
+
+        /// <summary>
+        /// How far past the note the click was along the way to it, in radii: below 0 short of it, still on the way.
+        /// </summary>
+        public float Along => Vector2.Dot(Clicked - Target, way) / Radius;
+
+        /// <summary>
+        /// How far off to the side of the way to it the click was, in radii (all of the distance if there's no way to speak of).
+        /// </summary>
+        public float Sideways => way == Vector2.Zero ? (Clicked - Target).Length / Radius : Math.Abs(Vector2.Dot(Clicked - Target, way.PerpendicularLeft)) / Radius;
+
+        /// <summary>
+        /// <see cref="SHORT"/>, <see cref="PAST"/> or <see cref="SIDE"/>: whichever of the two directions it was off by more.
+        /// </summary>
+        public string Kind => Sideways >= Math.Abs(Along) ? SIDE : Along < 0 ? SHORT : PAST;
     }
 
     /// <summary>

@@ -218,8 +218,10 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="onlyFirstNote">Whether it didn't count, as the first note after a rewind (see <see cref="FirstNote"/>).</param>
         /// <param name="aim">How many notes it was meant to go back (see <see cref="RunUpChoice"/>). The song's start, long notes or a spot being repeated can make it another number.</param>
         /// <param name="cause">Why it went wrong, if that's known (<see cref="UI.MissCauses"/>).</param>
+        /// <param name="aimMiss">Where the click was, for a miss by aim: its kind and how far off, in radii, along the way to the note and to the side
+        /// (2026-12-21: to find out from more plays which kinds slowing down fixes).</param>
         public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean, bool repeating, bool onlyFirstNote = false, int? aim = null, string? cause = null,
-                            bool rule = false)
+                            bool rule = false, UI.AimMiss? aimMiss = null)
         {
             // Raw facts only. What they say about how much time the player needs is worked out from this file afterwards, so that can change without changing the game.
             int hit = starts.Count(s => s >= tryFrom && s < missed);
@@ -238,7 +240,8 @@ namespace osu.Game.Rulesets.Mods
 
             // What's practised after the map isn't part of the play, so it has names of its own.
             write(new { t = ended ? "backRewind" : "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), run, aim, speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating, onlyFirstNote, hold = roundOrNull(Hold), cause,
-                rule = rule ? true : (bool?)null });
+                rule = rule ? true : (bool?)null, aimKind = aimMiss?.Kind, aimAlong = aimMiss is { } a ? Math.Round(a.Along, 2) : (double?)null,
+                aimSide = aimMiss is { } s ? Math.Round(s.Sideways, 2) : (double?)null });
         }
 
         /// <summary>

@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Linq;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Osu.Objects;
@@ -65,6 +66,7 @@ namespace osu.Game.Rulesets.Osu.UI
             double now = Time.Current;
             double earliest = start - MissWindowOf(circle);
             bool onItInTime = false, elsewhereInTime = false, onItOutOfTime = false;
+            Vector2 elsewhere = default;
 
             for (int ago = 0; ago < PressCount; ago++)
             {
@@ -83,15 +85,22 @@ namespace osu.Game.Rulesets.Osu.UI
                 {
                     if (onIt)
                         onItInTime = true;
-                    else
+                    else if (!elsewhereInTime)
+                    {
+                        // The latest of them, as it's looked at from the latest back.
                         elsewhereInTime = true;
+                        elsewhere = press.Position;
+                    }
                 }
                 else if (onIt)
                     onItOutOfTime = true;
             }
 
             if (elsewhereInTime && !onItInTime)
+            {
+                lastAimMiss = (result, new AimMiss(elsewhere, circle.StackedPosition, (float)circle.Radius, comingFrom(circle)));
                 return AIM;
+            }
 
             if (onItInTime || onItOutOfTime)
                 return TIMING;
@@ -101,6 +110,33 @@ namespace osu.Game.Rulesets.Osu.UI
                 return TIMING;
 
             return NONE;
+        }
+
+        private (JudgementResult result, AimMiss miss)? lastAimMiss;
+
+        public override AimMiss? AimMissOf(JudgementResult result) => lastAimMiss is { } last && last.result == result ? last.miss : null;
+
+        private double[]? starts;
+
+        /// <summary>
+        /// Where the cursor comes from to a circle: the end of the object before it (a slider's head counts as its slider).
+        /// </summary>
+        private Vector2 comingFrom(HitCircle circle)
+        {
+            var objects = ruleset.Beatmap.HitObjects;
+            starts ??= objects.Select(o => o.StartTime).ToArray();
+
+            // The circle's own object (a slider for its head) is the first that starts at its time; the one before that is where the cursor comes from.
+            int own = Array.BinarySearch(starts, circle.StartTime - 0.5);
+            if (own < 0)
+                own = ~own;
+
+            int before = own - 1;
+
+            while (before >= 0 && objects[before] is Spinner)
+                before--;
+
+            return before >= 0 ? objects[before].StackedEndPosition : circle.StackedPosition;
         }
 
         private static bool isOn(OsuHitObject hitObject, Vector2 position) => Vector2.Distance(position, hitObject.StackedPosition) <= hitObject.Radius;

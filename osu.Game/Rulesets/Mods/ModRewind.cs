@@ -869,6 +869,20 @@ namespace osu.Game.Rulesets.Mods
         private Box flash = null!;
         private CircularContainer ring = null!;
         private CircularContainer marker = null!;
+
+        /// <summary>
+        /// Where the click was for a note missed by aim, shown while the rewind waits (2026-12-21: "show me what I did wrong"): the note's place, a dot where the cursor
+        /// was, and the line between. Only after a miss by aim, so it goes away by itself once the spot is hit.
+        /// </summary>
+        private Container missMark = null!;
+
+        private CircularContainer missRing = null!;
+        private Circle missDot = null!;
+        private Box missLine = null!;
+
+        private AimMiss? missedBy;
+
+        private static readonly Color4 miss_mark_colour = Color4Extensions.FromHex("ffb13d");
         private OsuSpriteText speedText = null!;
         private OsuSpriteText reasonText = null!;
 
@@ -961,6 +975,39 @@ namespace osu.Game.Rulesets.Mods
                         RelativeSizeAxes = Axes.Both,
                         Alpha = 0,
                         AlwaysPresent = true,
+                    },
+                },
+                missMark = new Container
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    Alpha = 0,
+                    Children = new Drawable[]
+                    {
+                        missLine = new Box
+                        {
+                            Origin = Anchor.CentreLeft,
+                            Colour = miss_mark_colour,
+                            Alpha = 0.8f,
+                            Height = 3,
+                        },
+                        missRing = new CircularContainer
+                        {
+                            Origin = Anchor.Centre,
+                            Masking = true,
+                            BorderThickness = 4,
+                            BorderColour = miss_mark_colour,
+                            Child = new Box
+                            {
+                                RelativeSizeAxes = Axes.Both,
+                                Alpha = 0,
+                                AlwaysPresent = true,
+                            },
+                        },
+                        missDot = new Circle
+                        {
+                            Origin = Anchor.Centre,
+                            Colour = miss_mark_colour,
+                        },
                     },
                 },
                 speedText = new OsuSpriteText
@@ -1230,6 +1277,7 @@ namespace osu.Game.Rulesets.Mods
             // Told now, from the presses up to this moment (see MissCauses). Only misses have one in the record of first tries.
             // A hit that isn't the best in a part for timing (MissesTheBest) is missed for its timing.
             string? cause = result.IsHit ? ModRewind.MissesTheBest(drawableRuleset.Beatmap, result) ? "timing" : null : drawableRuleset.CauseOf(result);
+            AimMiss? aimMiss = cause == MissCauses.AIM ? drawableRuleset.AimMissOf(result) : null;
 
             if (!mapIsOver && !drawableRuleset.HasReplayLoaded.Value && storage != null)
             {
@@ -1278,7 +1326,7 @@ namespace osu.Game.Rulesets.Mods
             }
 
             rewindFor(result.HitObject.StartTime, $"{result.Type} on {describe(result.HitObject)}, judged at {result.TimeAbsolute:N0} ({result.TimeOffset:+0;-0;0} ms)", firstTry, isSlip?.Invoke(result) == true,
-                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), brokeARule?.Invoke(result) == true);
+                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), brokeARule?.Invoke(result) == true, aimMiss);
         }
 
         /// <summary>
@@ -1310,7 +1358,7 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="isBeginning">Whether it's a note, or where a long one begins, and not something on the way or a press for nothing.</param>
         /// <param name="cause">Why it went wrong, for the record (see <see cref="MissCauses"/>).</param>
         /// <param name="byRule">Whether it was for a rule about how keys are pressed, not a note missed: it rewinds the same, but the speed stays (see <see cref="ModRewind.BrokeARule"/>).</param>
-        private void rewindFor(double missedTime, string reason, bool firstTry, bool slip, bool isBeginning = false, string? cause = null, bool byRule = false)
+        private void rewindFor(double missedTime, string reason, bool firstTry, bool slip, bool isBeginning = false, string? cause = null, bool byRule = false, AimMiss? aimMiss = null)
         {
             if (mapIsOver && (stuckSpots?.Repeating != true || resultsAreNext))
                 return;
@@ -1374,7 +1422,8 @@ namespace osu.Game.Rulesets.Mods
             if (!mapIsOver)
                 rewound();
 
-            practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule);
+            practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule, aimMiss);
+            missedBy = aimMiss;
 
             if (stuckSpots?.Repeating == true && !wasRepeating)
                 practiceLog?.Stuck(stuckSpots.Spot.start, stuckSpots.Spot.end, stuckSpots.Speed, stuckSpots.HalfCleanSpeed, stuckSpots.FullSpeed, stuckSpots.ForLater);
@@ -1602,6 +1651,38 @@ namespace osu.Game.Rulesets.Mods
         /// What was done after the landing has to be done again: a spinner kept its spins, so it showed and scored the same count
         /// however much it was spun after the rewind. Again on resuming, in case anything was spun while it held.
         /// </summary>
+        /// <summary>
+        /// Puts the mark of the last miss by aim where it was on the screen. False if there's nothing to show.
+        /// </summary>
+        private bool placeMissMark()
+        {
+            if (missedBy is not { } miss)
+                return false;
+
+            var toScreen = drawableRuleset.Playfield.GamefieldToScreenSpace;
+            Vector2 target = ToLocalSpace(toScreen(miss.Target));
+            Vector2 clicked = ToLocalSpace(toScreen(miss.Clicked));
+            float radius = (ToLocalSpace(toScreen(miss.Target + new Vector2(miss.Radius, 0))) - target).Length;
+
+            missRing.Position = target;
+            missRing.Size = new Vector2(radius * 2);
+            missDot.Position = clicked;
+            missDot.Size = new Vector2(Math.Max(10, radius * 0.35f));
+
+            // From the dot to the edge of the note.
+            Vector2 between = target - clicked;
+            float length = Math.Max(0, between.Length - radius);
+            missLine.Position = clicked;
+            missLine.Width = length;
+            missLine.Rotation = MathHelper.RadiansToDegrees(MathF.Atan2(between.Y, between.X));
+            return true;
+        }
+
+        /// <summary>
+        /// Where the last miss by aim was clicked, in the playfield's units, while its mark shows. For tests.
+        /// </summary>
+        public Vector2? MissMarkShownAt => missMark.Alpha > 0 ? drawableRuleset.Playfield.ScreenSpaceToGamefield(missDot.ScreenSpaceDrawQuad.Centre) : null;
+
         private void forgetLaterInput()
         {
             foreach (var entry in playedEntries)
@@ -1653,6 +1734,15 @@ namespace osu.Game.Rulesets.Mods
 
             if (marksTheFirst)
                 marker.FadeTo(1, 100).ScaleTo(jumping ? 1 : 3).ScaleTo(1, animationLength, Easing.OutQuint);
+
+            missMark.ClearTransforms();
+
+            if (missedBy != null && !jumping && placeMissMark())
+                missMark.FadeIn(100);
+            else
+                missMark.Alpha = 0;
+
+            missedBy = null;
 
             // Said once for each spot, where it's a surprise to be.
             reasonText.Text = jumping ? $"Back to a hard spot, {spotsToComeBackTo - stuckSpots!.LeftForLater} of {spotsToComeBackTo}" : string.Empty;
@@ -1706,6 +1796,7 @@ namespace osu.Game.Rulesets.Mods
             speedText.FadeOut(250);
             reasonText.FadeOut(250);
             marker.FadeOut(300);
+            missMark.FadeOut(300);
             flash.ClearTransforms();
             flash.FadeTo(0.45f).FadeOut(400, Easing.OutQuint);
 

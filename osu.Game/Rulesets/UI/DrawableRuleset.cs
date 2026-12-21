@@ -362,6 +362,8 @@ namespace osu.Game.Rulesets.UI
 
         public override string CauseOf(JudgementResult result) => missCauses?.CauseOf(result);
 
+        public override AimMiss? AimMissOf(JudgementResult result) => missCauses?.AimMissOf(result);
+
         protected virtual ReplayInputHandler CreateReplayInputHandler(Replay replay) => null;
 
         protected virtual ReplayRecorder CreateReplayRecorder(Score score) => null;
@@ -514,6 +516,11 @@ namespace osu.Game.Rulesets.UI
         /// Ask while the result is new. Null if the ruleset can't tell.
         /// </summary>
         public virtual string CauseOf(JudgementResult result) => null;
+
+        /// <summary>
+        /// Rewind Trainer: where the click was, for a miss whose cause is <see cref="MissCauses.AIM"/> (see <see cref="MissCauses.AimMissOf"/>). Ask right after <see cref="CauseOf"/>.
+        /// </summary>
+        public virtual AimMiss? AimMissOf(JudgementResult result) => null;
 
         /// <summary>
         /// The point in time at which gameplay starts, including any required lead-in for display purposes.

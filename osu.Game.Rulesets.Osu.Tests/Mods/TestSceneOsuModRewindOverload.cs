@@ -80,6 +80,11 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         /// </summary>
         private (double circle, int untilRewinds) tooEarly;
 
+        /// <summary>
+        /// A circle clicked in time but this far from it, until there have been this many rewinds.
+        /// </summary>
+        private (int index, Vector2 offset, int untilRewinds) offTarget = (-1, Vector2.Zero, 0);
+
         private readonly Dictionary<int, double> speedAfterRewinds = new Dictionary<int, double>();
 
         /// <summary>
@@ -107,6 +112,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             parts = Array.Empty<PracticePart>();
             leftOut = default;
             tooEarly = default;
+            offTarget = (-1, Vector2.Zero, 0);
             LocalConfig.SetValue(OsuSetting.AudioOffset, 0.0);
             speedAfterRewinds.Clear();
             wantedAfterRewinds.Clear();
@@ -197,11 +203,51 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                         continue;
 
                     lastPress = t;
-                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(positionOf(i)));
+                    Vector2 at = positionOf(i) + (i == offTarget.index && rewinds < offTarget.untilRewinds ? offTarget.offset : Vector2.Zero);
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(at));
                     InputManager.PressKey(Key.Z);
                     InputManager.ReleaseKey(Key.Z);
                 }
             }, 0, true));
+        }
+
+        /// <summary>
+        /// A circle clicked in time with the cursor still on its way there: the rewind shows where the click was, and the record says how it was missed
+        /// (2026-12-21: "show me what I did wrong"; in the player's replays 39% of misses by aim were short of the circle, 26% past it, 35% to the side).
+        /// </summary>
+        [Test]
+        public void TestAMissByAimShowsWhereTheClickWas()
+        {
+            Vector2 clicked = Vector2.Zero;
+            List<JObject> lines = null!;
+
+            AddStep("click short of the sixth circle", () =>
+            {
+                Vector2 offset = Vector2.Normalize(positionOf(4) - positionOf(5)) * 55;
+                offTarget = (5, offset, 1);
+                clicked = positionOf(5) + offset;
+                // Every other circle is hit, the one the other tests get stuck at too.
+                hitting = true;
+            });
+
+            createPlay(new OsuModRewindOverloadOnMiss(), Enumerable.Range(0, 16).Select(i => 1200d + i * 300).ToArray());
+
+            AddUntilStep("the mark shows where the click was", () => missMarkShownAt() is Vector2 at && Vector2.Distance(at, clicked) < 3);
+            AddUntilStep("missed by aim, short of it", () => (lines = readRecord()) != null && lines.Any(l => (string?)l["t"] == "rewind"));
+            AddAssert("in the record", () => lines.First(l => (string?)l["t"] == "rewind"), () => Is.Not.Null);
+            AddAssert("the cause", () => (string?)lines.First(l => (string?)l["t"] == "rewind")["cause"], () => Is.EqualTo("aim"));
+            AddAssert("the kind", () => (string?)lines.First(l => (string?)l["t"] == "rewind")["aimKind"], () => Is.EqualTo("short"));
+            AddAssert("about 55 units short", () => (double)lines.First(l => (string?)l["t"] == "rewind")["aimAlong"]!,
+                () => Is.EqualTo(-55 / Player.DrawableRuleset.Objects.OfType<HitCircle>().First().Radius).Within(0.05));
+            AddUntilStep("gone once it plays on", () => missMarkShownAt(), () => Is.Null);
+            AddUntilStep("hit the next time", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddAssert("no more rewinds", () => mod.Rewinds, () => Is.EqualTo(1));
+        }
+
+        private Vector2? missMarkShownAt()
+        {
+            var overlay = Player.ChildrenOfType<CompositeDrawable>().FirstOrDefault(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal));
+            return (Vector2?)overlay?.GetType().GetProperty("MissMarkShownAt")!.GetValue(overlay);
         }
 
         [TestCase(false)]
