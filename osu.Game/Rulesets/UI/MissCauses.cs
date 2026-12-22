@@ -202,13 +202,30 @@ namespace osu.Game.Rulesets.UI
         public double? PressedAt { get; init; }
 
         /// <summary>
+        /// For a click <see cref="AimMiss.SHORT"/> of its circle: when the cursor got onto it after the click, from the circle's time (below 0: before it), or
+        /// <see cref="double.PositiveInfinity"/> if it didn't before the circle was missed. Null if that isn't known.
+        /// </summary>
+        /// <remarks>
+        /// "Too short" was three mistakes in one, each with something else to do about it (2026-12-22, from 2,643 of them in the player's replays). In 49% the click was right on the beat
+        /// and the cursor came 51 ms after it, in 20% the click came 44 ms before the beat and the cursor was there by then, and in 31% the cursor stopped before it got there.
+        /// </remarks>
+        public double? CursorCame { get; init; }
+
+        /// <summary>
+        /// How many times in a row this note was missed the same way in this play, this one counted. 0 if it wasn't counted.
+        /// </summary>
+        public int Times { get; init; }
+
+        /// <summary>
         /// What was wrong, in a word or two.
         /// </summary>
         public string? Says => NotPressed ? "not pressed"
             : WrongBy != null ? "wrong key"
             : OffBy != null ? OffBy < 0 ? "too early" : "too late"
             : Slider ? "left the slider"
-            : Aim?.Kind switch { AimMiss.SHORT => "too short", AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null };
+            : Aim?.Kind switch { AimMiss.SHORT => shortBecause, AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null };
+
+        private string shortBecause => CursorCame switch { null => "too short", double.PositiveInfinity => "stopped short", <= 0 => "clicked too soon", _ => "cursor too late" };
     }
 
     /// <summary>

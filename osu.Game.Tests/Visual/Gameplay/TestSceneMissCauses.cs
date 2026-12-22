@@ -247,6 +247,72 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("none for other settings", () => AimRecord.Read(LocalStorage, settings with { Area = new Vector2(141, 88) }).plays, () => Is.Empty);
         }
 
+        /// <summary>
+        /// A click short of the circle says which of three it was: before the beat with the cursor there by then, on the beat with the cursor coming after it, or the cursor never got there.
+        /// The same one at the same note again is counted, and another one starts over (2026-12-22).
+        /// </summary>
+        [Test]
+        public void TestShortClickSaysWhyAndHowOften()
+        {
+            const double note = 2000;
+            Vector2 place = new Vector2(350, 200), shortOfIt = new Vector2(290, 200);
+            (double click, double arrive) soon = (note - 140, note - 100), late = (note - 10, note + 60), stopped = (note - 10, double.PositiveInfinity);
+            var tries = new[] { soon, soon, late, stopped, stopped, stopped };
+            int at = 0;
+            bool clicked = false, arrived = false, firstHit = false;
+
+            AddStep("watch for the mark", () => watchMark = true);
+            play(new OsuRuleset(), new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4 },
+                HitObjects = { new HitCircle { StartTime = 1000, Position = new Vector2(100, 200) }, new HitCircle { StartTime = note, Position = place } },
+            }, t =>
+            {
+                if (wentBack(t))
+                {
+                    if (clicked)
+                        at++;
+
+                    clicked = arrived = false;
+                    firstHit &= t > 1000;
+                }
+
+                slowBefore(t, new[] { note - 140, note - 100, note - 10, note + 60 });
+
+                if (t >= 1000 && t < 1150 && !firstHit)
+                {
+                    firstHit = true;
+                    clickAt(new Vector2(100, 200));
+                }
+
+                var (click, arrive) = at < tries.Length ? tries[at] : (note, double.PositiveInfinity);
+
+                if (t >= click && !clicked)
+                {
+                    clicked = true;
+                    clickAt(at < tries.Length ? shortOfIt : place);
+                }
+                else if (clicked && !arrived && t >= arrive)
+                {
+                    arrived = true;
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(place));
+                }
+            }, new Mod[] { new OsuModRewindOnMiss() }, "end");
+
+            AddAssert("each says why, and counts the same one", () => linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").Select(l => $"{l["says"]} {l["times"]}"),
+                () => Is.EqualTo(new[] { "clicked too soon 1", "clicked too soon 2", "cursor too late 1", "stopped short 1", "stopped short 2", "stopped short 3" }));
+            AddAssert("when the cursor came", () => linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").Select(l => (double?)l["cursorCame"] ?? double.NaN).ToArray(),
+                () => Has.Exactly(3).NaN.And.Exactly(2).InRange(-100d, 0d).And.Exactly(1).InRange(60d, 200d));
+            AddAssert("shown", () => seenLead?.says, () => Is.EqualTo("stopped short ×3"));
+
+            void clickAt(Vector2 position)
+            {
+                InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(position));
+                InputManager.PressKey(Key.Z);
+                InputManager.ReleaseKey(Key.Z);
+            }
+        }
+
         [TearDownSteps]
         public override void TearDownSteps()
         {

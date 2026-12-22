@@ -914,6 +914,11 @@ namespace osu.Game.Rulesets.Mods
         private (MissMark mark, double noteTime, LeadUp? lead)? missedBy;
 
         /// <summary>
+        /// How each note, by its time and lane, was missed the last time in this play, and how many times in a row like that.
+        /// </summary>
+        private readonly Dictionary<(double time, int? lane), (string? says, int? wrongBy, int times)> mistakes = new Dictionary<(double time, int? lane), (string? says, int? wrongBy, int times)>();
+
+        /// <summary>
         /// The last notes that were hit, and by how much each was off.
         /// </summary>
         private readonly List<(HitObject note, double offBy)> notesHit = new List<(HitObject note, double offBy)>();
@@ -1330,7 +1335,7 @@ namespace osu.Game.Rulesets.Mods
             }
 
             rewindFor(result.HitObject.StartTime, $"{result.Type} on {describe(result.HitObject)}, judged at {result.TimeAbsolute:N0} ({result.TimeOffset:+0;-0;0} ms)", firstTry, isSlip?.Invoke(result) == true,
-                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), brokeARule?.Invoke(result) == true, mark);
+                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), brokeARule?.Invoke(result) == true, mark, laneOfObject(result.HitObject));
         }
 
         /// <summary>
@@ -1362,7 +1367,7 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="isBeginning">Whether it's a note, or where a long one begins, and not something on the way or a press for nothing.</param>
         /// <param name="cause">Why it went wrong, for the record (see <see cref="MissCauses"/>).</param>
         /// <param name="byRule">Whether it was for a rule about how keys are pressed, not a note missed: it rewinds the same, but the speed stays (see <see cref="ModRewind.BrokeARule"/>).</param>
-        private void rewindFor(double missedTime, string reason, bool firstTry, bool slip, bool isBeginning = false, string? cause = null, bool byRule = false, MissMark? mark = null)
+        private void rewindFor(double missedTime, string reason, bool firstTry, bool slip, bool isBeginning = false, string? cause = null, bool byRule = false, MissMark? mark = null, int? lane = null)
         {
             if (mapIsOver && (stuckSpots?.Repeating != true || resultsAreNext))
                 return;
@@ -1426,6 +1431,7 @@ namespace osu.Game.Rulesets.Mods
             if (!mapIsOver)
                 rewound();
 
+            mark = toldMore(mark, noteTime, lane);
             practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule, mark);
 
             var lead = leadUpTo(noteTime, mark);
@@ -1677,6 +1683,39 @@ namespace osu.Game.Rulesets.Mods
 
             if (way[0].time < now - 2 * way_kept)
                 way.RemoveAll(w => w.time < now - way_kept);
+        }
+
+        /// <summary>
+        /// A mark with what's only known by the time the note is missed: whether the cursor still got to the circle after the click, and how many times in a row it was this mistake.
+        /// In the player's record the same note was missed the same way again in 73% of cases, against 27% (osu!) and 36% (mania) by chance: a habit there, not a slip.
+        /// </summary>
+        private MissMark? toldMore(MissMark? mark, double noteTime, int? lane)
+        {
+            if (mark is { Slider: false, PressedAt: double pressedAt, Aim: { Kind: AimMiss.SHORT } aim } shortOfIt)
+            {
+                bool isThere(Vector2 at) => Vector2.Distance(at, aim.Target) <= aim.Radius;
+
+                double came = way.Where(w => w.time > pressedAt && isThere(w.at)).Select(w => w.time).DefaultIfEmpty(double.PositiveInfinity).First();
+
+                // It may only have got there in this frame.
+                if (double.IsPositiveInfinity(came) && drawableRuleset.Causes?.Pointer is Vector2 now && isThere(now))
+                    came = fromTime;
+
+                mark = shortOfIt with { CursorCame = came - noteTime };
+            }
+
+            // Anywhere on a slider is the same slider.
+            var note = (mark?.Slider == true ? drawableRuleset.Objects.Select(o => o.StartTime).Where(t => t <= noteTime + 1).DefaultIfEmpty(noteTime).Max() : noteTime, lane);
+
+            if (mark is not MissMark shown)
+            {
+                mistakes.Remove(note);
+                return null;
+            }
+
+            int times = mistakes.TryGetValue(note, out var last) && last.says == shown.Says && last.wrongBy == shown.WrongBy ? last.times + 1 : 1;
+            mistakes[note] = (shown.Says, shown.WrongBy, times);
+            return shown with { Times = times };
         }
 
         private LeadUp? leadUpTo(double noteTime, MissMark? mark)
@@ -2095,8 +2134,11 @@ namespace osu.Game.Rulesets.Mods
                 pendingPress = null;
 
                 if (phase == Phase.Idle)
+                {
+                    var mark = drawableRuleset.MarkOfStrayPress(press.lane, press.time);
                     rewindFor(press.time, $"stray press in column {press.lane + 1} at {press.time:N0}", practiceLog?.IsNew(press.time) == true, true, cause: MissCauses.WRONG, byRule: true,
-                        mark: drawableRuleset.MarkOfStrayPress(press.lane, press.time));
+                        mark: mark, lane: press.lane - (mark?.WrongBy ?? 0));
+                }
             }
 
             // A pause may end with a key let go of where gameplay doesn't see it, so start afresh after one.

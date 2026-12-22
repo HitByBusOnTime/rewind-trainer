@@ -249,7 +249,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
 
                 var way = lead.way.Select(p => Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(p)).ToArray();
                 return Vector2.Distance(way[^1], clicked) < 5 && way.Any(p => Vector2.Distance(p, positionOf(4)) < 5) && way.Any(p => Vector2.Distance(p, positionOf(3)) < 5)
-                       && lead.says == "too short" && lead.signs.Length == 2;
+                       && lead.says == "stopped short" && lead.signs.Length == 2;
             });
             AddUntilStep("still there while the circles before it are played again", () =>
             {

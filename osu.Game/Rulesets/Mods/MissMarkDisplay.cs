@@ -147,7 +147,7 @@ namespace osu.Game.Rulesets.Mods
                         Margin = new MarginPadding { Horizontal = 6, Vertical = 2 },
                         Font = OsuFont.Default.With(size: 17, weight: FontWeight.Bold),
                         Colour = mark_colour,
-                        Text = mark.Says ?? string.Empty,
+                        Text = mark.Says == null ? string.Empty : mark.Times > 1 ? $"{mark.Says} ×{mark.Times}" : mark.Says,
                     },
                 },
             });

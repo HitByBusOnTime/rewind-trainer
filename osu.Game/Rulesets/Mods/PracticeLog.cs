@@ -247,7 +247,8 @@ namespace osu.Game.Rulesets.Mods
             // What's practised after the map isn't part of the play, so it has names of its own.
             write(new { t = ended ? "backRewind" : "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), run, aim, speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating, onlyFirstNote, hold = roundOrNull(Hold), cause,
                 rule = rule ? true : (bool?)null, aimKind = mark?.Aim?.Kind, aimAlong = mark?.Aim is { } a ? Math.Round(a.Along, 2) : (double?)null,
-                aimSide = mark?.Aim is { } s ? Math.Round(s.Sideways, 2) : (double?)null, aimSlider = mark?.Slider == true ? true : (bool?)null, wrongBy = mark?.WrongBy, offBy = mark?.OffBy is double off ? Math.Round(off) : (double?)null });
+                aimSide = mark?.Aim is { } s ? Math.Round(s.Sideways, 2) : (double?)null, aimSlider = mark?.Slider == true ? true : (bool?)null, wrongBy = mark?.WrongBy, offBy = mark?.OffBy is double off ? Math.Round(off) : (double?)null,
+                cursorCame = mark?.CursorCame is double came && double.IsFinite(came) ? Math.Round(came) : (double?)null, says = mark?.Says, times = mark?.Times });
         }
 
         /// <summary>
