@@ -432,6 +432,154 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             AddAssert("no rewind for either, and the note was hit", () => mod.Rewinds, () => Is.EqualTo(rewindsThen));
         }
 
+        /// <summary>
+        /// A key pressed too early for the first note after a rewind, and still down when the note gets to the line, hits it then. It used to do nothing, and the note was missed (2026-12-22).
+        /// Let go of just before the line it counts too.
+        /// </summary>
+        [TestCase("while going back", false)]
+        [TestCase("just too early", false)]
+        [TestCase("just too early", true)]
+        [TestCase("let go before the line", false)]
+        public void TestKeyHeldIntoTheFirstNoteAfterARewind(string when, bool longNotes)
+        {
+            const double missed = 4200;
+            ManiaHitObject[] notes = Enumerable.Range(0, 20).Select(i => longNotes
+                ? (ManiaHitObject)new HoldNote { StartTime = 1000 + i * 400, Duration = 200, Column = 0 }
+                : new Note { StartTime = 1000 + i * 400, Column = 0 }).ToArray();
+            ModRewind mod = null!;
+            Key key = Key.Unknown;
+            double first = double.NaN, pressedAt = double.NaN, normalPress = double.NegativeInfinity;
+            double? hitAt = null;
+            int rewindsSeen = 0, rewindsAtPress = -1;
+            bool down = false, tried = false, done = false;
+
+            AddUntilStep("never played before", forgetPlays);
+
+            CreateModTest(new ModTestData
+            {
+                Mods = new Mod[] { new ManiaModRewindOverloadOnMiss(), new ManiaModHalfTime { SpeedChange = { Value = 0.5 } } },
+                Autoplay = false,
+                CreateBeatmap = () =>
+                {
+                    var beatmap = new ManiaBeatmap(new StageDefinition(4));
+                    beatmap.HitObjects.AddRange(notes);
+                    beatmap.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 400 });
+                    return beatmap;
+                },
+                PassCondition = () => true,
+            });
+
+            AddStep("play, missing one note until the key was held into the first", () =>
+            {
+                mod = Player.GameplayState.Mods.OfType<ModRewind>().Single();
+                notes = Player.GameplayState.Beatmap.HitObjects.Cast<ManiaHitObject>().ToArray();
+                int columns = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).TotalColumns;
+                key = (Key)new ManiaRuleset().GetDefaultKeyBindings(columns).First(b => b.GetAction<ManiaAction>() == ManiaAction.Key1).KeyCombination.Keys.First();
+
+                Player.DrawableRuleset.NewResult += r =>
+                {
+                    if (tried && !done && r.HitObject.StartTime == first && r.IsHit && !double.IsNaN(pressedAt))
+                        hitAt ??= r.TimeAbsolute;
+                };
+
+                player = Scheduler.AddDelayed(() =>
+                {
+                    if (Player?.GameplayClockContainer == null || !Player.IsLoaded)
+                        return;
+
+                    double t = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+                    var window = notes[0] is HoldNote hold ? hold.Head.HitWindows : notes[0].HitWindows;
+                    double miss = window.WindowFor(HitResult.Miss), meh = window.WindowFor(HitResult.Meh);
+
+                    if (mod.Rewinds > rewindsSeen)
+                    {
+                        // Before the rewind has landed. A slow frame can skip the right time to press, so it's tried after each one.
+                        rewindsSeen = mod.Rewinds;
+                        release();
+                        normalPress = double.NegativeInfinity;
+                        first = double.NaN;
+                        tried = hitAt != null;
+
+                        if (when == "while going back" && !tried)
+                            pressEarly(t);
+                    }
+
+                    if (!Player.GameplayClockContainer.IsRunning)
+                        return;
+
+                    if (rewindsSeen > 0 && double.IsNaN(first))
+                        first = notes.Where(n => n.StartTime > t).Min(n => n.StartTime);
+
+                    if (when != "while going back" && !tried && !double.IsNaN(first) && t > first - miss + 2 && t < first - meh - 2)
+                        pressEarly(t);
+
+                    if (tried && !done)
+                    {
+                        // Held to the line and a bit after it, or to the end of the long note.
+                        double until = when == "let go before the line" ? first - meh * 0.6 : first + (longNotes ? 200 : 40);
+
+                        if (t < until)
+                            return;
+
+                        release();
+                        normalPress = first;
+
+                        // A slow frame skipped the time to let go of it before the line: once more, after the next rewind.
+                        if (when == "let go before the line" && hitAt >= first)
+                        {
+                            hitAt = null;
+                            done = true;
+                            return;
+                        }
+
+                        done = hitAt != null || t > first;
+
+                        if (hitAt == null && when != "let go before the line")
+                            return;
+                    }
+
+                    foreach (var note in notes)
+                    {
+                        if (note.StartTime == missed && hitAt == null)
+                            continue;
+
+                        if (!down && t >= note.StartTime - 10 && t <= note.StartTime + 60 && normalPress < note.StartTime)
+                        {
+                            normalPress = note.StartTime;
+                            InputManager.PressKey(key);
+                            down = true;
+                        }
+                    }
+
+                    if (down && (!tried || done) && t >= normalPress + (longNotes ? 195 : 30))
+                        release();
+                }, 0, true);
+
+                void pressEarly(double t)
+                {
+                    tried = true;
+                    done = false;
+                    pressedAt = t;
+                    rewindsAtPress = mod.Rewinds;
+                    InputManager.PressKey(key);
+                    down = true;
+                }
+
+                void release()
+                {
+                    if (down)
+                        InputManager.ReleaseKey(key);
+                    down = false;
+                }
+            });
+
+            AddUntilStep("the note was hit by the held key", () => hitAt != null);
+            AddAssert(when == "let go before the line" ? "when it was let go of" : "at the line", () => hitAt - first,
+                () => when == "let go before the line" ? Is.InRange(-100, -5) : Is.InRange(0, 60));
+            AddUntilStep("played on", () => Player.DrawableRuleset.FrameStableClock.CurrentTime > first + 350);
+            AddAssert("without another rewind", () => mod.Rewinds, () => Is.EqualTo(rewindsAtPress));
+        }
+
         private partial class PressProbe : Component, IKeyBindingHandler<ManiaAction>
         {
             public readonly List<(ManiaAction action, double time)> Pressed = new List<(ManiaAction, double)>();

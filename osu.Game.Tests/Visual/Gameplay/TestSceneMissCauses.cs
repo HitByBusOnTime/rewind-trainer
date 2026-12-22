@@ -303,6 +303,88 @@ namespace osu.Game.Tests.Visual.Gameplay
         }
 
         /// <summary>
+        /// The mark stays on its note when play goes on, and through a rewind for something else, until the section is played through (2026-12-22).
+        /// </summary>
+        [Test]
+        public void TestMarkStaysUntilTheSectionIsPassed()
+        {
+            Key pressing = Key.Unknown;
+            double meh = 0, miss = 0, last = 0, marked = double.NaN;
+            var pressedFor = new HashSet<double>();
+            double[] notes = { 1000, 2500, 4000, 5500, 7000, 9000 };
+            double early = double.NaN;
+            int rewindsAtMark = 0;
+            bool whilePlaying = false, afterAnother = false;
+            float offTheNote = 0;
+
+            play(new ManiaRuleset(), new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0 },
+                HitObjects = notes.Select(time => (HitObject)new Note { StartTime = time, Column = 1 }).ToList(),
+            }, t =>
+            {
+                if (pressing == Key.Unknown)
+                {
+                    int columns = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).TotalColumns;
+                    pressing = (Key)new ManiaRuleset().GetDefaultKeyBindings(columns).First(b => b.GetAction<ManiaAction>() == ManiaAction.Key2).KeyCombination.Keys.First();
+                    var windows = Player.GameplayState.Beatmap.HitObjects[1].HitWindows;
+                    meh = windows.WindowFor(HitResult.Meh);
+                    miss = windows.WindowFor(HitResult.Miss);
+                }
+
+                if (t < last - 100)
+                    pressedFor.RemoveWhere(note => note >= t);
+
+                bool shown = markShown() != null, forwards = t > last;
+                last = t;
+                int rewinds = Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds;
+
+                if (double.IsNaN(marked) && shown)
+                {
+                    marked = early;
+                    rewindsAtMark = rewinds;
+                }
+
+                if (!double.IsNaN(marked) && shown)
+                {
+                    if (forwards && t < marked - 300 && t > marked - 1400)
+                    {
+                        var column = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).Stages[0].Columns[1];
+                        offTheNote = Math.Max(offTheNote, Math.Abs(markShown()!.Value.ring.Y - column.HitObjectContainer.ScreenSpacePositionAtTime(marked).Y));
+                        whilePlaying = true;
+                    }
+
+                    afterAnother |= rewinds > rewindsAtMark;
+                }
+
+                foreach (double note in notes)
+                {
+                    // The one before it is left out, for a rewind with nothing to show, until that was seen.
+                    if (pressedFor.Contains(note) || t >= note + 60 || (note < marked && !afterAnother))
+                        continue;
+
+                    bool tooEarly = double.IsNaN(marked) && note > 1000 && note < 9000;
+
+                    if (t >= (tooEarly ? note - (meh + 2 * miss) / 3 : note))
+                    {
+                        if (tooEarly)
+                            early = note;
+
+                        pressedFor.Add(note);
+                        InputManager.PressKey(pressing);
+                        InputManager.ReleaseKey(pressing);
+                    }
+                }
+            }, new Mod[] { new ManiaModRewindOnMiss() }, "play");
+
+            AddUntilStep("shown after a rewind for another note", () => afterAnother);
+            AddUntilStep("and while playing", () => whilePlaying);
+            AddAssert("on its note all the time", () => offTheNote, () => Is.LessThan(30));
+            AddUntilStep("played past the note", () => Player.DrawableRuleset.FrameStableClock.CurrentTime > marked + 400);
+            AddUntilStep("gone then", markShown, () => Is.Null);
+        }
+
+        /// <summary>
         /// The same in taiko, where the notes come from the right.
         /// </summary>
         [Test]

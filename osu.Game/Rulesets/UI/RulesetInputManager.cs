@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
@@ -230,6 +231,53 @@ namespace osu.Game.Rulesets.UI
 
                 KeyBindings = KeyBindings.Where(static b => RealmKeyBindingStore.CheckValidForGameplay(b.KeyCombination)).ToList();
                 RealmKeyBindingStore.ClearDuplicateBindings(KeyBindings);
+            }
+
+            /// <summary>
+            /// Rewind Trainer: gives everything inside <paramref name="target"/> a press of a key that's down already, as if it was pressed now.
+            /// <see cref="KeyBindingContainer{T}.TriggerPressed"/> does nothing for those.
+            /// </summary>
+            /// <returns>What heard of it, for <see cref="ReleaseFor"/>.</returns>
+            public IReadOnlyList<Drawable> PressFor(Drawable target, T action)
+            {
+                var heard = new List<Drawable>();
+                var press = new KeyBindingPressEvent<T>(GetContainingInputManager()!.CurrentState, action);
+
+                foreach (var drawable in KeyBindingInputQueue.Where(d => d is IKeyBindingHandler<T> && isInside(d, target)).ToArray())
+                {
+                    heard.Add(drawable);
+                    press.Target = drawable;
+
+                    if (((IKeyBindingHandler<T>)drawable).OnPressed(press))
+                        break;
+                }
+
+                return heard;
+            }
+
+            /// <summary>
+            /// Rewind Trainer: tells what heard of a <see cref="PressFor"/> that the key was let go of.
+            /// </summary>
+            public void ReleaseFor(IReadOnlyList<Drawable> heard, T action)
+            {
+                var release = new KeyBindingReleaseEvent<T>(GetContainingInputManager()!.CurrentState, action);
+
+                foreach (var drawable in heard.Where(d => d.IsLoaded && d.Parent != null))
+                {
+                    release.Target = drawable;
+                    ((IKeyBindingHandler<T>)drawable).OnReleased(release);
+                }
+            }
+
+            private static bool isInside(Drawable drawable, Drawable target)
+            {
+                for (Drawable? d = drawable; d != null; d = d.Parent)
+                {
+                    if (d == target)
+                        return true;
+                }
+
+                return false;
             }
         }
 

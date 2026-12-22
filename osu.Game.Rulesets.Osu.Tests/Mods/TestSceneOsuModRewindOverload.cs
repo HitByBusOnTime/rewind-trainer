@@ -220,6 +220,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         {
             Vector2 clicked = Vector2.Zero;
             List<JObject> lines = null!;
+            double previous = double.PositiveInfinity;
 
             AddStep("click short of the sixth circle", () =>
             {
@@ -239,7 +240,14 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("the kind", () => (string?)lines.First(l => (string?)l["t"] == "rewind")["aimKind"], () => Is.EqualTo("short"));
             AddAssert("about 55 units short", () => (double)lines.First(l => (string?)l["t"] == "rewind")["aimAlong"]!,
                 () => Is.EqualTo(-55 / Player.DrawableRuleset.Objects.OfType<HitCircle>().First().Radius).Within(0.05));
-            AddUntilStep("gone once it plays on", () => missMarkShownAt(), () => Is.Null);
+            AddUntilStep("still there while the circles before it are played again", () =>
+            {
+                double t = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+                bool forwards = t > previous;
+                previous = t;
+                return forwards && t > 2000 && t < 2650 && missMarkShownAt() != null;
+            });
+            AddUntilStep("gone once it's hit", () => missMarkShownAt(), () => Is.Null);
             AddUntilStep("hit the next time", () => Player.ScoreProcessor.HasCompleted.Value);
             AddAssert("no more rewinds", () => mod.Rewinds, () => Is.EqualTo(1));
         }
