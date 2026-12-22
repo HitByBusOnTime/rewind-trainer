@@ -67,13 +67,6 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private const double slowed_by = 0.5;
 
-        /// <summary>
-        /// How much the speed goes down with each note on the way to a hard place, and up with each note after it.
-        /// </summary>
-        private const double slower_per_note = 0.02;
-
-        private const double faster_per_note = 0.03;
-
         private static readonly double[] shares = Enumerable.Range(0, (int)Math.Round((highest - lowest) / grid) + 1).Select(i => lowest + i * grid).ToArray();
 
         private readonly double[] starts;
@@ -90,8 +83,9 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="atAnySpeed">Whether the note at a time has a shape the player misses at any speed (<see cref="ShapeCatalog.IsMissedAtAnySpeed"/>). Misses there don't make a hard place.</param>
         /// <param name="byMap">How hard each note is by the map's own shape, as a share of the map's speed (1 = nothing special). It slows the map
         /// the same way, but doesn't make a place: that's for what the player was seen to miss.</param>
+        /// <param name="mostChange">The most the speed changes by before each note, on the way to a hard place and after it. As much as it takes if there's none.</param>
         public HardPlaces(double[] starts, double[] weights, IEnumerable<EarlierPlay>? plays = null, PartDifficulty? parts = null, int notesBetweenMisses = 30, Func<double, bool>? atAnySpeed = null,
-                          Func<double, double>? byMap = null)
+                          Func<double, double>? byMap = null, Func<int, double>? mostChange = null)
         {
             this.atAnySpeed = atAnySpeed;
             this.starts = starts;
@@ -124,10 +118,10 @@ namespace osu.Game.Rulesets.Mods
             speeds = hardness.Select((h, i) => Math.Pow(h * this.byMap[i], slowed_by)).ToArray();
 
             for (int i = starts.Length - 2; i >= 0; i--)
-                speeds[i] = Math.Min(speeds[i], speeds[i + 1] * (1 + slower_per_note));
+                speeds[i] = Math.Min(speeds[i], speeds[i + 1] * (1 + (mostChange?.Invoke(i + 1) ?? double.PositiveInfinity)));
 
             for (int i = 1; i < starts.Length; i++)
-                speeds[i] = Math.Min(speeds[i], speeds[i - 1] * (1 + faster_per_note));
+                speeds[i] = Math.Min(speeds[i], speeds[i - 1] * (1 + (mostChange?.Invoke(i) ?? double.PositiveInfinity)));
         }
 
         /// <summary>

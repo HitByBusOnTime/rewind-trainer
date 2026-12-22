@@ -202,7 +202,7 @@ namespace osu.Game.Tests.NonVisual
             // A little under it, as the top speed is one they kept up.
             Assert.That(average, Is.InRange(real * 0.75, real * 1.08));
             Assert.That(misses, Is.GreaterThan(2));
-            Assert.That(jump, Is.LessThan(1.021), "the music doesn't lurch");
+            Assert.That(jump, Is.LessThan(1.05), "the music doesn't lurch");
         }
 
         private static MeasuredMapSpeed hit(MeasuredMapSpeed speed, int from, int count)
@@ -280,11 +280,75 @@ namespace osu.Game.Tests.NonVisual
             for (int i = 40; i < 55; i++)
             {
                 hit(speed, i, 1);
-                Assert.That(speed.Speed, Is.InRange(last - 0.001, last * 1.03 + 0.011));
+                Assert.That(speed.Speed, Is.InRange(last - 0.001, last * (1 + SteadyTiming.MostChange(null, 200 / before)) + 0.011));
                 last = speed.Speed;
             }
 
             Assert.That(speed.Speed, Is.EqualTo(before).Within(0.03));
+        }
+
+        /// <summary>
+        /// How much the speed changes with a note comes from the player (2026-12-22): the more their hits are off anyway, the less a change throws them off.
+        /// </summary>
+        [Test]
+        public void TestSoonerBackWhenAChangeMattersLess()
+        {
+            Assert.That(notesUntilBack(40), Is.LessThan(notesUntilBack(10)));
+
+            static int notesUntilBack(double spread)
+            {
+                var speed = hit(known(1000, 1.2, 1.2), 0, 40);
+                double before = speed.Speed;
+                speed.Timing = new SteadyTiming((spread, 200));
+                speed.Learnt(0.7);
+
+                int notes = 0;
+
+                while (speed.Speed < before * 0.98 && notes < 200)
+                    hit(speed, 40 + notes++, 1);
+
+                return notes;
+            }
+        }
+
+        /// <summary>
+        /// However slow the hard spot was, the map gets back to its speed: once every step was so small at 1% that it stayed there.
+        /// </summary>
+        [Test]
+        public void TestBackAtItsSpeedFromNearlyAStandstill()
+        {
+            var speed = hit(known(1000, 1.2, 1.2), 0, 40);
+            double before = speed.Speed;
+
+            speed.Learnt(0.01);
+            hit(speed, 40, 110);
+
+            Assert.That(speed.Speed, Is.EqualTo(before).Within(0.05));
+        }
+
+        /// <summary>
+        /// With a miss slowing it down by 5% at most, it never got to the speed of someone who can only play the map at a third of it.
+        /// </summary>
+        [Test]
+        public void TestFindsSomeoneFarSlowerThanTheMap()
+        {
+            for (int seed = 0; seed < 10; seed++)
+            {
+                const double real = 0.35;
+                var random = new Random(seed);
+                var speed = new MeasuredMapSpeed(notes(1000), between_misses, expectedFor: _ => 1);
+                int tries = 0;
+
+                for (int i = 0; speed.Speed > real * 1.2 && tries < 400; tries++)
+                {
+                    if (random.NextDouble() < 1 - Math.Exp(-Math.Pow(speed.Speed / real, 5) / between_misses))
+                        speed.Missed(1000 + i++ * 200);
+                    else
+                        hit(speed, i++, 1);
+                }
+
+                Assert.That(tries, Is.LessThan(300), $"seed {seed}");
+            }
         }
 
         [Test]
@@ -401,7 +465,7 @@ namespace osu.Game.Tests.NonVisual
         }
 
         [Test]
-        public void TestSlowsDownALittleAtATimeButNeverUnderOnePercent()
+        public void TestSlowsDownWithEveryMissButNeverUnderOnePercent()
         {
             var speed = new MeasuredMapSpeed(notes(1500), between_misses);
 
@@ -409,7 +473,7 @@ namespace osu.Game.Tests.NonVisual
             {
                 double before = speed.Speed;
                 speed.Missed(1000 + i * 2000);
-                Assert.That(speed.Speed, Is.InRange(before * 0.95 - 0.0101, before));
+                Assert.That(speed.Speed, Is.LessThanOrEqualTo(before));
             }
 
             Assert.That(speed.Speed, Is.EqualTo(0.01));
@@ -555,7 +619,7 @@ namespace osu.Game.Tests.NonVisual
             single.Hit(1000);
             single.Missed(1000);
 
-            Assert.That(single.Speed, Is.InRange(0.8, 0.9));
+            Assert.That(single.Speed, Is.InRange(0.5, 0.9), "all that's known of the player");
         }
     }
 }

@@ -69,6 +69,35 @@ namespace osu.Game.Rulesets.UI
         public virtual MissMark? MarkOfStrayPress(int lane, double time) => null;
 
         /// <summary>
+        /// What to show for a note nothing was pressed for (<see cref="NONE"/>): only the ring on it.
+        /// </summary>
+        public virtual MissMark? MarkOfNotPressed(JudgementResult result) => null;
+
+        /// <summary>
+        /// Where the cursor or the catcher is now, in the playfield's units. Null in modes without one.
+        /// </summary>
+        public virtual Vector2? Pointer => null;
+
+        /// <summary>
+        /// Where on the screen to show that <see cref="Pointer"/> was somewhere at a time.
+        /// </summary>
+        public virtual Vector2 PointerOnScreen(Vector2 pointer, double time) => pointer;
+
+        /// <summary>
+        /// Whether a note lies over a mark that the mark isn't about, so it could be taken for that one's: it doesn't show then.
+        /// </summary>
+        /// <param name="mark">The mark, as it is on the screen now.</param>
+        /// <param name="noteTime">When the note it's about is, or the part of it that was missed.</param>
+        /// <returns>Whether there's one, how much of the mark can still be hidden (from 1 to 0, which it is when its own note appears, 2026-12-22:
+        /// "a speed wich makes it so it isnt like purple when the corect circle apears"), and how long a change takes in the song's milliseconds.</returns>
+        public virtual (bool over, float most, double fade) AnotherNoteOver(MissMark mark, double noteTime) => (false, 0, 1);
+
+        /// <summary>
+        /// For notes that scroll: where on the screen a note would be hit at a time, in its lane. Null in other modes.
+        /// </summary>
+        public virtual Vector2? PressOnScreen(HitObject note, double time) => null;
+
+        /// <summary>
         /// For notes that scroll to a line: a mark of a press that was too early or too late. The ring is where the note had to be (on the line), the dot where it was
         /// when the key was pressed, as the osu! mark shows where the cursor was (2026-12-21: "can it be added something like that for taiko, mania and catch").
         /// </summary>
@@ -138,9 +167,14 @@ namespace osu.Game.Rulesets.UI
         public bool Slider { get; init; }
 
         /// <summary>
-        /// For a slider: where its ball went, from a moment before the cursor left it to a moment after, on the screen. The ring is the ball then.
+        /// For a slider: its whole way from its start, on the screen. The ring is the ball when the cursor left it.
         /// </summary>
         public System.Collections.Generic.IReadOnlyList<Vector2>? BallPath { get; init; }
+
+        /// <summary>
+        /// For a slider: how far from its ball the cursor could be, on the screen.
+        /// </summary>
+        public float? FollowRadius { get; init; }
 
         /// <summary>
         /// For notes that scroll: the mark where the note is now, so it goes back with it in a rewind and stays on it.
@@ -156,6 +190,25 @@ namespace osu.Game.Rulesets.UI
         /// For a press that was too early (below 0) or too late: by how much, in the song's milliseconds.
         /// </summary>
         public double? OffBy { get; init; }
+
+        /// <summary>
+        /// Nothing was pressed, so there's only the ring.
+        /// </summary>
+        public bool NotPressed { get; init; }
+
+        /// <summary>
+        /// When the press was that <see cref="Pressed"/> is about, if it was before the miss itself.
+        /// </summary>
+        public double? PressedAt { get; init; }
+
+        /// <summary>
+        /// What was wrong, in a word or two.
+        /// </summary>
+        public string? Says => NotPressed ? "not pressed"
+            : WrongBy != null ? "wrong key"
+            : OffBy != null ? OffBy < 0 ? "too early" : "too late"
+            : Slider ? "left the slider"
+            : Aim?.Kind switch { AimMiss.SHORT => "too short", AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null };
     }
 
     /// <summary>

@@ -1263,6 +1263,7 @@ namespace osu.Game
             loadComponentSingleFile(new BackgroundDataStoreProcessor(), Add);
             loadComponentSingleFile(new PracticeMapUpdater(), Add, true);
             loadComponentSingleFile(new PracticeDataSharing(), Add);
+            loadComponentSingleFile(new AimAutoAdjust(), Add, true);
             loadComponentSingleFile<BeatmapStore>(detachedBeatmapStore = new RealmDetachedBeatmapStore(), Add, true);
             loadComponentSingleFile(new QueueController(), Add, true);
 

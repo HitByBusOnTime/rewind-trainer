@@ -102,6 +102,18 @@ namespace osu.Game.Rulesets.Mods
         public double HalfCleanSpeed => likelihood.Select((l, i) => l * speedAt(i)).Sum();
 
         /// <summary>
+        /// How unsure the <see cref="HalfCleanSpeed"/> still is, as a standard deviation.
+        /// </summary>
+        public double Unsure
+        {
+            get
+            {
+                double middle = HalfCleanSpeed;
+                return Math.Sqrt(likelihood.Select((l, i) => l * (speedAt(i) - middle) * (speedAt(i) - middle)).Sum());
+            }
+        }
+
+        /// <summary>
         /// The fastest speed with a fair chance of a clean pass.
         /// </summary>
         public double Best(double slowest) => fastestWith(wanted_chance, slowest);

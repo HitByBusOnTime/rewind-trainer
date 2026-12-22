@@ -2,9 +2,20 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
+using osu.Framework.Allocation;
+using osu.Framework.Graphics;
+using osu.Framework.Input;
+using osu.Framework.Input.StateChanges;
+using osu.Framework.Platform;
+using osu.Game.Input;
 using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Osu.Judgements;
+using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Rulesets.Osu.Objects.Drawables;
 using osu.Game.Rulesets.UI;
@@ -27,12 +38,163 @@ namespace osu.Game.Rulesets.Osu.UI
             this.ruleset = ruleset;
         }
 
+        [Resolved]
+        private GameHost host { get; set; } = null!;
+
+        [Resolved]
+        private Storage? storage { get; set; }
+
+        [Resolved]
+        private AimAutoAdjust? autoAdjust { get; set; }
+
+        /// <summary>
+        /// The clicks for circles since the last <see cref="saveAim"/>, for <see cref="AimAutoAdjust"/>, and the settings they were made with.
+        /// </summary>
+        private readonly List<AimClick> aim = new List<AimClick>();
+
+        private AimSettings? aimedWith;
+
+        protected override void OnNewResult(JudgementResult result)
+        {
+            base.OnNewResult(result);
+
+            if (result.HitObject is not HitCircle circle || !IsPressedFor(circle) || !movesCursor)
+                return;
+
+            Vector2? clicked = result.IsHit ? (result as OsuHitCircleJudgementResult)?.CursorPositionAtHit
+                : causeAt(circle, result) == AIM && MarkOf(result)?.Aim is AimMiss miss ? miss.Clicked
+                : null;
+
+            if (clicked == null)
+                return;
+
+            var screen = host.Window?.ClientSize ?? new Size(1366, 768);
+            Vector2 middle = new Vector2(screen.Width, screen.Height) / 2;
+            float unit = (PointerOnScreen(new Vector2(OsuPlayfield.BASE_SIZE.X, 0), 0) - PointerOnScreen(Vector2.Zero, 0)).Length / OsuPlayfield.BASE_SIZE.X;
+
+            // As it is now, as it can be changed in the middle of a play.
+            var settings = AimSettings.Now(host, byPen, unit);
+
+            if (settings == null)
+                return;
+
+            if (aimedWith?.SameAs(settings) == false)
+                saveAim();
+
+            aimedWith = settings;
+
+            Vector2 onScreen(Vector2 inPlayfield) => (PointerOnScreen(inPlayfield, 0) - middle) / unit;
+            aim.Add(new AimClick(onScreen(circle.StackedPosition), onScreen(clicked.Value), onScreen(comingFrom(circle)), (float)circle.Radius));
+        }
+
+        /// <summary>
+        /// Whether the player moves the cursor over circles that stay where they are.
+        /// </summary>
+        private bool movesCursor => !ruleset.HasReplayLoaded.Value
+                                    && !ruleset.Mods.Any(m => m is ModAutoplay or ModRelax or OsuModAutopilot or OsuModMagnetised or OsuModRepel or OsuModWiggle or OsuModTransform or OsuModTouchDevice);
+
+        private bool byPen
+        {
+            get
+            {
+                // Only the outermost of them hears from the device itself.
+                IInput? source = null;
+
+                for (Drawable? d = ruleset; d != null; d = d.Parent)
+                {
+                    if (d is InputManager input)
+                        source = input.CurrentState.Mouse.LastSource ?? source;
+                }
+
+                return source is MousePositionAbsoluteInputFromPen or MousePositionRelativeInputFromPen or MouseButtonInputFromPen;
+            }
+        }
+
+        private void saveAim()
+        {
+            if (aim.Count > 0 && aimedWith != null && storage != null)
+            {
+                AimRecord.Write(storage, aimedWith, aim);
+                autoAdjust?.PlayRecorded(aimedWith);
+            }
+
+            aim.Clear();
+        }
+
+        protected override void Dispose(bool isDisposing)
+        {
+            saveAim();
+            base.Dispose(isDisposing);
+        }
+
         protected override bool Counts(OsuAction action) => action is OsuAction.LeftButton or OsuAction.RightButton;
 
         protected override Vector2 PositionOf(Vector2 screenSpacePosition) => ruleset.Playfield.ScreenSpaceToGamefield(screenSpacePosition);
 
         // The ends of a slider are circles too, but they're followed, not clicked.
         protected override bool IsPressedFor(HitObject hitObject) => hitObject is HitCircle and not SliderEndCircle;
+
+        public override Vector2? Pointer => PositionOf(ruleset.KeyBindingInputManager.CurrentState.Mouse.Position);
+
+        public override Vector2 PointerOnScreen(Vector2 pointer, double time) => ruleset.Playfield.GamefieldToScreenSpace(pointer);
+
+        public override (bool over, float most, double fade) AnotherNoteOver(MissMark mark, double noteTime)
+        {
+            var objects = ruleset.Beatmap.HitObjects;
+            starts ??= objects.Select(o => o.StartTime).ToArray();
+
+            int own = Array.BinarySearch(starts, noteTime + 1);
+            own = own < 0 ? ~own - 1 : own;
+
+            if (own < 0 || objects[own] is not OsuHitObject itsNote)
+                return (false, 0, 1);
+
+            // Half as long as circles take to fade in on this map, so it's well on its way as the other one shows.
+            double fade = Math.Max(1, itsNote.TimeFadeIn / 2);
+            double untilItsNote = itsNote.StartTime - itsNote.TimePreempt - Time.Current;
+            return (untilItsNote > 0 && anotherNoteOver(mark, noteTime), (float)Math.Clamp(untilItsNote / fade, 0, 1), fade);
+        }
+
+        private bool anotherNoteOver(MissMark mark, double noteTime)
+        {
+            foreach (var drawable in ruleset.Playfield.HitObjectContainer.AliveObjects)
+            {
+                if (drawable.HitObject is not OsuHitObject note || note is Spinner)
+                    continue;
+
+                double end = note.GetEndTime();
+
+                // Its own, also when a part of a slider was missed.
+                if (noteTime >= note.StartTime - 1 && noteTime <= end + 1)
+                    continue;
+
+                // Still to be clicked, or a slider that's being followed.
+                bool clicked = (drawable is DrawableSlider slider ? slider.HeadCircle : drawable).Judged;
+
+                if (clicked && Time.Current >= end)
+                    continue;
+
+                Vector2 at = clicked && note is Slider followed ? ballAt(followed, Time.Current) : note.StackedPosition;
+                Vector2 edge = PointerOnScreen(at + new Vector2((float)note.Radius, 0), 0);
+                at = PointerOnScreen(at, 0);
+
+                if ((clicked && note is not Slider) || (at - mark.Target).Length >= mark.Radius + (edge - at).Length)
+                    continue;
+
+                return true;
+            }
+
+            return false;
+        }
+
+        public override MissMark? MarkOfNotPressed(JudgementResult result)
+        {
+            if (result.HitObject is not HitCircle circle)
+                return null;
+
+            Vector2 target = PointerOnScreen(circle.StackedPosition, 0);
+            return new MissMark(target, (PointerOnScreen(circle.StackedPosition + new Vector2((float)circle.Radius, 0), 0) - target).Length, target) { NotPressed = true };
+        }
 
         public override string? CauseOf(JudgementResult result)
         {
@@ -72,6 +234,7 @@ namespace osu.Game.Rulesets.Osu.UI
             double earliest = start - MissWindowOf(circle);
             bool onItInTime = false, elsewhereInTime = false, onItOutOfTime = false;
             Vector2 elsewhere = default;
+            double elsewhereAt = 0;
 
             for (int ago = 0; ago < PressCount; ago++)
             {
@@ -95,6 +258,7 @@ namespace osu.Game.Rulesets.Osu.UI
                         // The latest of them, as it's looked at from the latest back.
                         elsewhereInTime = true;
                         elsewhere = press.Position;
+                        elsewhereAt = press.Time;
                     }
                 }
                 else if (onIt)
@@ -103,7 +267,7 @@ namespace osu.Game.Rulesets.Osu.UI
 
             if (elsewhereInTime && !onItInTime)
             {
-                remember(result, new AimMiss(elsewhere, circle.StackedPosition, (float)circle.Radius, comingFrom(circle)), false);
+                remember(result, new AimMiss(elsewhere, circle.StackedPosition, (float)circle.Radius, comingFrom(circle)), false, elsewhereAt);
                 return AIM;
             }
 
@@ -121,13 +285,13 @@ namespace osu.Game.Rulesets.Osu.UI
 
         public override MissMark? MarkOf(JudgementResult result) => lastMark is { } last && last.result == result ? last.mark : null;
 
-        private void remember(JudgementResult result, AimMiss miss, bool slider)
+        private void remember(JudgementResult result, AimMiss miss, bool slider, double? pressedAt = null)
         {
             var toScreen = ruleset.Playfield.GamefieldToScreenSpace;
             Vector2 target = toScreen(miss.Target);
             float radius = (toScreen(miss.Target + new Vector2(miss.Radius, 0)) - target).Length;
 
-            lastMark = (result, new MissMark(target, radius, toScreen(miss.Clicked)) { Aim = miss, Slider = slider });
+            lastMark = (result, new MissMark(target, radius, toScreen(miss.Clicked)) { Aim = miss, Slider = slider, PressedAt = pressedAt });
         }
 
         /// <summary>
@@ -159,16 +323,15 @@ namespace osu.Game.Rulesets.Osu.UI
             Vector2 cursor = PositionOf(ruleset.KeyBindingInputManager.CurrentState.Mouse.Position);
             remember(result, new AimMiss(cursor, ball, follow, ball - way * follow * 2), true);
 
-            // The ring alone, as big as the follow circle, said nothing about what happened (2026-12-21). It's the ball now, with the way the ball went:
-            // a third of a second before, as long as there's the slider, and a little after. Whether the cursor fell behind, went ahead or cut the curve shows against it.
+            // The ring alone, as big as the follow circle, said nothing about what happened (2026-12-21). It's the ball now, on the whole slider from its start: a piece of the
+            // way with a ring in the middle of it didn't look like a slider (2026-12-22: "why its not the circle where the slider begins").
             if (lastMark is { } last && last.result == result)
             {
                 var toScreen = ruleset.Playfield.GamefieldToScreenSpace;
-                double from = Math.Max(slider.StartTime, time - 330), to = Math.Min(slider.EndTime, time + 150);
                 float circle = (toScreen(ball + new Vector2((float)slider.Radius, 0)) - toScreen(ball)).Length;
-                var path = Enumerable.Range(0, 25).Select(i => toScreen(ballAt(slider, from + (to - from) * i / 24))).ToArray();
+                var path = Enumerable.Range(0, 49).Select(i => toScreen(slider.StackedPosition + slider.Path.PositionAt(i / 48.0))).ToArray();
 
-                lastMark = (result, last.mark with { Radius = circle, BallPath = path });
+                lastMark = (result, last.mark with { Radius = circle, FollowRadius = last.mark.Radius, BallPath = path });
             }
         }
 

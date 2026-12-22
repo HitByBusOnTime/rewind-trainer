@@ -103,5 +103,17 @@ namespace osu.Game.Tests.NonVisual
             for (int i = from; i < from + count; i++)
                 timing.Hit(offset(i, spread));
         }
+
+        /// <summary>
+        /// How much the speed may change before a note: more for someone whose hits are further off anyway, and where notes are close together.
+        /// </summary>
+        [Test]
+        public void TestMostChange()
+        {
+            Assert.That(SteadyTiming.MostChange(new SteadyTiming((35, 200)), 222), Is.EqualTo(0.079).Within(0.001));
+            Assert.That(SteadyTiming.MostChange(new SteadyTiming((10, 200)), 222), Is.LessThan(SteadyTiming.MostChange(new SteadyTiming((35, 200)), 222)));
+            Assert.That(SteadyTiming.MostChange(new SteadyTiming((35, 200)), 100), Is.GreaterThan(SteadyTiming.MostChange(new SteadyTiming((35, 200)), 222)));
+            Assert.That(SteadyTiming.MostChange(null, 200), Is.EqualTo(SteadyTiming.MostChange(new SteadyTiming(), 200)), "until it's known");
+        }
     }
 }

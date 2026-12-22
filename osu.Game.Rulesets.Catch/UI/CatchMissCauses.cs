@@ -30,8 +30,22 @@ namespace osu.Game.Rulesets.Catch.UI
 
         public override string? CauseOf(JudgementResult result) => AIM;
 
+        private CatchPlayfield playfield => (CatchPlayfield)ruleset.Playfield;
+
+        public override Vector2? Pointer => new Vector2(playfield.CatcherArea.Catcher.X, 0);
+
         /// <summary>
-        /// As for an osu! circle: the ring is where the fruit came down, the dot where the catcher was, both on the plate's line. Whether the catcher stopped short
+        /// As high as a fruit is that lands at that time, so the catcher's way goes up between the fruits it was meant for.
+        /// </summary>
+        public override Vector2 PointerOnScreen(Vector2 pointer, double time)
+        {
+            var catcher = playfield.CatcherArea.Catcher;
+            float x = catcher.Parent is Drawable space ? space.ToScreenSpace(new Vector2(pointer.X, catcher.Y)).X : pointer.X;
+            return new Vector2(x, playfield.HitObjectContainer.ScreenSpacePositionAtTime(time).Y);
+        }
+
+        /// <summary>
+        /// As for an osu! circle: the ring is on the fruit, wherever it is after the rewind, and the dot level with it where the catcher was. Whether the catcher stopped short
         /// on the way from the fruit before, or went past, goes in the record (2026-12-21: "can it be added something like that for taiko, mania and catch").
         /// </summary>
         public override MissMark? MarkOf(JudgementResult result)
@@ -39,7 +53,7 @@ namespace osu.Game.Rulesets.Catch.UI
             if (result.IsHit || result.HitObject is not PalpableCatchHitObject fruit || fruit is Banana)
                 return null;
 
-            var catcher = ((CatchPlayfield)ruleset.Playfield).CatcherArea.Catcher;
+            var catcher = playfield.CatcherArea.Catcher;
 
             if (catcher.Parent is not Drawable space)
                 return null;
@@ -51,7 +65,11 @@ namespace osu.Game.Rulesets.Catch.UI
             float radius = (at(fruit.EffectiveX + catcher.CatchWidth / 2) - target).Length;
             Vector2 from = previous(fruit) is PalpableCatchHitObject before ? at(before.EffectiveX) : target;
 
-            return new MissMark(target, radius, caughtAt) { Aim = new AimMiss(caughtAt, target, radius, from) };
+            var aim = new AimMiss(caughtAt, target, radius, from);
+            float catcherX = catcher.X;
+
+            MissMark now() => new MissMark(PointerOnScreen(new Vector2(fruit.EffectiveX, 0), fruit.StartTime), radius, PointerOnScreen(new Vector2(catcherX, 0), fruit.StartTime)) { Aim = aim };
+            return now() with { Follow = now };
         }
 
         private PalpableCatchHitObject? previous(PalpableCatchHitObject fruit)

@@ -215,9 +215,30 @@ namespace osu.Game.Tests.NonVisual
                 speeds.Add(spots.Speed);
             }
 
-            Assert.That(speeds[1] - speeds[0], Is.InRange(0.04, 0.09));
+            Assert.That(speeds[1] - speeds[0], Is.InRange(0.04, 0.12));
             Assert.That(speeds[2] - speeds[1], Is.GreaterThan(speeds[1] - speeds[0]));
             Assert.That(speeds, Has.Count.LessThanOrEqualTo(6));
+        }
+
+        /// <summary>
+        /// Always slower while it's missed, but never all the way to a standstill.
+        /// </summary>
+        [Test]
+        public void TestManyMissesInARowDontStopTheMusic()
+        {
+            var spots = new StuckSpots(circles(), Array.Empty<BreakPeriod>(), (missed, _) => missed - 500, 3, 0.75, 2, true);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, 1.2, 1.2);
+
+            double last = spots.Speed;
+
+            for (int i = 0; i < 8; i++)
+            {
+                spots.Missed(5000);
+                Assert.That(spots.Speed, Is.InRange(last * 0.5, last - 0.001));
+                last = spots.Speed;
+            }
         }
 
         /// <summary>

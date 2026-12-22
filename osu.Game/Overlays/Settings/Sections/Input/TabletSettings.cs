@@ -218,6 +218,10 @@ namespace osu.Game.Overlays.Settings.Sections.Input
             areaSize.BindTo(tabletHandler.AreaSize);
             areaSize.BindValueChanged(val => Schedule(() =>
             {
+                // Not from the sliders, but the trainer fitting it to the player's clicks (AimAutoAdjust): both sides as they are, not held to a locked aspect ratio.
+                if (val.NewValue == areaSize.Value && (val.NewValue.X != sizeX.Value || val.NewValue.Y != sizeY.Value))
+                    aspectLock.Value = false;
+
                 sizeX.Value = val.NewValue.X;
                 sizeY.Value = val.NewValue.Y;
             }), true);

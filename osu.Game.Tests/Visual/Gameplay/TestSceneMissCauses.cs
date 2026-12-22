@@ -7,11 +7,14 @@ using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using osu.Framework.Allocation;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Input.Bindings;
+using osu.Framework.Screens;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
+using osu.Game.Input;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Catch;
 using osu.Game.Rulesets.Catch.Mods;
@@ -31,6 +34,7 @@ using osu.Game.Rulesets.Taiko;
 using osu.Game.Rulesets.Taiko.Mods;
 using osu.Game.Rulesets.Taiko.Objects;
 using osu.Game.Rulesets.UI;
+using osu.Game.Screens.Play;
 using osuTK;
 using osuTK.Input;
 
@@ -53,6 +57,17 @@ namespace osu.Game.Tests.Visual.Gameplay
 
         private bool watchMark;
 
+        /// <summary>
+        /// Never added, so it only hears of the plays.
+        /// </summary>
+        [Cached]
+        private readonly AimAutoAdjust autoAdjust = new AimAutoAdjust();
+
+        /// <summary>
+        /// What led up to the last mark, as last shown.
+        /// </summary>
+        private (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? seenLead;
+
         protected override Ruleset CreatePlayerRuleset() => playing;
 
         protected override bool HasCustomSteps => true;
@@ -64,6 +79,8 @@ namespace osu.Game.Tests.Visual.Gameplay
         {
             presses?.Cancel();
             watchMark = false;
+            seenLead = null;
+            lastSeen = backBy = 0;
         });
 
         [Test]
@@ -139,6 +156,102 @@ namespace osu.Game.Tests.Visual.Gameplay
             }, new Mod[] { new OsuModRewindOnMiss() }, "rewind");
 
             AddAssert("it was for aim", () => (string?)linesOf(PracticeLog.FILENAME).First(l => (string?)l["t"] == "rewind")["cause"], () => Is.EqualTo(MissCauses.AIM));
+        }
+
+        /// <summary>
+        /// A mark doesn't show while a circle it isn't about lies over it, and is all the way back when its own circle appears, also if the other is still there (2026-12-22).
+        /// </summary>
+        [Test]
+        public void TestMarkUnderAnotherCircle()
+        {
+            double[] times = { 1000, 1800, 2300 };
+            Vector2 marked = new Vector2(300, 200);
+            Vector2[] places = { new Vector2(80, 80), marked + new Vector2(30, 10), marked };
+            bool[] pressed = new bool[3];
+            var seen = new List<(double time, float hidden)>();
+            double last = 0;
+
+            play(new OsuRuleset(), new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4, ApproachRate = 9 },
+                HitObjects = times.Select((time, i) => (HitObject)new HitCircle { StartTime = time, Position = places[i] }).ToList(),
+            }, t =>
+            {
+                int rewinds = Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds;
+
+                for (int i = 0; i < 3; i++)
+                {
+                    if (t < times[i] - 200)
+                        pressed[i] = false;
+
+                    if (t < times[i] || pressed[i])
+                        continue;
+
+                    pressed[i] = true;
+                    // The last one is missed by aim the first time.
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(places[i] + (i == 2 && rewinds == 0 ? new Vector2(-70, 0) : Vector2.Zero)));
+                    InputManager.PressKey(Key.Z);
+                    InputManager.ReleaseKey(Key.Z);
+                }
+
+                if (t > last && rewinds > 0 && (float?)overlayValue("MissMarkHidden") is float hidden)
+                    seen.Add((t, hidden));
+
+                last = t;
+            }, new Mod[] { new OsuModRewindOnMiss() }, "play");
+
+            AddUntilStep("played through", () => Player.ScoreProcessor.HasCompleted.Value);
+            // Circles are there 600 ms before their time on this map: the other from 1200 to 1800, its own from 1700.
+            AddAssert("hidden while the other circle is there", () => seen.Where(s => s.time < 1550).Max(s => s.hidden), () => Is.GreaterThan(0.7f));
+            AddAssert("back as its circle appears", () => seen.Where(s => s.time >= 1700).ToArray(), () => Is.Not.Empty.And.All.Matches<(double time, float hidden)>(s => s.hidden == 0));
+            AddAssert("and not all at once", () => seen.Zip(seen.Skip(1)).Where(p => p.Second.time - p.First.time < 30).Max(p => Math.Abs(p.Second.hidden - p.First.hidden)), () => Is.LessThan(0.4f));
+        }
+
+        /// <summary>
+        /// Where the circles of a play were clicked is kept with the tablet's or the mouse's settings, for <see cref="AimAutoAdjust"/> (2026-12-22): on the circle, and off it but in time.
+        /// </summary>
+        [Test]
+        public void TestClicksAreKeptForAutoAdjust()
+        {
+            var settings = new AimSettings { Tablet = true, Area = new Vector2(140, 88), Middle = new Vector2(76, 48), Rotation = 180, Screen = new Vector2(900, 480) };
+            double[] times = { 1000, 1500, 2000 };
+            Vector2[] places = { new Vector2(100, 100), new Vector2(300, 200), new Vector2(400, 300) };
+            Vector2[] offsets = { Vector2.Zero, new Vector2(10, -5), new Vector2(60, 0) };
+            var done = new HashSet<int>();
+
+            AddStep("with a tablet", () => AimSettings.InTests = settings);
+            AddAssert("no play to look at", () => autoAdjust.Waiting, () => Is.Null);
+
+            play(new OsuRuleset(), new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4 },
+                HitObjects = times.Select((time, i) => (HitObject)new HitCircle { StartTime = time, Position = places[i] }).ToList(),
+            }, t =>
+            {
+                for (int i = 0; i < times.Length; i++)
+                {
+                    if (t < times[i] || !done.Add(i))
+                        continue;
+
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(places[i] + offsets[i]));
+                    InputManager.PressKey(Key.Z);
+                    InputManager.ReleaseKey(Key.Z);
+                }
+            }, Array.Empty<Mod>(), "end");
+
+            AddStep("leave", () => Player.Exit());
+            AddUntilStep("three clicks with these settings", () => AimRecord.Read(LocalStorage, settings).plays.LastOrDefault()?.Count, () => Is.EqualTo(3));
+            AddAssert("each as far off as it was", () => AimRecord.Read(LocalStorage, settings).plays.Last().Select((c, i) => (c.At - c.Target - offsets[i]).Length).Max(), () => Is.LessThan(1));
+            AddAssert("from the circle before", () => AimRecord.Read(LocalStorage, settings).plays.Last().Skip(1).Select((c, i) => (c.Target - c.From - (places[i + 1] - places[i])).Length).Max(), () => Is.LessThan(1));
+            AddUntilStep("to be looked at", () => autoAdjust.Waiting?.SameAs(settings) == true);
+            AddAssert("none for other settings", () => AimRecord.Read(LocalStorage, settings with { Area = new Vector2(141, 88) }).plays, () => Is.Empty);
+        }
+
+        [TearDownSteps]
+        public override void TearDownSteps()
+        {
+            base.TearDownSteps();
+            AddStep("without a tablet", () => AimSettings.InTests = null);
         }
 
         /// <summary>
@@ -267,7 +380,7 @@ namespace osu.Game.Tests.Visual.Gameplay
                 }
 
                 // A slow frame can skip a press: the note is missed without one and played again after the rewind. Another miss's mark isn't the one looked for.
-                if (t < last - 100)
+                if (wentBack(t))
                     pressedFor.RemoveWhere(note => note >= t);
                 last = t;
 
@@ -275,9 +388,14 @@ namespace osu.Game.Tests.Visual.Gameplay
                     seenMark = null;
 
                 if (seenMark != null)
+                {
+                    slowBefore(t, Array.Empty<double>());
                     return;
+                }
 
                 // Hit on time, then so early that the game misses it: before the Meh window, inside the miss window. A slow frame can make that a hit, so there are a few to try.
+                slowBefore(t, early.Where(note => !pressedFor.Contains(note)).Select(note => note - meh));
+
                 foreach (double note in early.Prepend(1000))
                 {
                     if (!pressedFor.Contains(note) && (note == 1000 ? t >= 1000 : t >= note - (meh + 2 * miss) / 3 && t < note))
@@ -297,24 +415,27 @@ namespace osu.Game.Tests.Visual.Gameplay
                 var column = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).Stages[0].Columns[1];
                 return Math.Abs(m.ring.X - column.ScreenSpaceDrawQuad.Centre.X) < 2 && Math.Abs(m.dot.X - m.ring.X) < 1 && m.dot.Y > m.ring.Y + 10;
             });
+            AddUntilStep("says so", () => seenLead?.says, () => Is.EqualTo("too early"));
+            AddAssert("with how the notes before it were pressed, on their column", () => seenLead!.Value.signs.All(s => Math.Abs(s.dot.X - seenMark!.Value.ring.X) < 2));
+            AddUntilStep("no way of a cursor in the record", () => leadLine()["way"]!.Type == JTokenType.Null);
             AddUntilStep("rewound", () => timedLine() != null);
             AddAssert("timing", () => (string?)timedLine()!["cause"], () => Is.EqualTo(MissCauses.TIMING));
             AddAssert("early by as much as it was pressed", () => (double?)timedLine()!["offBy"], () => Is.InRange(-miss, -meh));
         }
 
         /// <summary>
-        /// The mark stays on its note when play goes on, and through a rewind for something else, until the section is played through (2026-12-22).
+        /// The mark stays on its note when play goes on, until the section is played through. After another mistake only that one's shows (2026-12-22).
         /// </summary>
-        [Test]
-        public void TestMarkStaysUntilTheSectionIsPassed()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestMarkStaysUntilPassedOrAnotherMistake(bool another)
         {
             Key pressing = Key.Unknown;
             double meh = 0, miss = 0, last = 0, marked = double.NaN;
             var pressedFor = new HashSet<double>();
             double[] notes = { 1000, 2500, 4000, 5500, 7000, 9000 };
             double early = double.NaN;
-            int rewindsAtMark = 0;
-            bool whilePlaying = false, afterAnother = false;
+            bool whilePlaying = false, afterAnother = false, earlierOneToo = false;
             float offTheNote = 0;
 
             play(new ManiaRuleset(), new Beatmap
@@ -332,35 +453,38 @@ namespace osu.Game.Tests.Visual.Gameplay
                     miss = windows.WindowFor(HitResult.Miss);
                 }
 
-                if (t < last - 100)
+                if (wentBack(t))
                     pressedFor.RemoveWhere(note => note >= t);
 
-                bool shown = markShown() != null, forwards = t > last;
+                // The notes left out have marks too (only a ring), so it's looked for by its note.
+                var marks = ((double noteTime, Vector2 dot, Vector2 ring)[]?)overlayValue("MissMarksShown") ?? Array.Empty<(double noteTime, Vector2 dot, Vector2 ring)>();
+                var ofEarly = marks.Where(m => Math.Abs(m.noteTime - early) < 1 && m.dot != m.ring).ToArray();
+                bool shown = ofEarly.Length > 0, forwards = t > last;
                 last = t;
-                int rewinds = Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds;
 
                 if (double.IsNaN(marked) && shown)
-                {
                     marked = early;
-                    rewindsAtMark = rewinds;
-                }
+
+                // The note before the marked one.
+                afterAnother |= marks.Any(m => Math.Abs(m.noteTime - (marked - 1500)) < 1);
+                earlierOneToo |= marks.Length > 1 || (afterAnother && shown);
 
                 if (!double.IsNaN(marked) && shown)
                 {
                     if (forwards && t < marked - 300 && t > marked - 1400)
                     {
                         var column = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).Stages[0].Columns[1];
-                        offTheNote = Math.Max(offTheNote, Math.Abs(markShown()!.Value.ring.Y - column.HitObjectContainer.ScreenSpacePositionAtTime(marked).Y));
+                        offTheNote = Math.Max(offTheNote, Math.Abs(ofEarly[0].ring.Y - column.HitObjectContainer.ScreenSpacePositionAtTime(marked).Y));
                         whilePlaying = true;
                     }
-
-                    afterAnother |= rewinds > rewindsAtMark;
                 }
+
+                slowBefore(t, notes.Where(note => double.IsNaN(marked) && note > 1000 && note < 9000 && !pressedFor.Contains(note)).Select(note => note - meh));
 
                 foreach (double note in notes)
                 {
-                    // The one before it is left out, for a rewind with nothing to show, until that was seen.
-                    if (pressedFor.Contains(note) || t >= note + 60 || (note < marked && !afterAnother))
+                    // The one before it is left out, for a rewind for another note, until that was seen.
+                    if (pressedFor.Contains(note) || t >= note + 60 || (another && note < marked && !afterAnother))
                         continue;
 
                     bool tooEarly = double.IsNaN(marked) && note > 1000 && note < 9000;
@@ -377,11 +501,17 @@ namespace osu.Game.Tests.Visual.Gameplay
                 }
             }, new Mod[] { new ManiaModRewindOnMiss() }, "play");
 
-            AddUntilStep("shown after a rewind for another note", () => afterAnother);
-            AddUntilStep("and while playing", () => whilePlaying);
-            AddAssert("on its note all the time", () => offTheNote, () => Is.LessThan(30));
+            if (another)
+                AddUntilStep("the other mistake has a mark", () => afterAnother);
+            else
+            {
+                AddUntilStep("shown while playing", () => whilePlaying);
+                AddAssert("on its note all the time", () => offTheNote, () => Is.LessThan(30));
+            }
+
             AddUntilStep("played past the note", () => Player.DrawableRuleset.FrameStableClock.CurrentTime > marked + 400);
             AddUntilStep("gone then", markShown, () => Is.Null);
+            AddAssert("never two, and not the earlier one again", () => earlierOneToo, () => Is.False);
         }
 
         /// <summary>
@@ -411,7 +541,7 @@ namespace osu.Game.Tests.Visual.Gameplay
                 }
 
                 // As in mania: a skipped press is tried again after the rewind, and another miss's mark isn't the one looked for.
-                if (t < last - 100)
+                if (wentBack(t))
                     pressedFor.RemoveWhere(note => note >= t);
                 last = t;
 
@@ -419,9 +549,14 @@ namespace osu.Game.Tests.Visual.Gameplay
                     seenMark = null;
 
                 if (seenMark != null)
+                {
+                    slowBefore(t, Array.Empty<double>());
                     return;
+                }
 
                 // Past the Ok window, inside the miss window. A slow frame can make that a hit, so there are a few to try.
+                slowBefore(t, early.Where(note => !pressedFor.Contains(note)).Select(note => note - ok));
+
                 foreach (double note in early.Prepend(1000))
                 {
                     if (!pressedFor.Contains(note) && (note == 1000 ? t >= 1000 : t >= note - (ok + 2 * miss) / 3 && t < note))
@@ -461,6 +596,31 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddUntilStep("rewound", () => linesOf(PracticeLog.FILENAME).Any(l => (string?)l["t"] == "rewind"));
             AddAssert("aim", () => (string?)rewindLine()["cause"], () => Is.EqualTo(MissCauses.AIM));
             AddAssert("short of it", () => (string?)rewindLine()["aimKind"], () => Is.EqualTo(AimMiss.SHORT));
+            AddAssert("says so", () => seenLead?.says, () => Is.EqualTo("too short"));
+            AddAssert("with the catcher's way, up to the fruit", () =>
+            {
+                var way = seenLead!.Value.way;
+                return way.Length > 2 && Math.Abs(way[0].Y - way[^1].Y) > 20 && way.All(p => Math.Abs(p.X - seenMark!.Value.dot.X) < 5);
+            });
+            AddUntilStep("that's in the record too", () => leadLine()["way"]!.Count(), () => Is.GreaterThan(10));
+        }
+
+        /// <summary>
+        /// Plays the song slowly just before presses that have to be exact to a few milliseconds: on a busy computer a frame can skip 60 of them.
+        /// </summary>
+        private void slowBefore(double t, IEnumerable<double> presses) =>
+            ((MasterGameplayClockContainer)Player.GameplayClockContainer).UserPlaybackRate.Value = presses.Any(press => t > press - 150 && t < press) ? 0.1 : 1;
+
+        private double lastSeen, backBy;
+
+        /// <summary>
+        /// Whether a rewind has gone back to a time, for a test's player to press again what comes after it. It goes back in many small steps.
+        /// </summary>
+        private bool wentBack(double t)
+        {
+            backBy = t < lastSeen ? backBy + lastSeen - t : t > lastSeen ? 0 : backBy;
+            lastSeen = t;
+            return backBy > 100;
         }
 
         /// <summary>
@@ -470,11 +630,15 @@ namespace osu.Game.Tests.Visual.Gameplay
 
         private JObject rewindLine() => linesOf(PracticeLog.FILENAME).First(l => (string?)l["t"] == "rewind");
 
-        private (Vector2 dot, Vector2 ring, float radius)? markShown()
+        private (Vector2 dot, Vector2 ring, float radius)? markShown() => ((Vector2 dot, Vector2 ring, float radius)?)overlayValue("MissMarkShown");
+
+        private object? overlayValue(string name)
         {
             var overlay = Player.ChildrenOfType<CompositeDrawable>().FirstOrDefault(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal));
-            return ((Vector2 dot, Vector2 ring, float radius)?)overlay?.GetType().GetProperty("MissMarkShown")!.GetValue(overlay);
+            return overlay?.GetType().GetProperty(name)!.GetValue(overlay);
         }
+
+        private JObject leadLine() => linesOf(PracticeLog.LEAD_FILENAME).Last();
 
         [Test]
         public void TestMania()
@@ -592,7 +756,11 @@ namespace osu.Game.Tests.Visual.Gameplay
                     if (Player != player)
                         return;
 
-                    if (watchMark && seenMark == null && Player.IsLoaded)
+                    if (watchMark && Player.IsLoaded)
+                        seenLead = ((Vector2[], (Vector2, string)[], string)?)overlayValue("LeadUpShown") ?? seenLead;
+
+                    // Not a mark of a note that wasn't pressed, which a slow frame can cause.
+                    if (watchMark && (seenMark is not { } seen || seen.dot == seen.ring) && Player.IsLoaded)
                         seenMark = markShown();
 
                     if (Player.GameplayClockContainer?.IsRunning == true)

@@ -34,7 +34,7 @@ namespace osu.Game.Tests.NonVisual
             return play;
         }
 
-        private static HardPlaces places(params EarlierPlay[] plays) => new HardPlaces(starts, starts.Select(_ => 1d).ToArray(), plays);
+        private static HardPlaces places(params EarlierPlay[] plays) => new HardPlaces(starts, starts.Select(_ => 1d).ToArray(), plays, mostChange: _ => 0.02);
 
         [Test]
         public void TestNothingKnown()
@@ -185,7 +185,10 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(speeds[0], Is.InRange(1.05, 1.2));
             Assert.That(speeds[200], Is.LessThan(speeds[180] * 0.95));
             Assert.That(speeds[230], Is.GreaterThanOrEqualTo(speeds[180]));
-            Assert.That(speeds.Zip(speeds.Skip(1), (a, b) => b / a), Is.All.InRange(0.955, 1.045));
+
+            // Never by more than throws the player off.
+            for (int i = 1; i < speeds.Count; i++)
+                Assert.That(Math.Abs(Math.Log(speeds[i] / speeds[i - 1])), Is.LessThanOrEqualTo(SteadyTiming.MostChange(null, (starts[i] - starts[i - 1]) / speeds[i - 1]) + 0.001));
 
             // It isn't held against them.
             Assert.That(speed.KeptUp, Is.EqualTo(without.KeptUp).Within(6).Percent);

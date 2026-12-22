@@ -36,6 +36,11 @@ namespace osu.Game.Rulesets.Mods
         public const string NOTES_FILENAME = "practice-notes.jsonl";
 
         /// <summary>
+        /// What came before each miss that was gone back for. It stays on this computer: it isn't part of what players agreed to share.
+        /// </summary>
+        public const string LEAD_FILENAME = "practice-lead.jsonl";
+
+        /// <summary>
         /// Lines still to be written. Something else reading the file can refuse a write, which then waits for the next one.
         /// </summary>
         private readonly List<string> unwritten = new List<string>();
@@ -119,7 +124,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 20,
+                v = 21,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -431,6 +436,36 @@ namespace osu.Game.Rulesets.Mods
         /// Writes what <see cref="WritesAtEnd"/> kept.
         /// </summary>
         public void Flush() => write(null);
+
+        /// <summary>
+        /// What came before the miss of a rewind: [when the note is, ms off] of the notes before it, and [when, x, y] of the cursor or the catcher.
+        /// </summary>
+        public void LedUpTo(double missedTime, double speed, string? cause, UI.LeadUp lead)
+        {
+            var way = new List<double[]>();
+            double last = double.NegativeInfinity;
+
+            foreach (var (time, at) in lead.Way)
+            {
+                // Every 8 ms says all there is to a movement of the hand.
+                if (time - last < 8)
+                    continue;
+
+                last = time;
+                way.Add(new[] { Math.Round(time), Math.Round(at.X, 1), Math.Round(at.Y, 1) });
+            }
+
+            write(new
+            {
+                t = "lead",
+                id,
+                missed = Math.Round(missedTime, 1),
+                speed = Math.Round(speed, 4),
+                cause,
+                notes = lead.Notes.Select(n => new[] { Math.Round(n.note.StartTime, 1), Math.Round(n.offBy, 1) }),
+                way = way.Count == 0 ? null : way,
+            }, LEAD_FILENAME);
+        }
 
         private void write(object? line, string file = FILENAME)
         {

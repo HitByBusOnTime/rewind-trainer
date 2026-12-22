@@ -711,7 +711,7 @@ namespace osu.Game.Rulesets.Mods
         private readonly Dictionary<int, (double pressed, double letGoBy)> heldKeys = new Dictionary<int, (double pressed, double letGoBy)>();
 
         /// <summary>
-        /// How long before play resumes a press already counts. People time the note sitting on the line by the closing ring,
+        /// How long before play resumes a press already counts. People time the note sitting on the line by how long the pause usually is,
         /// and a press a moment too early used to be swallowed, which missed that note. It's judged at the time the rewind landed on.
         /// </summary>
         private const double early_press_window = 150;
@@ -899,24 +899,39 @@ namespace osu.Game.Rulesets.Mods
 
         private Box tint = null!;
         private Box flash = null!;
-        private CircularContainer ring = null!;
         private CircularContainer marker = null!;
 
         /// <summary>
-        /// What went wrong in this section (2026-12-21: "show me what I did wrong"): the note's place, a dot where the cursor or the press was, and the line between. The last miss is the last of them.
+        /// What went wrong the last time (2026-12-21: "show me what I did wrong"): the note's place, a dot where the cursor or the press was, and the line between. One at most.
         /// </summary>
         private Container<MissMarkDisplay> missMarks = null!;
+        private MissMarkDisplay? missMark => missMarks.FirstOrDefault();
+        private double markShownAt;
 
         /// <summary>
         /// The mark for the miss that's being rewound now, and when its note is.
         /// </summary>
-        private (MissMark mark, double noteTime)? missedBy;
+        private (MissMark mark, double noteTime, LeadUp? lead)? missedBy;
 
         /// <summary>
-        /// The furthest point gone back from in this section. Its marks stay until all up to there is played.
+        /// The last notes that were hit, and by how much each was off.
+        /// </summary>
+        private readonly List<(HitObject note, double offBy)> notesHit = new List<(HitObject note, double offBy)>();
+
+        /// <summary>
+        /// Where the cursor or the catcher was lately, in the playfield's units.
+        /// </summary>
+        private readonly List<(double time, Vector2 at)> way = new List<(double time, Vector2 at)>();
+
+        /// <summary>
+        /// How much of <see cref="way"/> is kept, in the song's milliseconds: enough for a few notes of anything that's missed for being fast.
+        /// </summary>
+        private const double way_kept = 4000;
+
+        /// <summary>
+        /// The furthest point gone back from in this section. The mark stays until all up to there is played.
         /// </summary>
         private double sectionEnd = double.NegativeInfinity;
-        private OsuSpriteText speedText = null!;
         private OsuSpriteText reasonText = null!;
 
         public RewindOverlay(DrawableRuleset<TObject> drawableRuleset, Func<JudgementResult, bool> shouldRewind, Func<JudgementResult, bool>? isSlip, Func<TAction, bool> ignoreDuringRewind,
@@ -980,22 +995,6 @@ namespace osu.Game.Rulesets.Mods
                     Colour = rewind_colour,
                     Alpha = 0,
                 },
-                ring = new CircularContainer
-                {
-                    Anchor = Anchor.Centre,
-                    Origin = Anchor.Centre,
-                    Size = new Vector2(200),
-                    Masking = true,
-                    BorderThickness = 10,
-                    BorderColour = Color4.White,
-                    Alpha = 0,
-                    Child = new Box
-                    {
-                        RelativeSizeAxes = Axes.Both,
-                        Alpha = 0,
-                        AlwaysPresent = true,
-                    },
-                },
                 marker = new CircularContainer
                 {
                     Origin = Anchor.Centre,
@@ -1014,19 +1013,10 @@ namespace osu.Game.Rulesets.Mods
                 {
                     RelativeSizeAxes = Axes.Both,
                 },
-                speedText = new OsuSpriteText
-                {
-                    Anchor = Anchor.Centre,
-                    Origin = Anchor.Centre,
-                    Font = OsuFont.Default.With(size: 34, weight: FontWeight.Bold),
-                    Alpha = 0,
-                },
                 reasonText = new OsuSpriteText
                 {
                     Anchor = Anchor.Centre,
                     Origin = Anchor.Centre,
-                    // Below the ring where it has closed in.
-                    Y = 80,
                     Font = OsuFont.Default.With(size: 20, weight: FontWeight.SemiBold),
                     Alpha = 0,
                 },
@@ -1114,9 +1104,9 @@ namespace osu.Game.Rulesets.Mods
                 var result = new MeasuredMapSpeed(notes, perMiss, PracticeHistory.LastKeptUp(lines, hash, ruleset, mods, perMiss), earlier, effort =>
                     expected = drawableRuleset.Mods.OfType<ModRewind>().FirstOrDefault()?.Acronym is string mod
                         ? PracticeHistory.ExpectedSpeed(speedLines, ruleset, mod, effort, ModUtils.CalculateRateWithMods(drawableRuleset.Mods), perMiss)
-                        : null, atAnySpeed: notesAtAnySpeed, hardnessByMap: byMap)
+                        : null, atAnySpeed: notesAtAnySpeed, hardnessByMap: byMap,
+                    timing: new SteadyTiming(PracticeHistory.TimingOf(lines, ruleset, hash), PracticeHistory.TimingOf(speedLines, ruleset)))
                 {
-                    Timing = new SteadyTiming(PracticeHistory.TimingOf(lines, ruleset, hash), PracticeHistory.TimingOf(speedLines, ruleset)),
                     // The parts of a Practice map are there to be practised at the speed of the rest of their maps.
                     NoSlowerAtHardNotes = parts.Count > 0,
                 };
@@ -1260,7 +1250,7 @@ namespace osu.Game.Rulesets.Mods
             if (stuckSpots == null || speed.Value == currentSpeed)
                 return;
 
-            // Not shown while playing, which was distracting. The ring says it after each rewind.
+            // Not shown anywhere: it was distracting while playing, and in the way of the miss marks after a rewind.
             speed.Value = currentSpeed;
 
             // Gameplay stops updating as soon as the results show.
@@ -1281,7 +1271,8 @@ namespace osu.Game.Rulesets.Mods
             // Told now, from the presses up to this moment (see MissCauses). Only misses have one in the record of first tries.
             // A hit that isn't the best in a part for timing (MissesTheBest) is missed for its timing.
             string? cause = result.IsHit ? ModRewind.MissesTheBest(drawableRuleset.Beatmap, result) ? "timing" : null : drawableRuleset.CauseOf(result);
-            MissMark? mark = cause is MissCauses.AIM or MissCauses.WRONG or MissCauses.TIMING ? drawableRuleset.MarkOf(result) : null;
+            MissMark? mark = cause is MissCauses.AIM or MissCauses.WRONG or MissCauses.TIMING ? drawableRuleset.MarkOf(result)
+                : cause == MissCauses.NONE ? drawableRuleset.Causes?.MarkOfNotPressed(result) : null;
 
             if (!mapIsOver && !drawableRuleset.HasReplayLoaded.Value && storage != null)
             {
@@ -1313,6 +1304,15 @@ namespace osu.Game.Rulesets.Mods
 
             if (phase != Phase.Idle || drawableRuleset.HasReplayLoaded.Value)
                 return;
+
+            if (result.IsHit && HitEventExtensions.AffectsUnstableRate(result.HitObject, result.Type))
+            {
+                notesHit.RemoveAll(n => n.note == result.HitObject);
+                notesHit.Add((result.HitObject, result.TimeOffset));
+
+                if (notesHit.Count > 50)
+                    notesHit.RemoveRange(0, 25);
+            }
 
             if (!shouldRewind(result))
             {
@@ -1427,7 +1427,14 @@ namespace osu.Game.Rulesets.Mods
                 rewound();
 
             practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule, mark);
-            missedBy = mark is MissMark seen ? (seen, noteTime) : null;
+
+            var lead = leadUpTo(noteTime, mark);
+            missedBy = mark is MissMark seen ? (seen, noteTime, lead) : null;
+            missMarks.Clear();
+
+            if (lead != null)
+                practiceLog?.LedUpTo(missedTime, speed.Value, cause, lead);
+
             sectionEnd = Math.Max(sectionEnd, Math.Max(fromTime, noteTime));
 
             if (stuckSpots?.Repeating == true && !wasRepeating)
@@ -1656,44 +1663,102 @@ namespace osu.Game.Rulesets.Mods
         /// What was done after the landing has to be done again: a spinner kept its spins, so it showed and scored the same count
         /// however much it was spun after the rewind. Again on resuming, in case anything was spun while it held.
         /// </summary>
-        /// <summary>
-        /// Shows the marks of what went wrong in this section, each until its note is passed, and again after every rewind to before it, until the section is played through
-        /// (2026-12-22: "the miss visual indicators should stay up there untill i pass that section"). The last one is the brightest.
-        /// </summary>
-        private void showMissMarks()
+        private void rememberWay()
         {
-            if (missMarks.Count == 0)
+            if (phase != Phase.Idle || gameplayClock.IsPaused.Value || drawableRuleset.HasReplayLoaded.Value || drawableRuleset.Causes?.Pointer is not Vector2 at)
                 return;
 
             double now = drawableRuleset.FrameStableClock.CurrentTime;
 
-            if (phase == Phase.Idle && now > sectionEnd && stuckSpots?.Repeating != true && playedEntries.All(e => e.HitObject.StartTime > sectionEnd || e.AllJudged))
-            {
-                foreach (var mark in missMarks)
-                    mark.Done = true;
+            if (way.Count > 0 && now <= way[^1].time)
+                way.RemoveAll(w => w.time >= now);
 
-                sectionEnd = double.NegativeInfinity;
+            way.Add((now, at));
+
+            if (way[0].time < now - 2 * way_kept)
+                way.RemoveAll(w => w.time < now - way_kept);
+        }
+
+        private LeadUp? leadUpTo(double noteTime, MissMark? mark)
+        {
+            if (drawableRuleset.HasReplayLoaded.Value || drawableRuleset.Causes is not MissCauses causes)
+                return null;
+
+            var notesBefore = notesHit.Where(n => n.note.StartTime < noteTime - 1).OrderBy(n => n.note.StartTime).TakeLast(LeadUp.NOTES).ToArray();
+            double[] starts = drawableRuleset.Objects.Select(o => o.StartTime).Where(t => t < noteTime - 1).Distinct().TakeLast(LeadUp.NOTES).ToArray();
+
+            // Up to the click it's about: where the cursor went after it was on the way to the next note.
+            double until = mark?.PressedAt ?? fromTime;
+            double since = starts.Length == 0 ? noteTime - way_kept / LeadUp.NOTES : starts[0];
+
+            var wayBefore = new List<(double time, Vector2 at)>();
+
+            // The game can run at a thousand frames a second, and drawing that many points is slow and looks the same.
+            foreach (var w in way)
+            {
+                if (w.time >= since && w.time <= until && (wayBefore.Count == 0 || w.time - wayBefore[^1].time >= 4))
+                    wayBefore.Add(w);
             }
 
-            foreach (var mark in missMarks)
-            {
-                bool ahead = phase == Phase.Idle ? now <= mark.NoteTime : mark.NoteTime >= landing - 1;
-                float visibility = mark == missMarks[^1] ? 1 : 0.4f;
+            // It ends exactly at the click, which can come between two frames.
+            if (wayBefore.Count > 0 && mark is { PressedAt: double pressedAt, Aim: AimMiss aim })
+                wayBefore.Add((pressedAt, aim.Clicked));
 
-                // One that doesn't move with a note would be in the way of what's played there before it.
-                if (phase == Phase.Idle && !mark.Follows)
-                    visibility *= 0.6f;
-
-                mark.Show(ahead && !mark.Done ? visibility : 0, Time.Elapsed);
-            }
-
-            missMarks.RemoveAll(m => m.Done && m.Alpha == 0, true);
+            return new LeadUp(notesBefore, wayBefore, starts.Length < 2 ? since : starts[^2], causes);
         }
 
         /// <summary>
-        /// Where the dot of the last miss's mark is, and its ring, on the screen, while it shows. For tests.
+        /// Shows the mark of the last mistake, and only that one (2026-12-22: "make it show just the curent mistake not all of them from previous mistakes"). It's there until its note is passed,
+        /// and again after every rewind to before it, until the section is played through ("the miss visual indicators should stay up there untill i pass that section").
+        /// It doesn't show while a note it isn't about lies over it.
         /// </summary>
-        public (Vector2 dot, Vector2 ring, float radius)? MissMarkShown => missMarks.LastOrDefault() is { Alpha: > 0 } shown ? shown.Shown : null;
+        private void showMissMark()
+        {
+            if (missMark is not { } mark)
+                return;
+
+            double now = drawableRuleset.FrameStableClock.CurrentTime;
+
+            // By the song, and also while it waits after a rewind.
+            double passed = Math.Max(Math.Abs(now - markShownAt), Math.Abs(Time.Elapsed) * speed.Value);
+            markShownAt = now;
+
+            if (phase == Phase.Idle && now > sectionEnd && stuckSpots?.Repeating != true && playedEntries.All(e => e.HitObject.StartTime > sectionEnd || e.AllJudged))
+            {
+                mark.Done = true;
+                sectionEnd = double.NegativeInfinity;
+            }
+
+            mark.Follow();
+
+            var (over, most, fade) = drawableRuleset.Causes?.AnotherNoteOver(mark.Mark, mark.NoteTime) ?? (false, 0, 1);
+            mark.Hide(over, most, passed / fade);
+
+            bool ahead = !mark.Done && (phase == Phase.Idle ? now <= mark.NoteTime : mark.NoteTime >= landing - 1);
+
+            // One that doesn't move with a note would be in the way of what's played there before it.
+            float visibility = phase == Phase.Idle && !mark.Follows ? 0.75f : 1;
+
+            // What led up to it is only for looking at while nothing has to be played.
+            mark.Show(ahead ? visibility : 0, ahead && phase != Phase.Idle, Time.Elapsed);
+
+            if (mark.Done && mark.Alpha == 0)
+                missMarks.Clear();
+        }
+
+        /// <summary>
+        /// How much of the last miss's mark is hidden by something over it. For tests, as the ones after it.
+        /// </summary>
+        public float? MissMarkHidden => missMark is { Done: false } shown ? shown.Hidden : null;
+
+        public (double noteTime, Vector2 dot, Vector2 ring)[] MissMarksShown => missMarks.Where(m => m.Alpha > 0).Select(m => (m.NoteTime, m.Shown.dot, m.Shown.ring)).ToArray();
+
+        public (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? LeadUpShown => missMark?.LeadUpShown;
+
+        /// <summary>
+        /// Where its dot is, and its ring, on the screen, while it shows.
+        /// </summary>
+        public (Vector2 dot, Vector2 ring, float radius)? MissMarkShown => missMark is { Alpha: > 0 } shown ? shown.Shown : null;
 
         private void forgetLaterInput()
         {
@@ -1755,18 +1820,14 @@ namespace osu.Game.Rulesets.Mods
             if (jumping)
                 missMarks.Clear();
             else if (missedBy is { } missed)
-            {
-                missMarks.RemoveAll(m => Math.Abs(m.NoteTime - missed.noteTime) < 1, true);
-                missMarks.Add(new MissMarkDisplay(missed.mark, missed.noteTime));
-            }
+                missMarks.Child = new MissMarkDisplay(missed.mark, missed.noteTime, missed.lead);
 
             missedBy = null;
+            way.Clear();
+            notesHit.RemoveAll(n => n.note.StartTime >= landing);
 
             // Said once for each spot, where it's a surprise to be.
             reasonText.Text = jumping ? $"Back to a hard spot, {spotsToComeBackTo - stuckSpots!.LeftForLater} of {spotsToComeBackTo}" : string.Empty;
-
-            ring.ClearTransforms();
-            ring.FadeOut();
         }
 
         private void beginHold()
@@ -1783,8 +1844,6 @@ namespace osu.Game.Rulesets.Mods
             if (stuckSpots != null)
             {
                 updateSpeed();
-                speedText.Text = stuckSpots.Repeating ? stuckSpots.Description : $"{Math.Round(speed.Value * 100)}%";
-                speedText.FadeTo(stuckSpots.Repeating || speed.Value != 1 ? 0.8f : 0, 100);
                 reasonText.FadeTo(0.8f, 100);
             }
 
@@ -1796,9 +1855,7 @@ namespace osu.Game.Rulesets.Mods
                 jumped = false;
             }
 
-            // A ring that closes in for the whole hold, like a countdown.
-            ring.ClearTransforms();
-            ring.ResizeTo(520).FadeTo(0.6f).ResizeTo(110, Math.Max(currentHold, 1), Easing.InQuad);
+            // No countdown and no speed here: they lay over what the miss marks say (2026-12-22: "its hard to read the descriptions of the misses because of it").
         }
 
         private void release()
@@ -1811,14 +1868,10 @@ namespace osu.Game.Rulesets.Mods
             gameplayClock.ReleaseClock();
 
             tint.FadeOut(250);
-            speedText.FadeOut(250);
             reasonText.FadeOut(250);
             marker.FadeOut(300);
             flash.ClearTransforms();
             flash.FadeTo(0.45f).FadeOut(400, Easing.OutQuint);
-
-            ring.ClearTransforms();
-            ring.ResizeTo(110).FadeTo(1).ResizeTo(900, 500, Easing.OutQuint).FadeOut(500, Easing.OutQuint);
         }
 
         // Gameplay keys are ignored during a rewind, so nothing gets hit while time stands still.
@@ -2016,7 +2069,8 @@ namespace osu.Game.Rulesets.Mods
         {
             base.Update();
             glide();
-            showMissMarks();
+            rememberWay();
+            showMissMark();
             pressForHeldKeys();
 
             if (marker.Alpha > 0 && firstObject != null && placeOf(firstObject) is { } place)

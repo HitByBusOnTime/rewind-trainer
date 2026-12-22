@@ -37,11 +37,6 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private const double passage = 1200;
 
-        /// <summary>
-        /// How much the speed goes down with each note on the way to a hard part, and up with each note after it. Any slower, and an easy part is over before it's a challenge.
-        /// </summary>
-        private const double per_note = 0.02;
-
         private readonly double[] demands;
         private readonly double[] speeds;
 
@@ -49,7 +44,9 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="weights">How much each of them says about the player's speed.</param>
         /// <param name="efforts">How much effort each of them takes by itself. Only how they compare with each other counts.</param>
         /// <param name="breaks">The notes that another piece of music starts with, where the speed may be any other at once.</param>
-        public PartDifficulty(double[] starts, double[] weights, double[] efforts, IEnumerable<int>? breaks = null)
+        /// <param name="mostChange">The most the speed changes by before each note, on the way to a hard part and after it. Any slower, and an easy part is over before it's a challenge.
+        /// As much as it takes if there's none.</param>
+        public PartDifficulty(double[] starts, double[] weights, double[] efforts, IEnumerable<int>? breaks = null, Func<int, double>? mostChange = null)
         {
             var newPart = (breaks ?? Array.Empty<int>()).ToHashSet();
 
@@ -86,7 +83,7 @@ namespace osu.Game.Rulesets.Mods
             for (int i = speeds.Length - 2; i >= 0; i--)
             {
                 if (!newPart.Contains(i + 1))
-                    speeds[i] = Math.Min(speeds[i], speeds[i + 1] * (1 + per_note));
+                    speeds[i] = Math.Min(speeds[i], speeds[i + 1] * (1 + (mostChange?.Invoke(i + 1) ?? double.PositiveInfinity)));
             }
 
             speeds[0] = Math.Min(speeds[0], 1);
@@ -94,7 +91,7 @@ namespace osu.Game.Rulesets.Mods
             for (int i = 1; i < speeds.Length; i++)
             {
                 if (!newPart.Contains(i))
-                    speeds[i] = Math.Min(speeds[i], speeds[i - 1] * (1 + per_note));
+                    speeds[i] = Math.Min(speeds[i], speeds[i - 1] * (1 + (mostChange?.Invoke(i) ?? double.PositiveInfinity)));
             }
 
             // The map as a whole still has to be missed as often as at one speed for all of it.

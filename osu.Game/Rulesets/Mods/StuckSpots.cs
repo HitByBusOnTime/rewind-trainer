@@ -48,15 +48,19 @@ namespace osu.Game.Rulesets.Mods
 
         /// <summary>
         /// How much lower full speed gets at a spot which stays too hard at it, if it's the player's own. Otherwise it could be repeated forever
-        /// for a speed they only reached in easier parts.
+        /// for a speed they only reached in easier parts. A share of how unsure the measure of the player here still is.
         /// </summary>
-        private const double lower_full_speed = 0.05;
+        private const double lower_full_speed = 0.5;
 
         /// <summary>
-        /// How much faster a measured speed gets at the least after a clean pass, and as much again for every other one in a row before it.
+        /// How much faster a measured speed gets at the least after a clean pass, and as much again for every other one in a row before it, as a share of how unsure
+        /// the measure still is (<see cref="MeasuredSpeed.Unsure"/>): big steps while little is known of the player here, and small ones once it's known what they can do.
         /// So it's careful after a miss, but a spot that's no problem any more is soon back at full speed. Going halfway there each time was failed more often than not.
         /// </summary>
-        private const double least_faster = 0.05;
+        /// <remarks>
+        /// These were fixed steps of 5%, 2% (<see cref="least_slower"/>) and 5% (<see cref="lower_full_speed"/>) until 2026-12-22. Made-up players learnt as much either way.
+        /// </remarks>
+        private const double least_faster = 0.5;
 
         /// <summary>
         /// From this many passes at a spot, full speed there is no faster than what the player can do by now.
@@ -83,8 +87,9 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// How much slower a measured speed gets at the least after a second miss in a row, and as much again for every other one after it.
         /// The estimate alone came down too slowly: someone who gets nearly to the end every time measures as just unlucky, however often it happens.
+        /// A share of how unsure the measure of the player here still is.
         /// </summary>
-        private const double least_slower = 0.02;
+        private const double least_slower = 0.2;
 
         /// <summary>
         /// How many rewinds at a place that was hard in earlier plays make it slow down. Practising it is what helps, not running into it again and again.
@@ -385,7 +390,7 @@ namespace osu.Game.Rulesets.Mods
                 if (atFullSpeed && hasOwnSpeed && ++missesAtFullSpeed >= rewindsBeforeSlowing)
                 {
                     missesAtFullSpeed = 0;
-                    top = Math.Max(slowest, top - lower_full_speed);
+                    top = Math.Max(slowest, top - lower_full_speed * measured!.Unsure);
                     measuredSpeed = Math.Min(measuredSpeed, top);
                 }
 
@@ -396,9 +401,9 @@ namespace osu.Game.Rulesets.Mods
                     if (measuredSpeed < top || measured.ChanceAt(top) < chance_to_stay_at_full_speed)
                         measuredSpeed = Math.Min(measuredSpeed, orFullSpeed(measured.Best(slowest)));
 
-                    // The first one can be just a slip.
+                    // The first one can be just a slip. Each takes off a share of the speed, so a run of them doesn't end at a standstill.
                     if (++missesInARow > 1)
-                        measuredSpeed = Math.Max(slowest, Math.Min(measuredSpeed, before - least_slower * (missesInARow - 1)));
+                        measuredSpeed = Math.Max(slowest, Math.Min(measuredSpeed, before / (1 + least_slower * measured.Unsure / measured.HalfCleanSpeed * (missesInARow - 1))));
 
                     passes++;
                     cleanInARow = 0;
@@ -535,7 +540,7 @@ namespace osu.Game.Rulesets.Mods
                 // Always a little faster, and more if the player has shown they can.
                 if (measured != null && measureSpeed)
                 {
-                    double faster = Math.Max(least_faster * cleanInARow, (top - measuredSpeed) * Math.Min(1, (double)RunUpNotes / timesBetween(start, end)));
+                    double faster = Math.Max(least_faster * measured.Unsure * cleanInARow, (top - measuredSpeed) * Math.Min(1, (double)RunUpNotes / timesBetween(start, end)));
                     measuredSpeed = orFullSpeed(Math.Min(top, Math.Max(measured.Best(slowest), measuredSpeed + faster)));
                     settleForLess();
                 }

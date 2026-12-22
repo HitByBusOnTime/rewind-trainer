@@ -33,6 +33,27 @@ namespace osu.Game.Rulesets.Mania.UI
 
         protected override bool CanHit(in Press press, HitObject hitObject) => columnOf(press.Action) == (hitObject as ManiaHitObject)?.Column;
 
+        public override Vector2? PressOnScreen(HitObject note, double time)
+            => note is ManiaHitObject inColumn && columnAt(inColumn.Column) is Column column ? column.HitObjectContainer.ScreenSpacePositionAtTime(time) : null;
+
+        public override MissMark? MarkOfNotPressed(JudgementResult result)
+        {
+            if (result.HitObject is not ManiaHitObject note || columnAt(note.Column) is not Column column)
+                return null;
+
+            // A long note that was never started is missed for its start, wherever that's noticed.
+            double time = note is HoldNote or HeadNote or Note and not TailNote ? note.StartTime
+                : ruleset.Beatmap.HitObjects.OfType<HoldNote>().FirstOrDefault(h => h.Tail == note || h.Body == note)?.StartTime ?? note.StartTime;
+
+            MissMark at()
+            {
+                Vector2 place = column.HitObjectContainer.ScreenSpacePositionAtTime(time);
+                return new MissMark(place, column.ScreenSpaceDrawQuad.Width / 2, place) { NotPressed = true };
+            }
+
+            return at() with { Follow = at };
+        }
+
         public override string? CauseOf(JudgementResult result)
         {
             if (result.IsHit)

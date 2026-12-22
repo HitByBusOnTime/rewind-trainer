@@ -240,6 +240,17 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("the kind", () => (string?)lines.First(l => (string?)l["t"] == "rewind")["aimKind"], () => Is.EqualTo("short"));
             AddAssert("about 55 units short", () => (double)lines.First(l => (string?)l["t"] == "rewind")["aimAlong"]!,
                 () => Is.EqualTo(-55 / Player.DrawableRuleset.Objects.OfType<HitCircle>().First().Radius).Within(0.05));
+            AddUntilStep("the way of the cursor from two circles before to the click", () =>
+            {
+                var overlay = Player.ChildrenOfType<CompositeDrawable>().First(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal));
+
+                if (((Vector2[] way, (Vector2 dot, string text)[] signs, string says)?)overlay.GetType().GetProperty("LeadUpShown")!.GetValue(overlay) is not { } lead || lead.way.Length < 3)
+                    return false;
+
+                var way = lead.way.Select(p => Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(p)).ToArray();
+                return Vector2.Distance(way[^1], clicked) < 5 && way.Any(p => Vector2.Distance(p, positionOf(4)) < 5) && way.Any(p => Vector2.Distance(p, positionOf(3)) < 5)
+                       && lead.says == "too short" && lead.signs.Length == 2;
+            });
             AddUntilStep("still there while the circles before it are played again", () =>
             {
                 double t = Player.DrawableRuleset.FrameStableClock.CurrentTime;
@@ -597,7 +608,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 3 } }, 1500, stuck_at, 4500, 6000);
 
             AddUntilStep("rewound three times", () => mod.Rewinds, () => Is.GreaterThanOrEqualTo(3));
-            AddUntilStep("the ring says the speed", () => speedOnScreen, () => Does.Contain("%"));
+            AddRepeatStep("no speed on the screen", () => Assert.That(speedOnScreen, Does.Not.Contain("%")), 20);
             AddUntilStep("slower than that", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.InRange(0.5, 1.18));
             AddStep("start hitting it", () => hitting = true);
             AddUntilStep("about 130% again", () => Player.GameplayClockContainer.GetTrueGameplayRate(), () => Is.InRange(1.22, 1.43));
@@ -643,7 +654,8 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value && Player.DrawableRuleset.FrameStableClock.CurrentTime > 8000);
             AddUntilStep("recorded to the end", () => (lines = readRecord())?.Any(l => (string?)l["t"] == "end") == true);
             AddAssert("knew the place", () => lines.Single(l => (string?)l["t"] == "hard")["places"]!.Any(p => (double)p[0]! <= stuck_at && (double)p[1]! >= stuck_at));
-            AddAssert("slower there at the first try", () => (double)lines.First(l => (string?)l["t"] == "rewind")["speed"]!, () => Is.InRange(0.8, 0.96));
+            AddAssert("slower there at the first try", () => (double)lines.First(l => (string?)l["t"] == "rewind")["speed"]!
+                                                             / lines.TakeWhile(l => (string?)l["t"] != "rewind").Where(l => (string?)l["t"] == "speed").Max(l => (double)l["speed"]!), () => Is.InRange(0.8, 0.97));
             AddAssert("repeated after two rewinds", () => lines.TakeWhile(l => (string?)l["t"] != "section").Count(l => (string?)l["t"] == "rewind" && (double)l["missed"]! == stuck_at), () => Is.EqualTo(2));
             // The test scene adds No Fail, which halves the score.
             const double no_fail = 0.5;
@@ -710,7 +722,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                 rewinds = mod.Rewinds;
                 hitting = false;
             });
-            AddUntilStep("the ring says why", () => speedOnScreen, () => Does.Contain("Back to a hard spot, 1 of 1"));
+            AddUntilStep("it says why", () => speedOnScreen, () => Does.Contain("Back to a hard spot, 1 of 1"));
             AddAssert("went back", () => Player.DrawableRuleset.FrameStableClock.CurrentTime, () => Is.LessThan(stuck_at));
             AddAssert("still playing", () => ((IBindable<LocalUserPlayingState>)Player.PlayingState).Value, () => Is.EqualTo(LocalUserPlayingState.Playing));
             AddUntilStep("missed", () => readRecord()?.Any(l => (string?)l["t"] == "backRewind") == true);
@@ -817,7 +829,8 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("started at that speed", () => lines.Where(l => (string?)l["t"] == "speed").Select(l => (double)l["speed"]!).First(), () => Is.InRange(1, 1.05));
             AddUntilStep("as fast as it may", () => speeds.LastOrDefault(), () => Is.EqualTo(1.155).Within(0.03));
             AddAssert("no speed on the screen", () => speedOnScreen, () => Is.Empty);
-            AddUntilStep("a good while later", () => Player.GameplayClockContainer.CurrentTime > 11000);
+            // Not much later: it's allowed a little more with every note once they've played at it for as many notes as they may miss one in.
+            AddUntilStep("a while later", () => Player.GameplayClockContainer.CurrentTime > 5000);
             AddAssert("without a rewind", () => mod.Rewinds, () => Is.Zero);
             AddAssert("never faster", () => speeds.Max(), () => Is.EqualTo(1.155).Within(0.03));
         }
@@ -955,7 +968,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("although the first click was too early", () => clickedEarly);
             AddAssert("its approach circle started from its full size", () => firstScale, () => Is.GreaterThan(3.5));
             AddAssert("and kept its pace", () => shrinking, () => Has.Count.GreaterThan(3).And.All.InRange(2.9 / preempt, 3.1 / preempt));
-            AddAssert("the ring was around the slider", () => markerOff, () => Is.LessThan(2));
+            AddAssert("the marker was around the slider", () => markerOff, () => Is.LessThan(2));
             AddAssert("with time before the slider", () => landedAt, () => Is.InRange(slider - 1700, slider - 600));
             AddAssert("the slider had to be started again", () => sliderDone, () => Is.False);
             AddAssert("and was there", () => sliderShown);

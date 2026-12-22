@@ -604,6 +604,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             var heldUntil = new Dictionary<int, double>();
             var strays = new List<double>();
             double furthest = 0, last = 0;
+            double speedBefore = 0, speedAfter = double.PositiveInfinity;
             int rewinds = 0;
             // On a busy computer a note can be missed too, so it has to be about the right ones.
             var rewoundAt = new List<double>();
@@ -645,6 +646,11 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
                         return;
 
                     double t = Player.GameplayClockContainer.CurrentTime;
+
+                    if (furthest < 2650)
+                        speedBefore = mod.Speed.Value;
+                    else if (furthest < 2950)
+                        speedAfter = Math.Min(speedAfter, mod.Speed.Value);
 
                     if (mod.Rewinds > rewinds)
                     {
@@ -693,7 +699,8 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
 
             AddUntilStep("past the stray press", () => furthest > 4000);
             AddAssert(strict ? "rewound" : "played on", () => rewoundFor(2650), () => Is.EqualTo(strict ? 1 : 0));
-            AddAssert("slower now", () => mod.Speed.Value, () => Is.LessThan(1));
+            // Pressing a key too many is about how keys are pressed, which slowing down doesn't help.
+            AddAssert("the speed stays", () => speedAfter, () => Is.EqualTo(speedBefore));
 
             if (!strict)
             {

@@ -366,6 +366,8 @@ namespace osu.Game.Rulesets.UI
 
         public override MissMark? MarkOfStrayPress(int lane, double time) => missCauses?.MarkOfStrayPress(lane, time);
 
+        public override MissCauses Causes => missCauses;
+
         protected virtual ReplayInputHandler CreateReplayInputHandler(Replay replay) => null;
 
         protected virtual ReplayRecorder CreateReplayRecorder(Score score) => null;
@@ -528,6 +530,11 @@ namespace osu.Game.Rulesets.UI
         /// Rewind Trainer: what to show for a press with nothing to hit in its lane (see <see cref="MissCauses.MarkOfStrayPress"/>).
         /// </summary>
         public virtual MissMark? MarkOfStrayPress(int lane, double time) => null;
+
+        /// <summary>
+        /// Rewind Trainer: what tells why notes are missed and what came before, or null if the ruleset has nothing for it.
+        /// </summary>
+        public virtual MissCauses Causes => null;
 
         /// <summary>
         /// The point in time at which gameplay starts, including any required lead-in for display purposes.

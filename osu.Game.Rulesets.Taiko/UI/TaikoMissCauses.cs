@@ -6,6 +6,7 @@ using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Taiko.Objects;
 using osu.Game.Rulesets.UI;
+using osuTK;
 
 namespace osu.Game.Rulesets.Taiko.UI
 {
@@ -44,6 +45,25 @@ namespace osu.Game.Rulesets.Taiko.UI
             var playfield = (TaikoPlayfield)ruleset.Playfield;
             var drum = playfield.HitTarget.ScreenSpaceDrawQuad;
             return TimingMark(playfield.HitObjectContainer, drum.Height / 2, hit.StartTime, pressed.Value);
+        }
+
+        public override Vector2? PressOnScreen(HitObject note, double time) => ((TaikoPlayfield)ruleset.Playfield).HitObjectContainer.ScreenSpacePositionAtTime(time);
+
+        public override MissMark? MarkOfNotPressed(JudgementResult result)
+        {
+            if (result.HitObject is not Hit hit)
+                return null;
+
+            var playfield = (TaikoPlayfield)ruleset.Playfield;
+            float radius = playfield.HitTarget.ScreenSpaceDrawQuad.Height / 2;
+
+            MissMark at()
+            {
+                Vector2 place = playfield.HitObjectContainer.ScreenSpacePositionAtTime(hit.StartTime);
+                return new MissMark(place, radius, place) { NotPressed = true };
+            }
+
+            return at() with { Follow = at };
         }
 
         protected override bool Counts(TaikoAction action) => action is TaikoAction.LeftCentre or TaikoAction.RightCentre or TaikoAction.LeftRim or TaikoAction.RightRim;

@@ -36,6 +36,18 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private const double worth_of_others = 60;
 
+        /// <summary>
+        /// How much a change of speed may move a note, as a share of how far off the player's hits are anyway. They can't tell that from their own timing then.
+        /// In the record of 2026-12-22 (13,000 notes with a time) hits came later by 14 +- 16% of what a change had moved the note, and of the notes it had moved by 0.35 to 0.6 of the
+        /// player's spread 3.3% were missed, against 4.5% of those hardly moved.
+        /// </summary>
+        private const double share_of_spread = 0.5;
+
+        /// <summary>
+        /// Until the player's own is known, and where nothing is timed: a steady player's, so it's careful.
+        /// </summary>
+        private const double expected_spread = 20;
+
         private readonly Queue<double> recent = new Queue<double>();
 
         private double squares;
@@ -74,6 +86,18 @@ namespace osu.Game.Rulesets.Mods
             squares += old * old;
             hits++;
         }
+
+        /// <summary>
+        /// How far from the middle the player's hits usually are, as a standard deviation in real milliseconds, or null while there's too little to tell.
+        /// </summary>
+        public double? Spread => hits < least || squares <= 0 ? null : Math.Sqrt(squares / hits);
+
+        /// <summary>
+        /// The most the speed can change by before a note without throwing the player off. The same change moves a note by more the longer it is after the last one.
+        /// </summary>
+        /// <param name="timing">The player's timing, if there's any.</param>
+        /// <param name="interval">How long the note is after the one before it, in real milliseconds.</param>
+        public static double MostChange(SteadyTiming? timing, double interval) => share_of_spread * (timing?.Spread ?? expected_spread) / interval;
 
         /// <summary>
         /// How many times as far from the middle the latest hits are as usual, or null while there's too little to tell.

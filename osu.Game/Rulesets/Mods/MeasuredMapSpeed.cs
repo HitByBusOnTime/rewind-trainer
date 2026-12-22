@@ -46,16 +46,6 @@ namespace osu.Game.Rulesets.Mods
         private const double other_mods_spread = 0.1;
 
         /// <summary>
-        /// The most the speed changes by with a single note, up or down, so the music doesn't lurch. Too small a change to hear.
-        /// </summary>
-        private const double most_per_note = 0.01;
-
-        /// <summary>
-        /// The most a miss slows the map down by. The music has stopped then, so it may be more.
-        /// </summary>
-        private const double most_slower_per_miss = 0.05;
-
-        /// <summary>
         /// How many notes have to be hit before a play has a usual speed.
         /// </summary>
         private const int hits_to_know_speed = 20;
@@ -82,14 +72,38 @@ namespace osu.Game.Rulesets.Mods
         private const double lowered_by = raised_by / Math.E;
 
         /// <summary>
-        /// The most the speed changes by with a single note after a spot that was learnt slower, on the way back to the map's speed.
-        /// </summary>
-        private const double most_per_note_back = 0.03;
-
-        /// <summary>
         /// Misses closer together than this are at one hard spot, which is for <see cref="StuckSpots"/>. It says no more about the rest of the map than a single miss.
         /// </summary>
         private const double same_spot = 1000;
+
+        /// <summary>
+        /// The most the speed changes by before a note, by how steady the player's timing is and how close together the notes are (see <see cref="SteadyTiming.MostChange"/>).
+        /// It goes as far as the notes so far say it should, and only gets there bit by bit where it would throw the player off (2026-12-22: "can you make it the slow down and speed up do be
+        /// based on something and not capped"; it was 1% a note, 3% after a spot learnt slower, and 5% for a miss, for everybody on any map).
+        /// </summary>
+        private double mostChange(int note, double speed)
+        {
+            // After a longer wait the player goes by the music and what's on the screen, not by the last note.
+            double usual = Interval ?? double.PositiveInfinity;
+            double interval = note <= 0 || note >= starts.Length ? usual : Math.Min(starts[note] - starts[note - 1], usual);
+
+            return SteadyTiming.MostChange(Timing, interval / speed);
+        }
+
+        /// <summary>
+        /// The fastest the map has been so far, whether they could play it or not.
+        /// </summary>
+        private double fastestSoFar;
+
+        /// <summary>
+        /// <see cref="mostChange"/> for the next note. Never less than at the fastest the map has been, as timing gets looser in step with the wait between notes. By the wait alone
+        /// a map that got very slow at a hard spot would hardly get faster again.
+        /// </summary>
+        private double mostChangeNow()
+        {
+            fastestSoFar = Math.Max(fastestSoFar, Speed);
+            return mostChange(next, fastestSoFar);
+        }
 
         private readonly int notesBetweenMisses;
         private readonly Dictionary<double, double> weights = new Dictionary<double, double>();
@@ -169,10 +183,11 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="practiceParts">The parts of other maps that it's made of, if it is.</param>
         /// <param name="hardnessByMap">How hard each note is by the map's own shape, as a share of the map's speed (1 = nothing special), for what earlier plays can't show yet.</param>
         /// <param name="now">When the map is played, to know how fresh each earlier play is. Now if not given.</param>
+        /// <param name="timing">How steady the player's timing is, if it's known.</param>
         public MeasuredMapSpeed(IEnumerable<HitObject> objects, int notesBetweenMisses, double? earlierKeptUp = null, IEnumerable<EarlierPlay>? earlierPlays = null,
                                 Func<HitObject, HitObject?, double>? effortOf = null, Func<double, double?>? expectedFor = null, IReadOnlyList<PracticePart>? practiceParts = null,
-                                Func<double, bool>? atAnySpeed = null, Func<double, double>? hardnessByMap = null, DateTime? now = null)
-            : this(NotesOf(objects, effortOf), notesBetweenMisses, earlierKeptUp, earlierPlays, expectedFor, practiceParts, atAnySpeed, hardnessByMap, now)
+                                Func<double, bool>? atAnySpeed = null, Func<double, double>? hardnessByMap = null, DateTime? now = null, SteadyTiming? timing = null)
+            : this(NotesOf(objects, effortOf), notesBetweenMisses, earlierKeptUp, earlierPlays, expectedFor, practiceParts, atAnySpeed, hardnessByMap, now, timing)
         {
         }
 
@@ -182,8 +197,9 @@ namespace osu.Game.Rulesets.Mods
         /// <inheritdoc cref="MeasuredMapSpeed(IEnumerable{HitObject}, int, double?, IEnumerable{EarlierPlay}?, Func{HitObject, HitObject?, double}?, Func{double, double?}?, IReadOnlyList{PracticePart}?, Func{double, bool}?)"/>
         public MeasuredMapSpeed(IReadOnlyList<(double time, double effort)> notes, int notesBetweenMisses, double? earlierKeptUp, IEnumerable<EarlierPlay>? earlierPlays,
                                 Func<double, double?>? expectedFor, IReadOnlyList<PracticePart>? practiceParts = null, Func<double, bool>? atAnySpeed = null,
-                                Func<double, double>? hardnessByMap = null, DateTime? now = null)
+                                Func<double, double>? hardnessByMap = null, DateTime? now = null, SteadyTiming? timing = null)
         {
+            Timing = timing;
             this.notesBetweenMisses = notesBetweenMisses;
             this.now = now ?? DateTime.UtcNow;
             this.atAnySpeed = atAnySpeed ?? (_ => false);
@@ -203,7 +219,7 @@ namespace osu.Game.Rulesets.Mods
             double[] noteWeights = starts.Select(s => weights[s]).ToArray();
 
             newParts = (practiceParts ?? Array.Empty<PracticePart>()).Select(p => noteAt(p.At + 1)).ToHashSet();
-            parts = new PartDifficulty(starts, noteWeights, notes.Select(n => n.effort).ToArray(), newParts);
+            parts = new PartDifficulty(starts, noteWeights, notes.Select(n => n.effort).ToArray(), newParts, note => mostChange(note, earlierKeptUp ?? 1));
 
             double? expectedSpeed = parts.Effort is double effort ? expectedFor?.Invoke(effort) : null;
             prediction = new SpeedPrediction(notesBetweenMisses, expectedSpeed ?? 1, expectedSpeed != null ? other_maps_spread : expected_spread);
@@ -214,7 +230,7 @@ namespace osu.Game.Rulesets.Mods
             learnFrom(plays.Where(p => p.OtherMods));
             learnFrom(plays.Where(p => !p.OtherMods));
 
-            hardPlaces = new HardPlaces(starts, noteWeights, plays.Where(p => !p.OtherMods), parts, notesBetweenMisses, this.atAnySpeed, hardnessByMap);
+            hardPlaces = new HardPlaces(starts, noteWeights, plays.Where(p => !p.OtherMods), parts, notesBetweenMisses, this.atAnySpeed, hardnessByMap, note => mostChange(note, earlierKeptUp ?? 1));
 
             exactSpeed = Math.Min(playable(prediction.Speed), playable(earlierKeptUp ?? highest));
             speedHere = Math.Min(exactSpeed, wantedHere);
@@ -454,10 +470,11 @@ namespace osu.Game.Rulesets.Mods
                 tried(note, false);
             }
 
-            followEstimate(1 - most_per_note);
-
             next = note + 1;
-            speedHere = newParts.Contains(next) ? wantedHere : Math.Clamp(wantedHere, speedHere * (1 - most_per_note_back), speedHere * (1 + most_per_note_back));
+
+            double most = mostChangeNow();
+            followEstimate(most);
+            speedHere = newParts.Contains(next) ? wantedHere : Math.Clamp(wantedHere, speedHere / (1 + most), speedHere * (1 + most));
         }
 
         /// <summary>
@@ -524,16 +541,22 @@ namespace osu.Game.Rulesets.Mods
             return note < starts.Length && Math.Abs(starts[note] - time) <= 1 ? starts[note] : time;
         }
 
-        private void followEstimate(double mostSlower)
+        /// <param name="most">The most it may change by, or null for as much as it takes.</param>
+        private void followEstimate(double? most)
         {
             double wanted = playable(Math.Min(Estimate, limit ?? highest));
 
             if (exactSpeed >= backTo)
                 backTo = null;
 
-            double mostFaster = backTo != null ? 1 + most_per_note_back : Timing?.IsLoose == true ? 1 : 1 + most_per_note;
+            double slowest = most == null ? 0 : exactSpeed / (1 + most.Value);
+            double fastest = most == null ? highest : exactSpeed * (1 + most.Value);
 
-            exactSpeed = Math.Clamp(wanted, exactSpeed * mostSlower, exactSpeed * mostFaster);
+            // On the way back from a spot that was learnt slower it isn't getting faster than it was.
+            if (backTo == null && Timing?.IsLoose == true)
+                fastest = exactSpeed;
+
+            exactSpeed = Math.Clamp(wanted, slowest, fastest);
         }
 
         /// <summary>
@@ -581,11 +604,12 @@ namespace osu.Game.Rulesets.Mods
 
             backTo = null;
 
-            // Never faster after a miss.
+            // Never faster after a miss. The music has stopped when it rewinds, so nothing throws the player off then.
             double before = exactSpeed;
-            followEstimate(1 - (goesBack ? most_slower_per_miss : most_per_note));
+            double? most = goesBack ? null : mostChangeNow();
+            followEstimate(most);
             exactSpeed = Math.Min(exactSpeed, before);
-            speedHere = Math.Min(speedHere, goesBack ? wantedHere : Math.Max(wantedHere, speedHere * (1 - most_per_note_back)));
+            speedHere = Math.Min(speedHere, most == null ? wantedHere : Math.Max(wantedHere, speedHere / (1 + most.Value)));
         }
 
         /// <summary>

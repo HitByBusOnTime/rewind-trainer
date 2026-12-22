@@ -302,7 +302,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
         }
 
         /// <summary>
-        /// The music starts a bit before the first note, so a press as the ring closes is too early for it. It mustn't count as anything, and the note can still be hit.
+        /// The music starts a bit before the first note, so a press as the pause ends is too early for it. It mustn't count as anything, and the note can still be hit.
         /// </summary>
         [Test]
         public void TestPressJustBeforeResumeIsNoMiss()
@@ -337,7 +337,7 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             });
 
             // Hits every note on time apart from one. In the get-ready pause after the rewind it presses once, a moment before
-            // play resumes, the way someone times it by the closing ring. Then it plays on.
+            // play resumes, the way someone times it by the pause. Then it plays on.
             AddStep("play", () => player = Scheduler.AddDelayed(() =>
             {
                 if (Player?.GameplayClockContainer == null || !Player.IsLoaded)

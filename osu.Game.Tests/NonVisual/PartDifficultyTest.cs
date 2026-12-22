@@ -30,7 +30,7 @@ namespace osu.Game.Tests.NonVisual
         }
 
         private static PartDifficulty partsOf(double[] starts, double[]? efforts = null)
-            => new PartDifficulty(starts, starts.Select(_ => 1d).ToArray(), efforts ?? starts.Select(_ => 1d).ToArray());
+            => new PartDifficulty(starts, starts.Select(_ => 1d).ToArray(), efforts ?? starts.Select(_ => 1d).ToArray(), mostChange: _ => 0.02);
 
         private static List<HitObject> notesAt(IEnumerable<double> starts) => starts.Select(s => new HitObject { StartTime = s }).ToList();
 

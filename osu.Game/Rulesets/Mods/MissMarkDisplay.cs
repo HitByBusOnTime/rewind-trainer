@@ -8,7 +8,10 @@ using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Lines;
 using osu.Framework.Graphics.Shapes;
+using osu.Framework.Graphics.Sprites;
 using osu.Framework.Utils;
+using osu.Game.Graphics;
+using osu.Game.Graphics.Sprites;
 using osu.Game.Rulesets.UI;
 using osuTK;
 using osuTK.Graphics;
@@ -16,11 +19,15 @@ using osuTK.Graphics;
 namespace osu.Game.Rulesets.Mods
 {
     /// <summary>
-    /// Rewind Trainer: one <see cref="MissMark"/> on the screen: a ring where it should have been, a dot where it was, and a line between them.
+    /// Rewind Trainer: one <see cref="MissMark"/> on the screen: a ring where it should have been, a small cursor where it was, and a line between them.
+    /// Orange is what had to be hit, white is what the player did. All of it is drawn thin and at its real size, a slider as the whole slider
+    /// (2026-12-22: "make it look more precise visualy", "my problem its how the info looks": it was one colour, with thick lines and a big dot).
     /// </summary>
     internal partial class MissMarkDisplay : Container
     {
         private static readonly Color4 mark_colour = Color4Extensions.FromHex("ffb13d");
+
+        private static readonly Color4 player_colour = Color4.White;
 
         /// <summary>
         /// How long it takes to show or go, in real milliseconds.
@@ -44,15 +51,59 @@ namespace osu.Game.Rulesets.Mods
 
         private MissMark mark;
 
+        public MissMark Mark => mark;
+
+        /// <summary>
+        /// How much of it is hidden, from 0 to 1, as something lies over it that it isn't about.
+        /// </summary>
+        public float Hidden { get; private set; }
+
+        /// <summary>
+        /// How visible it is when nothing hides it.
+        /// </summary>
+        private float visible;
+
+        /// <summary>
+        /// Takes <see cref="Hidden"/> a step up or down, and never over the most it can be (see <see cref="MissCauses.AnotherNoteOver"/>).
+        /// </summary>
+        public void Hide(bool under, float most, double step)
+        {
+            // Nothing to fade from, and it shouldn't show for a moment before it hides.
+            if (visible == 0)
+                step = 1;
+
+            Hidden = (float)Math.Min(most, Math.Clamp(Hidden + (under ? step : -step), 0, 1));
+        }
+
         private readonly Func<MissMark>? follow;
 
         private readonly CircularContainer ring;
-        private readonly Circle dot;
+        private readonly CircularContainer dot;
         private readonly Box line;
-        private readonly SmoothPath? path;
+        private readonly Circle centre;
+        private readonly OutlinePath? slider;
+        private readonly CircularContainer? sliderStart, followCircle;
 
-        public MissMarkDisplay(MissMark mark, double noteTime)
+        /// <summary>
+        /// What led up to it, and what was wrong in words: only while the rewind waits.
+        /// </summary>
+        private readonly Container before;
+
+        private readonly LeadUp? lead;
+        private readonly SmoothPath? way;
+        private readonly OsuSpriteText says;
+        private readonly Container label;
+
+        /// <summary>
+        /// One for each of the notes before: how far from it the press was, and "early" or "late" if it wasn't as good as can be.
+        /// </summary>
+        private readonly (Box line, Circle dot, OsuSpriteText text)[] signs;
+
+        private Vector2[] shownWay = Array.Empty<Vector2>();
+
+        public MissMarkDisplay(MissMark mark, double noteTime, LeadUp? lead = null)
         {
+            this.lead = lead;
             this.mark = mark;
             follow = mark.Follow;
             NoteTime = noteTime;
@@ -61,53 +112,133 @@ namespace osu.Game.Rulesets.Mods
             Alpha = 0;
             AlwaysPresent = true;
 
-            // A slider: the way its ball went, from a moment before to a moment after the cursor left it (2026-12-21: "how its this usefull on sliders, it needs to be more specific").
+            Add(before = new Container { RelativeSizeAxes = Axes.Both, Alpha = 0 });
+
+            if (lead?.Way.Count > 1)
+                before.Add(way = new SmoothPath { PathRadius = 1.5f, Colour = player_colour, Alpha = 0.5f });
+
+            signs = (lead?.Notes ?? Array.Empty<(Objects.HitObject note, double offBy)>()).Select(n => (
+                new Box { Origin = Anchor.CentreLeft, Colour = player_colour, Alpha = 0.6f, Height = 1, EdgeSmoothness = new Vector2(1) },
+                new Circle { Origin = Anchor.Centre, Colour = player_colour, Size = new Vector2(7) },
+                new OsuSpriteText
+                {
+                    Origin = Anchor.CentreLeft,
+                    Font = OsuFont.Default.With(size: 15, weight: FontWeight.Bold),
+                    Shadow = true,
+                    Text = isBest(n.note, n.offBy) ? string.Empty : n.offBy < 0 ? "early" : "late",
+                })).ToArray();
+
+            foreach (var (signLine, signDot, text) in signs)
+                before.AddRange(new Drawable[] { signLine, signDot, text });
+
+            // Under a circle, beside a note in a lane, where the notes before it are under it.
+            before.Add(label = new Container
+            {
+                Origin = mark.Follow != null ? Anchor.CentreLeft : Anchor.TopCentre,
+                AutoSizeAxes = Axes.Both,
+                Masking = true,
+                CornerRadius = 4,
+                Alpha = mark.Says == null ? 0 : 1,
+                Children = new Drawable[]
+                {
+                    new Box { RelativeSizeAxes = Axes.Both, Colour = Color4.Black, Alpha = 0.65f },
+                    says = new OsuSpriteText
+                    {
+                        Margin = new MarginPadding { Horizontal = 6, Vertical = 2 },
+                        Font = OsuFont.Default.With(size: 17, weight: FontWeight.Bold),
+                        Colour = mark_colour,
+                        Text = mark.Says ?? string.Empty,
+                    },
+                },
+            });
+
+            // A slider: all of it, with the circle it starts at, so it's clear what the ring in the middle of it is on (2026-12-21: "how its this usefull on sliders, it needs to be
+            // more specific", 2026-12-22: "why its not the circle where the slider begins").
             if (mark.BallPath is { Count: > 1 })
-                Add(path = new SmoothPath { PathRadius = 3, Colour = mark_colour, Alpha = 0.6f });
+            {
+                Add(slider = new OutlinePath { Colour = mark_colour, Alpha = 0.6f });
+                Add(sliderStart = createRing(2, mark_colour));
+                Add(followCircle = createRing(1.5f, mark_colour));
+                sliderStart.Alpha = 0.6f;
+                followCircle.Alpha = 0.45f;
+            }
 
             AddRange(new Drawable[]
             {
                 line = new Box
                 {
                     Origin = Anchor.CentreLeft,
-                    Colour = mark_colour,
-                    Alpha = 0.8f,
-                    Height = 3,
+                    Colour = player_colour,
+                    Height = 1,
+                    EdgeSmoothness = new Vector2(1),
                 },
-                ring = new CircularContainer
-                {
-                    Origin = Anchor.Centre,
-                    Masking = true,
-                    BorderThickness = 4,
-                    BorderColour = mark_colour,
-                    Child = new Box
-                    {
-                        RelativeSizeAxes = Axes.Both,
-                        Alpha = 0,
-                        AlwaysPresent = true,
-                    },
-                },
-                dot = new Circle
-                {
-                    Origin = Anchor.Centre,
-                    Colour = mark_colour,
-                },
+                ring = createRing(2.5f, mark_colour),
+                centre = new Circle { Origin = Anchor.Centre, Colour = mark_colour, Size = new Vector2(5) },
+                dot = createRing(2, player_colour),
             });
+
+            dot.Size = new Vector2(14);
+            dot.Add(new Circle { Anchor = Anchor.Centre, Origin = Anchor.Centre, Colour = player_colour, Size = new Vector2(4) });
+        }
+
+        private static CircularContainer createRing(float thickness, Color4 colour) => new CircularContainer
+        {
+            Origin = Anchor.Centre,
+            Masking = true,
+            BorderThickness = thickness,
+            BorderColour = colour,
+            Child = new Box
+            {
+                RelativeSizeAxes = Axes.Both,
+                Alpha = 0,
+                AlwaysPresent = true,
+            },
+        };
+
+        /// <summary>
+        /// Only the edge of a path, as a slider looks, with next to nothing inside so the slider itself can be seen.
+        /// </summary>
+        private partial class OutlinePath : SmoothPath
+        {
+            private const float thickness = 2;
+
+            // From 0 at the edge to 1 in the middle.
+            protected override Color4 ColourAt(float position)
+            {
+                float fromEdge = position * PathRadius;
+                return Color4.White.Opacity(fromEdge < thickness ? Math.Min(1, fromEdge) : Math.Max(0.05f, 1 - (fromEdge - thickness)));
+            }
         }
 
         /// <summary>
-        /// Puts it where its note is now, and closer to how visible it should be.
+        /// Puts it where its note is now.
         /// </summary>
-        public void Show(float visibility, double elapsed)
+        public void Follow()
         {
             if (follow != null)
                 mark = follow();
 
             place();
-            Alpha = (float)Interpolation.Lerp(Alpha, visibility, Math.Clamp(Math.Abs(elapsed) / fade, 0, 1));
+        }
 
-            if (visibility == 0 && Alpha < 0.02f)
-                Alpha = 0;
+        /// <summary>
+        /// Takes it closer to how visible it should be.
+        /// </summary>
+        public void Show(float visibility, bool withLeadUp, double elapsed)
+        {
+            double step = Math.Clamp(Math.Abs(elapsed) / fade, 0, 1);
+            visible = (float)Interpolation.Lerp(visible, visibility, step);
+
+            if (visibility == 0 && visible < 0.02f)
+                visible = 0;
+
+            Alpha = visible * (1 - (float)Interpolation.ApplyEasing(Easing.InOutSine, Hidden));
+            before.Alpha = (float)Interpolation.Lerp(before.Alpha, withLeadUp ? 1 : 0, step);
+
+            if (before.Alpha > 0.02f)
+                placeLeadUp();
+            else if (!withLeadUp)
+                before.Alpha = 0;
         }
 
         /// <summary>
@@ -115,8 +246,80 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         public (Vector2 dot, Vector2 ring, float radius) Shown => (dot.ScreenSpaceDrawQuad.Centre, ring.ScreenSpaceDrawQuad.Centre, ring.ScreenSpaceDrawQuad.Width / 2);
 
+        /// <summary>
+        /// What of the lead-up shows now: the way on the screen, and the signs on the notes before with what they say. For tests.
+        /// </summary>
+        public (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? LeadUpShown => Alpha > 0 && before.Alpha > 0
+            ? (shownWay.Select(v => ToScreenSpace(v)).ToArray(), signs.Where(s => s.dot.Alpha > 0).Select(s => (s.dot.ScreenSpaceDrawQuad.Centre, s.text.Text.ToString())).ToArray(), says.Text.ToString())
+            : null;
+
+        /// <summary>
+        /// Whether nothing better could be scored on a note this far off.
+        /// </summary>
+        private static bool isBest(Objects.HitObject note, double offBy)
+        {
+            if (note.HitWindows is not Scoring.HitWindows windows || windows == Scoring.HitWindows.Empty)
+                return true;
+
+            var best = new[] { Scoring.HitResult.Perfect, Scoring.HitResult.Great }.FirstOrDefault(windows.IsHitResultAllowed);
+            return best == Scoring.HitResult.None || Math.Abs(offBy) <= windows.WindowFor(best);
+        }
+
+        private void placeLeadUp()
+        {
+            label.Position = ToLocalSpace(mark.Target) + (Follows ? new Vector2(ring.Width / 2 + 6, 0) : new Vector2(0, ring.Height / 2 + 6));
+
+            if (lead == null)
+                return;
+
+            if (way != null)
+            {
+                var vertices = lead.Way.Where(w => w.time >= lead.ShownFrom).Select(w => ToLocalSpace(lead.Causes.PointerOnScreen(w.at, w.time))).ToArray();
+
+                // Drawing it again takes time, and in osu! it stays where it is.
+                if (vertices.Length > 1 && (vertices.Length != shownWay.Length || (vertices[0] - shownWay[0]).Length > 0.5f || (vertices[^1] - shownWay[^1]).Length > 0.5f))
+                {
+                    way.Vertices = vertices;
+                    way.Position = vertices[0] - way.PositionInBoundingBox(vertices[0]);
+                    shownWay = vertices;
+                }
+            }
+
+            for (int i = 0; i < signs.Length; i++)
+            {
+                var (note, offBy) = lead.Notes[i];
+                var (signLine, signDot, text) = signs[i];
+
+                // On its note where notes scroll, else on the way, where the cursor was at the click.
+                Vector2? onNote = lead.Causes.PressOnScreen(note, note.StartTime);
+                Vector2? pressed = onNote != null ? lead.Causes.PressOnScreen(note, note.StartTime + offBy)
+                    : note.StartTime >= lead.ShownFrom - 1 && lead.WayAt(note.StartTime + offBy) is Vector2 at ? lead.Causes.PointerOnScreen(at, note.StartTime + offBy)
+                    : null;
+
+                signLine.Alpha = onNote != null ? 0.6f : 0;
+                signDot.Alpha = text.Alpha = pressed != null ? 1 : 0;
+
+                if (pressed == null)
+                    continue;
+
+                signDot.Position = ToLocalSpace(pressed.Value);
+                text.Position = signDot.Position + new Vector2(8, 0);
+
+                if (onNote != null)
+                {
+                    Vector2 between = signDot.Position - ToLocalSpace(onNote.Value);
+                    signLine.Position = ToLocalSpace(onNote.Value);
+                    signLine.Width = between.Length;
+                    signLine.Rotation = MathHelper.RadiansToDegrees(MathF.Atan2(between.Y, between.X));
+                }
+            }
+        }
+
         private void place()
         {
+            dot.Alpha = mark.NotPressed ? 0 : 1;
+            line.Alpha = mark.NotPressed ? 0 : 0.7f;
+
             Vector2 target = ToLocalSpace(mark.Target);
             Vector2 pressed = ToLocalSpace(mark.Pressed);
             float radius = (ToLocalSpace(mark.Target + new Vector2(mark.Radius, 0)) - target).Length;
@@ -124,20 +327,26 @@ namespace osu.Game.Rulesets.Mods
             ring.Position = target;
             ring.Size = new Vector2(radius * 2);
 
-            if (path != null && path.Vertices.Count == 0)
+            centre.Position = target;
+
+            if (slider != null && slider.Vertices.Count == 0)
             {
                 var vertices = mark.BallPath!.Select(p => ToLocalSpace(p)).ToList();
-                path.Vertices = vertices;
-                path.Position = vertices[0] - path.PositionInBoundingBox(vertices[0]);
+                slider.PathRadius = radius;
+                slider.Vertices = vertices;
+                slider.Position = vertices[0] - slider.PositionInBoundingBox(vertices[0]);
+                sliderStart!.Position = vertices[0];
+                sliderStart.Size = new Vector2(radius * 2);
+                followCircle!.Position = target;
+                followCircle.Size = new Vector2((ToLocalSpace(mark.Target + new Vector2(mark.FollowRadius ?? 0, 0)) - target).Length * 2);
             }
 
             dot.Position = pressed;
-            dot.Size = new Vector2(Math.Clamp(radius * 0.35f, 10, 22));
 
-            // From the dot to the edge of the note.
+            // From the edge of the cursor to the middle of what had to be hit.
             Vector2 between = target - pressed;
-            line.Position = pressed;
-            line.Width = Math.Max(0, between.Length - radius);
+            line.Position = between.Length > 0 ? pressed + between / between.Length * dot.Width / 2 : pressed;
+            line.Width = Math.Max(0, between.Length - dot.Width / 2);
             line.Rotation = MathHelper.RadiansToDegrees(MathF.Atan2(between.Y, between.X));
         }
     }
