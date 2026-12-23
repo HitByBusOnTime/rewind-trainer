@@ -16,11 +16,13 @@ using osu.Game.Beatmaps;
 using osu.Game.Database;
 using osu.Game.Graphics.Sprites;
 using osu.Game.Overlays.Notifications;
+using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Screens.Play;
 using osu.Game.Screens.Select;
 using osu.Game.Tests.Beatmaps.IO;
+using osuTK;
 using osuTK.Input;
 
 namespace osu.Game.Tests.Visual.Navigation
@@ -29,10 +31,12 @@ namespace osu.Game.Tests.Visual.Navigation
     {
         private PracticeMapUpdater updater = null!;
 
-        private BeatmapInfo practice => Game.Realm.Run(r =>
+        private BeatmapInfo practice => practiceIn("osu");
+
+        private BeatmapInfo practiceIn(string ruleset) => Game.Realm.Run(r =>
         {
             r.Refresh();
-            return r.Find<BeatmapInfo>(r.Find<BeatmapSetInfo>(PracticeMapUpdater.SET_ID)!.Beatmaps.Single(b => b.Ruleset.OnlineID == 0).ID)!.Detach();
+            return r.Find<BeatmapInfo>(r.Find<BeatmapSetInfo>(PracticeMapUpdater.SET_ID)!.Beatmaps.Single(b => b.Ruleset.ShortName == ruleset).ID)!.Detach();
         });
 
         private void update()
@@ -89,8 +93,10 @@ namespace osu.Game.Tests.Visual.Navigation
         /// While the Practice map is made again before it starts ("Updating"), nothing plays: also not when they pause and go on. It played on into the next part,
         /// which said its keys (2026-12-19: "if i press pause it starts playing while its updating", "5K,7K , etc should not apear while its updating").
         /// </summary>
-        [Test]
-        public void TestNothingPlaysWhileItsUpdating()
+        /// <param name="everyMode">In the map of every mode with only taiko on: its first note comes after the osu! parts, so there's an intro to skip (2026-12-23: "why its showing skip while its updating").</param>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestNothingPlaysWhileItsUpdating(bool everyMode)
         {
             BeatmapSetInfo song = null!;
             SoloSongSelect songSelect = null!;
@@ -100,13 +106,27 @@ namespace osu.Game.Tests.Visual.Navigation
             AddUntilStep("the updater is there", () => (updater = Game.ChildrenOfType<PracticeMapUpdater>().FirstOrDefault()!)?.IsLoaded == true);
             AddStep("a map", () => song = BeatmapImportHelper.LoadOszIntoOsu(Game).GetResultSafely());
             AddUntilStep("its notes are there", () => Game.BeatmapManager.GetWorkingBeatmap(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)).Beatmap.HitObjects.Count, () => Is.GreaterThan(120));
-            AddStep("stuck in it", () => writePlay(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)));
+            AddStep("stuck in it", () => writePlay(everyMode
+                ? new[] { song.Beatmaps.First(b => b.Ruleset.OnlineID == 0), song.Beatmaps.First(b => b.Ruleset.OnlineID == 1) }
+                : new[] { song.Beatmaps.First(b => b.Ruleset.OnlineID == 0) }));
             update();
 
             PushAndConfirm(() => songSelect = new SoloSongSelect());
             AddUntilStep("songs are listed", () => !songSelect.IsFiltering);
-            AddStep("select Practice", () => Game.Beatmap.Value = Game.BeatmapManager.GetWorkingBeatmap(practice));
-            AddStep("with Rewind Overload", () => Game.SelectedMods.Value = new Mod[] { new OsuModRewindOverloadOnMiss(), new OsuModMuted() });
+            AddStep("select Practice", () =>
+            {
+                var selected = practiceIn(everyMode ? AllModesRuleset.SHORT_NAME : "osu");
+                Game.Ruleset.Value = selected.Ruleset;
+                Game.Beatmap.Value = Game.BeatmapManager.GetWorkingBeatmap(selected);
+            });
+            AddWaitStep("wait", 5);
+            AddUntilStep("songs of that mode are listed", () => !songSelect.IsFiltering);
+            AddAssert("it's selected", () => Game.Beatmap.Value.BeatmapInfo.ID, () => Is.EqualTo(practiceIn(everyMode ? AllModesRuleset.SHORT_NAME : "osu").ID));
+
+            if (everyMode)
+                AddStep("only taiko", () => Game.SelectedMods.Value = new Mod[] { new AllModesModNoOsu() });
+            else
+                AddStep("with Rewind Overload", () => Game.SelectedMods.Value = new Mod[] { new OsuModRewindOverloadOnMiss(), new OsuModMuted() });
 
             AddStep("it's made from an older record, and takes a while", () =>
             {
@@ -118,8 +138,15 @@ namespace osu.Game.Tests.Visual.Navigation
                                                          && player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating"));
 
             AddWaitStep("a while", 5);
+            AddAssert("an intro to skip once it plays", () => player.ChildrenOfType<GameplayClockContainer>().First().GameplayStartTime > MasterGameplayClockContainer.MINIMUM_SKIP_TIME, () => Is.EqualTo(everyMode));
             AddAssert("nothing plays while it updates", () => player.ChildrenOfType<GameplayClockContainer>().First().IsRunning, () => Is.False);
             AddAssert("not paused either", () => player.ChildrenOfType<GameplayClockContainer>().First().IsPaused.Value, () => Is.True);
+
+            AddStep("move the mouse", () => InputManager.MoveMouseTo(player.ScreenSpaceDrawQuad.Centre + new Vector2(50)));
+            AddStep("and again", () => InputManager.MoveMouseTo(player.ScreenSpaceDrawQuad.Centre));
+            AddAssert("nothing to skip", () => player.ChildrenOfType<SkipOverlay>().Any(s => s.IsPresent && s.IsButtonVisible), () => Is.False);
+            AddStep("press skip", () => InputManager.Key(Key.Space));
+            AddAssert("nothing skipped", () => player.ChildrenOfType<SkipOverlay>().Sum(s => s.SkipCount), () => Is.Zero);
 
             AddStep("pause", () => player.Pause());
             AddUntilStep("paused", () => player.ChildrenOfType<PauseOverlay>().Single().State.Value, () => Is.EqualTo(Visibility.Visible));
@@ -147,30 +174,39 @@ namespace osu.Game.Tests.Visual.Navigation
                 return current != null && current.IsLoaded && current.ChildrenOfType<OsuSpriteText>().All(t => t.Text.ToString() != "Updating")
                        && (current != player || !current.ChildrenOfType<GameplayClockContainer>().First().IsRunning);
             });
+            AddAssert("the intro can be skipped again", () => Game.ScreenStack.CurrentScreen != player || player.ChildrenOfType<SkipOverlay>().Any(s => s.IsPresent), () => Is.True);
             AddStep("go on", () => ((Player)Game.ScreenStack.CurrentScreen).Resume());
             AddUntilStep("now it plays", () => (Game.ScreenStack.CurrentScreen as Player)?.ChildrenOfType<GameplayClockContainer>().FirstOrDefault()?.IsRunning == true);
         }
 
-        private void writePlay(BeatmapInfo map)
+        private void writePlay(params BeatmapInfo[] maps)
         {
-            double[] notes = Game.BeatmapManager.GetWorkingBeatmap(map).Beatmap.HitObjects.Select(o => o.StartTime).ToArray();
             var text = new StringBuilder();
 
-            void add(object line) => text.AppendLine(JsonConvert.SerializeObject(line));
-
-            add(new { t = "play", v = 15, id = "earlier", ruleset = "osu", mod = "RO", mods = new[] { new { acronym = "RO" } }, map = map.MD5Hash, stars = map.StarRating, start = notes[0], end = notes[^1], speedsUp = true });
-
-            foreach (int note in new[] { 40, 100 })
-            {
-                add(new { t = "rewind", id = "earlier", missed = notes[note + 4], speed = 1, hit = 4 });
-                add(new { t = "section", id = "earlier", start = notes[note], end = notes[note + 8] + 1 });
-                add(new { t = "clean", id = "earlier", from = notes[note], speed = 1, next = (double?)null });
-            }
-
-            add(new { t = "end", id = "earlier", reached = notes[^1], finished = true });
+            foreach (var map in maps)
+                addPlay(text, map);
 
             using (var stream = Game.Storage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Create))
                 stream!.Write(Encoding.UTF8.GetBytes(text.ToString()));
+        }
+
+        private void addPlay(StringBuilder text, BeatmapInfo map)
+        {
+            double[] notes = Game.BeatmapManager.GetWorkingBeatmap(map).Beatmap.HitObjects.Select(o => o.StartTime).ToArray();
+            string id = "earlier " + map.Ruleset.ShortName;
+
+            void add(object line) => text.AppendLine(JsonConvert.SerializeObject(line));
+
+            add(new { t = "play", v = 15, id, ruleset = map.Ruleset.ShortName, mod = "RO", mods = new[] { new { acronym = "RO" } }, map = map.MD5Hash, stars = map.StarRating, start = notes[0], end = notes[^1], speedsUp = true });
+
+            foreach (int note in new[] { 40, 100 })
+            {
+                add(new { t = "rewind", id, missed = notes[note + 4], speed = 1, hit = 4 });
+                add(new { t = "section", id, start = notes[note], end = notes[note + 8] + 1 });
+                add(new { t = "clean", id, from = notes[note], speed = 1, next = (double?)null });
+            }
+
+            add(new { t = "end", id, reached = notes[^1], finished = true });
         }
     }
 }

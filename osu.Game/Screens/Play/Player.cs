@@ -1375,6 +1375,9 @@ namespace osu.Game.Screens.Play
             };
 
             messages.Add(updating);
+
+            // There's nothing to skip to yet (2026-12-23: "why its showing skip while its updating"). Not there at all, or the mouse and the skip key would still reach it.
+            SkipIntroOverlay.Hide();
             Logger.Log("[practice] made from an older record: made again before it starts");
             waitingForPracticeMap = true;
 
@@ -1398,6 +1401,7 @@ namespace osu.Game.Screens.Play
                 }
 
                 updating.Expire();
+                SkipIntroOverlay.Show();
 
                 if (GameplayClockContainer.IsRunning)
                     return;
