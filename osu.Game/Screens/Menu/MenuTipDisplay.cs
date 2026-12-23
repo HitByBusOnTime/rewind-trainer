@@ -95,7 +95,7 @@ namespace osu.Game.Screens.Menu
                 t.Colour = colours.Pink0;
             }
 
-            var tip = getRandomTip();
+            var tip = GetTip(RNG.Next(0, AVAILABLE_TIPS));
 
             textFlow.Clear();
             textFlow.AddIcon(FontAwesome.Solid.Lightbulb, icon =>
@@ -118,13 +118,12 @@ namespace osu.Game.Screens.Menu
                 .FadeOutFromOne(2000, Easing.OutQuint);
         }
 
-        private const int available_tips = 30;
+        // The original game has four more, about online features this game doesn't have: osu!direct, profiles and rankings, playlists and the beatmap listing.
+        public const int AVAILABLE_TIPS = 26;
 
-        private LocalisableString getRandomTip()
+        public LocalisableString GetTip(int index)
         {
-            int tipIndex = RNG.Next(0, available_tips);
-
-            switch (tipIndex)
+            switch (index)
             {
                 case 0:
                     return MenuTipStrings.ToggleToolbarShortcut(
@@ -147,82 +146,69 @@ namespace osu.Game.Screens.Menu
                     return MenuTipStrings.ScreenScalingSettings;
 
                 case 6:
-                    return MenuTipStrings.FreeOsuDirect(keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.ToggleBeatmapListing).FirstOrDefault()
-                                                        ?? InputSettingsStrings.ActionHasNoKeyBinding);
-
-                case 7:
                     return MenuTipStrings.ReplaySeeking;
 
-                case 8:
+                case 7:
                     return MenuTipStrings.MultithreadingSupport;
 
-                case 9:
+                case 8:
                     return MenuTipStrings.TryNewMods;
 
-                case 10:
-                    return MenuTipStrings.EmbeddedWebContent;
-
-                case 11:
+                case 9:
                     return MenuTipStrings.BeatmapRightClick;
 
-                case 12:
+                case 10:
                     return MenuTipStrings.TemporaryDeleteOperations;
 
-                case 13:
-                    return MenuTipStrings.DiscoverPlaylists;
-
-                case 14:
+                case 11:
                     return MenuTipStrings.ToggleAdvancedFPSCounter;
 
-                case 15:
+                case 12:
                     return MenuTipStrings.GlobalStatisticsShortcut;
 
-                case 16:
+                case 13:
                     return MenuTipStrings.ReplayPausing(keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.TogglePauseReplay).FirstOrDefault() ?? InputSettingsStrings.ActionHasNoKeyBinding);
 
-                case 17:
+                case 14:
                     return MenuTipStrings.ConfigurableHotkeys;
 
-                case 18:
+                case 15:
                     return MenuTipStrings.PeekHUDWhenHidden(keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.HoldForHUD).FirstOrDefault() ?? InputSettingsStrings.ActionHasNoKeyBinding);
 
-                case 19:
+                case 16:
                     return MenuTipStrings.SkinEditor(keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.ToggleSkinEditor).FirstOrDefault() ?? InputSettingsStrings.ActionHasNoKeyBinding);
 
-                case 20:
+                case 17:
                     return MenuTipStrings.DragAndDropImageInSkinEditor;
 
-                case 21:
+                case 18:
                     return MenuTipStrings.ModPresets;
 
-                case 22:
+                case 19:
                     return MenuTipStrings.ModCustomisationSettings;
 
-                case 23:
+                case 20:
                     return MenuTipStrings.SkinChangeShortcuts([
                         keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.RandomSkin).FirstOrDefault() ?? InputSettingsStrings.ActionHasNoKeyBinding,
                         keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.PreviousSkin).FirstOrDefault() ?? InputSettingsStrings.ActionHasNoKeyBinding,
                         keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.NextSkin).FirstOrDefault() ?? InputSettingsStrings.ActionHasNoKeyBinding,
                     ]);
 
-                case 24:
+                case 21:
                     return MenuTipStrings.ToggleReplaySettingsShortcut(keyBindingStore.GetReadableKeyCombinationsFor(GlobalAction.ToggleReplaySettings).FirstOrDefault()
                                                                        ?? InputSettingsStrings.ActionHasNoKeyBinding);
 
-                case 25:
+                case 22:
                     return MenuTipStrings.CopyModsFromScore;
 
-                case 26:
+                case 23:
                     return MenuTipStrings.AutoplayBeatmapShortcut;
 
-                case 27:
+                case 24:
                     return MenuTipStrings.LazerIsNotAWord;
 
-                case 28:
+                case 25:
                     return MenuTipStrings.RightMouseAbsoluteScroll;
-
-                case 29:
-                    return MenuTipStrings.ShiftClickInBeatmapOverlay;
             }
 
             return string.Empty;
