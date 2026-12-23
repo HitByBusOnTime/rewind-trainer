@@ -7,10 +7,12 @@ using System.IO.MemoryMappedFiles;
 using System.Runtime.Versioning;
 using System.Threading;
 using osu.Framework.Allocation;
+using osu.Framework.Bindables;
 using osu.Framework.Configuration;
 using osu.Framework.Graphics;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
+using osu.Game.Screens.Play;
 
 namespace osu.Game.Performance
 {
@@ -24,7 +26,7 @@ namespace osu.Game.Performance
     [SupportedOSPlatform("windows")]
     public partial class RecordingSmoother : Component
     {
-        private const double time_between_checks = 1000;
+        protected virtual double TimeBetweenChecks => 1000;
 
         /// <summary>
         /// How many times a second the screen shows a picture.
@@ -42,12 +44,31 @@ namespace osu.Game.Performance
         [Resolved]
         private FrameworkConfigManager config { get; set; } = null!;
 
+        [Resolved]
+        private ILocalUserPlayInfo? playInfo { get; set; }
+
+        private IBindable<LocalUserPlayingState>? playing;
+        private bool newMap;
+
+        /// <summary>
+        /// How many frames a second there were in the map that's played: all checks together, how many, and the fewest.
+        /// </summary>
+        private (double sum, int checks, double least) inMap;
+
         private RecordingFrameRate? recording;
 
         protected override void LoadComplete()
         {
             base.LoadComplete();
-            Scheduler.AddDelayed(check, time_between_checks, true);
+
+            playing = playInfo?.PlayingState.GetBoundCopy();
+            playing?.BindValueChanged(state =>
+            {
+                if (state.NewValue == LocalUserPlayingState.NotPlaying)
+                    mapEnded();
+            }, true);
+
+            Scheduler.AddDelayed(check, TimeBetweenChecks, true);
         }
 
         private void check()
@@ -73,10 +94,31 @@ namespace osu.Game.Performance
             // The game sets its own rate again when the frame limiter or the screen changes.
             var own = recording.Before(host.MaximumDrawHz, host.MaximumUpdateHz);
 
-            if (FramesDrawn is double drawn && recording.Drawn(drawn))
-                Logger.Log($"[recording] only {drawn:0} frames a second: drawing {recording.Rate:0.##} from now on");
+            // Song select and loading a map are slow for a while, which says nothing about how it goes while playing: in the player's first recording that left a whole map at 120.
+            if (playing?.Value == LocalUserPlayingState.Playing && FramesDrawn is double drawn)
+            {
+                if (newMap)
+                {
+                    recording.StartOver();
+                    newMap = false;
+                }
+
+                inMap = (inMap.sum + drawn, inMap.checks + 1, inMap.checks == 0 ? drawn : Math.Min(inMap.least, drawn));
+
+                if (recording.Drawn(drawn))
+                    Logger.Log($"[recording] only {drawn:0} frames a second: drawing {recording.Rate:0.##} for the rest of this map");
+            }
 
             (host.MaximumDrawHz, host.MaximumUpdateHz) = recording.Limits(own.draw, own.update);
+        }
+
+        private void mapEnded()
+        {
+            if (inMap.checks > 0)
+                Logger.Log($"[recording] {inMap.sum / inMap.checks:0} frames a second in this map, {inMap.least:0} at least");
+
+            inMap = default;
+            newMap = true;
         }
 
         private void stop()

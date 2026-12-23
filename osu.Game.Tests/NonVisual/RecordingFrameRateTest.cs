@@ -81,6 +81,10 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(Enumerable.Range(0, 5).Select(_ => rate.Drawn(40)).ToArray()[^1], Is.True);
             Assert.That(rate.Rate, Is.EqualTo(120));
             Assert.That(Enumerable.Range(0, 20).Select(_ => rate.Drawn(40)).ToArray(), Has.All.False);
+
+            // Another map can be a lot easier to draw.
+            rate.StartOver();
+            Assert.That(rate.Rate, Is.EqualTo(300));
         }
 
         /// <summary>

@@ -47,6 +47,7 @@ namespace osu.Game.Performance
 
         private readonly double screen;
         private readonly double video;
+        private readonly double full;
 
         private (double draw, double update)? own;
         private int tooSlow;
@@ -55,7 +56,7 @@ namespace osu.Game.Performance
         {
             this.screen = screen;
             this.video = video;
-            Rate = rateFor(screen > 0 ? screen : 60, video);
+            Rate = full = rateFor(screen > 0 ? screen : 60, video);
         }
 
         public bool IsFor(double screen, double video) => this.screen == screen && this.video == video;
@@ -120,6 +121,15 @@ namespace osu.Game.Performance
         /// What moves in a frame is as old as the last update, so there have to be more of those. The game has twice as many too.
         /// </summary>
         private (double draw, double update) limits => (Rate, Math.Min(Rate * 2, most));
+
+        /// <summary>
+        /// Tries the full rate again after <see cref="Drawn"/> lowered it.
+        /// </summary>
+        public void StartOver()
+        {
+            Rate = full;
+            tooSlow = 0;
+        }
 
         /// <summary>
         /// Lowers <see cref="Rate"/> if the game can't draw that often. To be called at regular times, with how many frames a second there really were.
