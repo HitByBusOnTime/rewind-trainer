@@ -106,7 +106,7 @@ namespace osu.Game.Performance
                 inMap = (inMap.sum + drawn, inMap.checks + 1, inMap.checks == 0 ? drawn : Math.Min(inMap.least, drawn));
 
                 if (recording.Drawn(drawn))
-                    Logger.Log($"[recording] only {drawn:0} frames a second: drawing {recording.Rate:0.##} for the rest of this map");
+                    Logger.Log($"[recording] {drawn:0} frames a second: drawing {recording.Rate:0.##} from now on");
             }
 
             (host.MaximumDrawHz, host.MaximumUpdateHz) = recording.Limits(own.draw, own.update);

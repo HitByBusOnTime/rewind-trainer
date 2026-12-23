@@ -36,9 +36,20 @@ namespace osu.Game.Performance
         private const double keeps_up = 0.9;
 
         /// <summary>
-        /// For how many checks in a row it has to be too slow, so that loading a map doesn't count.
+        /// The checks at the start of a map that don't count, one a second. The first map after the game was opened is slow for 3 to 4 seconds, while its code is made ready.
+        /// In the player's second recording that was taken for a slow computer, and the whole map was drawn 120 times a second instead of the 300 it can hold.
         /// </summary>
-        private const int checks_too_slow = 5;
+        private const int checks_warming_up = 10;
+
+        /// <summary>
+        /// For how many checks in a row it has to be too slow.
+        /// </summary>
+        private const int checks_too_slow = 10;
+
+        /// <summary>
+        /// After how many checks at a lower rate the full one is tried again. Twice as many each time it's too slow again in the same map.
+        /// </summary>
+        private const int checks_until_retry = 30;
 
         /// <summary>
         /// The frames to draw each second.
@@ -50,7 +61,10 @@ namespace osu.Game.Performance
         private readonly double full;
 
         private (double draw, double update)? own;
+        private int warmingUp = checks_warming_up;
         private int tooSlow;
+        private int lowered;
+        private int untilRetry = checks_until_retry;
 
         public RecordingFrameRate(double screen, double video)
         {
@@ -123,27 +137,43 @@ namespace osu.Game.Performance
         private (double draw, double update) limits => (Rate, Math.Min(Rate * 2, most));
 
         /// <summary>
-        /// Tries the full rate again after <see cref="Drawn"/> lowered it.
+        /// Another map starts, which can be a lot easier to draw: back to the full rate.
         /// </summary>
         public void StartOver()
         {
             Rate = full;
-            tooSlow = 0;
+            warmingUp = checks_warming_up;
+            tooSlow = lowered = 0;
+            untilRetry = checks_until_retry;
         }
 
         /// <summary>
-        /// Lowers <see cref="Rate"/> if the game can't draw that often. To be called at regular times, with how many frames a second there really were.
+        /// Lowers <see cref="Rate"/> if the game can't draw that often, and tries the full one again later. To be called once a second while playing, with how many frames a second there really were.
         /// </summary>
-        /// <returns>Whether it was lowered.</returns>
+        /// <returns>Whether it changed.</returns>
         public bool Drawn(double framesPerSecond)
         {
+            if (warmingUp > 0)
+            {
+                warmingUp--;
+                return false;
+            }
+
+            if (Rate < full && ++lowered >= untilRetry)
+            {
+                Rate = full;
+                tooSlow = lowered = 0;
+                untilRetry *= 2;
+                return true;
+            }
+
             tooSlow = framesPerSecond < Rate * keeps_up ? tooSlow + 1 : 0;
 
             // Twice the video's is the least that's worth it.
             if (tooSlow < checks_too_slow || Rate <= video * 2)
                 return false;
 
-            tooSlow = 0;
+            tooSlow = lowered = 0;
             Rate = Math.Max(2, Math.Floor(framesPerSecond * keeps_up / video)) * video;
             return true;
         }

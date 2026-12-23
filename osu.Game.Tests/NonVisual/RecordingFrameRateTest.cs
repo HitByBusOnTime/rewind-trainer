@@ -64,28 +64,72 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(rate.Before(300, 600), Is.EqualTo((200d, 400d)));
         }
 
+        /// <summary>
+        /// The player's second recording: 170 frames a second in the first 5 seconds of the first map, on a computer that holds 300 after that.
+        /// </summary>
+        [Test]
+        public void TestSlowStartOfAMapDoesntCount()
+        {
+            var rate = new RecordingFrameRate(50, 60);
+
+            for (int map = 0; map < 3; map++)
+            {
+                rate.StartOver();
+                Assert.That(times(12, rate, 170), Has.All.False);
+                Assert.That(times(100, rate, 299), Has.All.False);
+                Assert.That(rate.Rate, Is.EqualTo(300));
+            }
+        }
+
         [Test]
         public void TestDrawsLessIfItCantKeepUp()
         {
             var rate = new RecordingFrameRate(50, 60);
+            times(10, rate, 299);
 
-            // Loading a map takes a moment.
-            for (int i = 0; i < 20; i++)
-                Assert.That(rate.Drawn(i % 5 == 0 ? 295 : 90), Is.False);
+            // Slow now and then.
+            for (int i = 0; i < 50; i++)
+                Assert.That(rate.Drawn(i % 9 == 0 ? 295 : 90), Is.False);
 
             rate.Drawn(299);
-            Assert.That(Enumerable.Range(0, 5).Select(_ => rate.Drawn(210)).ToArray(), Is.EqualTo(new[] { false, false, false, false, true }));
+            Assert.That(times(10, rate, 210), Is.EqualTo(Enumerable.Range(1, 10).Select(i => i == 10)));
             Assert.That(rate.Rate, Is.EqualTo(180));
 
             // Never so low that it's worse than before.
-            Assert.That(Enumerable.Range(0, 5).Select(_ => rate.Drawn(40)).ToArray()[^1], Is.True);
+            Assert.That(times(10, rate, 40)[^1], Is.True);
             Assert.That(rate.Rate, Is.EqualTo(120));
-            Assert.That(Enumerable.Range(0, 20).Select(_ => rate.Drawn(40)).ToArray(), Has.All.False);
+            Assert.That(times(20, rate, 40), Has.All.False);
 
             // Another map can be a lot easier to draw.
             rate.StartOver();
             Assert.That(rate.Rate, Is.EqualTo(300));
         }
+
+        [Test]
+        public void TestTriesTheFullRateAgain()
+        {
+            var rate = new RecordingFrameRate(50, 60);
+            times(10, rate, 299);
+
+            // Something else on the computer was busy for a while.
+            times(10, rate, 210);
+            Assert.That(rate.Rate, Is.EqualTo(180));
+            times(29, rate, 180);
+            Assert.That(rate.Rate, Is.EqualTo(180));
+            Assert.That(rate.Drawn(180), Is.True);
+            Assert.That(rate.Rate, Is.EqualTo(300));
+            times(100, rate, 299);
+            Assert.That(rate.Rate, Is.EqualTo(300));
+
+            // It is again, so the next time it waits longer.
+            times(10, rate, 210);
+            times(59, rate, 180);
+            Assert.That(rate.Rate, Is.EqualTo(180));
+            rate.Drawn(180);
+            Assert.That(rate.Rate, Is.EqualTo(300));
+        }
+
+        private static bool[] times(int count, RecordingFrameRate rate, double drawn) => Enumerable.Range(0, count).Select(_ => rate.Drawn(drawn)).ToArray();
 
         /// <summary>
         /// The reason for all this: at the game's own 100 frames a second on a 50 Hz screen, things move by 20, 20 and 10 ms in the video.
