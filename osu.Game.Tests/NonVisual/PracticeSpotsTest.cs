@@ -744,18 +744,18 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
-        /// After the parts, one spot the player is stuck at, then one new part, until there's neither, never the same part twice.
+        /// After the parts, one new part, then the spot the player is stuck at that it prepares, until there's neither, never the same part twice.
         /// </summary>
         [Test]
         public void TestEndlessMixesStuckSpotsAndNewParts()
         {
             static PracticeSpots.Spot spot(string map, int start) => new PracticeSpots.Spot(map, start, start + 1, default);
 
-            var mixed = PracticeMapUpdater.Mix(new[] { spot("stuck", 1), spot("stuck", 2) }, Enumerable.Range(0, 1000).Select(i => spot("new", i))).Take(42).ToList();
+            var mixed = PracticeMapUpdater.Mix(Enumerable.Range(0, 1000).Select(i => spot("new", i)), new[] { spot("stuck", 1), spot("stuck", 2) }).Take(42).ToList();
 
-            Assert.That(mixed.Select(s => s.Map).Take(6), Is.EqualTo(new[] { "stuck", "new", "stuck", "new", "new", "new" }));
+            Assert.That(mixed.Select(s => s.Map).Take(6), Is.EqualTo(new[] { "new", "stuck", "new", "stuck", "new", "new" }));
             Assert.That(mixed.Distinct().Count(), Is.EqualTo(42));
-            Assert.That(PracticeMapUpdater.Mix(new[] { spot("stuck", 1) }, Array.Empty<PracticeSpots.Spot>()).Count(), Is.EqualTo(1));
+            Assert.That(PracticeMapUpdater.Mix(Array.Empty<PracticeSpots.Spot>(), new[] { spot("stuck", 1) }).Count(), Is.EqualTo(1));
         }
     }
 }

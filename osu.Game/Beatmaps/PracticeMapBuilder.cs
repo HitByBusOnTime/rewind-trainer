@@ -235,34 +235,17 @@ namespace osu.Game.Beatmaps
         public static int KeysOf(IBeatmap playable, RulesetInfo ruleset) => ruleset.OnlineID == 3 ? (playable as IBeatmapWithColumns)?.TotalColumns ?? 4 : 0;
 
         /// <summary>
-        /// Puts parts in an order to learn them in: what was played the longest time ago first, and as few as possible of the same song one after another.
-        /// Going back and forth between things is harder than doing one after another, and much more of it stays.
+        /// Puts parts in an order to learn them in: what was played the longest time ago first, each after what prepares it, and as few as possible of the same song one after another
+        /// (<see cref="PatternChain.Order"/>).
         /// </summary>
         /// <param name="spots">The parts.</param>
         /// <param name="likeliestMissedFirst">Whether the likeliest to be missed at the first try come first (<see cref="PracticeSpots.Spot.Predicted"/>) instead of what was played the
         /// longest time ago: once that's predicted well, the parts the player gets to are those they'd miss (2026-12-20, "the objective its perfect prediction").</param>
-        public static IReadOnlyList<PracticeSpots.Spot> Arrange(IEnumerable<PracticeSpots.Spot> spots, bool likeliestMissedFirst = false)
-        {
-            var left = (likeliestMissedFirst ? spots.OrderByDescending(s => s.Predicted ?? double.PositiveInfinity) : spots.OrderBy(s => s.LastTried))
-                       .ThenBy(s => s.Map, StringComparer.Ordinal).ThenBy(s => s.Start).ToList();
-            var result = new List<PracticeSpots.Spot>();
-
-            while (left.Count > 0)
-            {
-                // The song with the most left, or there would be only that one at the end.
-                var most = left.GroupBy(s => s.Map).OrderByDescending(g => g.Count()).First();
-                string? last = result.LastOrDefault()?.Map;
-
-                var next = most.Count() > (left.Count + 1) / 2 && most.Key != last
-                    ? most.First()
-                    : left.FirstOrDefault(s => s.Map != last) ?? left[0];
-
-                left.Remove(next);
-                result.Add(next);
-            }
-
-            return result;
-        }
+        /// <param name="pieceOf">What each part is made of, for what prepares it.</param>
+        public static IReadOnlyList<PracticeSpots.Spot> Arrange(IEnumerable<PracticeSpots.Spot> spots, bool likeliestMissedFirst = false,
+                                                                Func<PracticeSpots.Spot, PatternChain.Piece>? pieceOf = null)
+            => PatternChain.Order((likeliestMissedFirst ? spots.OrderByDescending(s => s.Predicted ?? double.PositiveInfinity) : spots.OrderBy(s => s.LastTried))
+                                  .ThenBy(s => s.Map, StringComparer.Ordinal).ThenBy(s => s.Start), pieceOf);
 
         private static List<HitObject> objectsOf(Source source)
         {

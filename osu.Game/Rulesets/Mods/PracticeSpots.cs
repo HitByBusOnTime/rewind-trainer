@@ -1396,20 +1396,10 @@ namespace osu.Game.Rulesets.Mods
             double[] starts = map.Starts;
             var shapes = ShapeCatalog.Of(map.Playable, rulesetId);
             var catalog = Catalog();
-            var speed = new MeasuredMapSpeed(map.Playable.HitObjects, notes_between_misses, effortOf: effortOf);
 
-            if (speed.Effort is not double effort)
+            if (expectedAt(hash, map, shapes, placed) is not var (efforts, misses))
                 return nothing;
 
-            double[] efforts = speed.Demands.Select(d => effort + Math.Log(d) / PartDifficulty.STRENGTH).ToArray();
-            double[] times = starts.Select(t => shapes.TryGetValue(t, out int[]? shape) ? catalog.TimesAsOften(shape, placed) : 1).ToArray();
-            double[] demands = speed.Demands.ToArray();
-
-            double[] misses = starts.Select((time, i) =>
-            {
-                double weight = i == 0 || speed.Interval == null ? 1 : Math.Min(1, speed.Interval.Value / (time - starts[i - 1]));
-                return weight * SpeedPrediction.MissesAt(Math.Log(demands[i]), notes_between_misses) * catalog.Usual * times[i];
-            }).ToArray();
             bool[] passed = new bool[starts.Length];
 
             if (plays.LastOrDefault(p => mapsOf(p.start).Contains(hash)).start is JObject last)
@@ -1458,6 +1448,51 @@ namespace osu.Game.Rulesets.Mods
 
                 return parts;
             }
+        }
+
+        private readonly Dictionary<(string hash, bool placed), (double[] efforts, double[] misses)?> expected = new Dictionary<(string hash, bool placed), (double[] efforts, double[] misses)?>();
+
+        /// <summary>
+        /// The effort of each note of a map, and how many misses the player is expected to have at it on the first try, at the speed the map is planned at. Null if that isn't known.
+        /// </summary>
+        private (double[] efforts, double[] misses)? expectedAt(string hash, Map map, IReadOnlyDictionary<double, int[]> shapes, bool placed)
+        {
+            if (expected.TryGetValue((hash, placed), out var known))
+                return known;
+
+            double[] starts = map.Starts;
+            var catalog = Catalog();
+            var speed = new MeasuredMapSpeed(map.Playable.HitObjects, notes_between_misses, effortOf: effortOf);
+
+            if (speed.Effort is not double effort)
+                return expected[(hash, placed)] = null;
+
+            double[] demands = speed.Demands.ToArray();
+            double[] efforts = demands.Select(d => effort + Math.Log(d) / PartDifficulty.STRENGTH).ToArray();
+            double[] times = starts.Select(t => shapes.TryGetValue(t, out int[]? shape) ? catalog.TimesAsOften(shape, placed) : 1).ToArray();
+
+            double[] misses = starts.Select((time, i) =>
+            {
+                double weight = i == 0 || speed.Interval == null ? 1 : Math.Min(1, speed.Interval.Value / (time - starts[i - 1]));
+                return weight * SpeedPrediction.MissesAt(Math.Log(demands[i]), notes_between_misses) * catalog.Usual * times[i];
+            }).ToArray();
+
+            return expected[(hash, placed)] = (efforts, misses);
+        }
+
+        /// <summary>
+        /// What a part is made of, for what prepares it (<see cref="PatternChain"/>).
+        /// </summary>
+        /// <param name="spot">The part.</param>
+        /// <param name="playable">Its map with the notes where they'll be, or null for where they are.</param>
+        public PatternChain.Piece PieceOf(Spot spot, IBeatmap? playable = null)
+        {
+            if (open(spot.Map) is not Map map)
+                return playable == null ? new PatternChain.Piece(spot, new Dictionary<int, (int, double)>()) : PatternChain.Of(spot, playable, rulesetId);
+
+            double[]? misses = expectedAt(spot.Map, map, ShapeCatalog.Of(map.Playable, rulesetId), true)?.misses;
+
+            return PatternChain.Of(spot, playable ?? map.Playable, rulesetId, misses == null ? null : map.Starts.Zip(misses).ToDictionary(n => n.First, n => n.Second));
         }
 
         /// <summary>

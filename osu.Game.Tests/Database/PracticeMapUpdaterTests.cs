@@ -19,6 +19,7 @@ using osu.Game.Database;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Osu;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Tests.Beatmaps.IO;
@@ -167,6 +168,51 @@ namespace osu.Game.Tests.Database
         /// What was missed with the mod Random on is where that had put the notes.
         /// </summary>
         private Beatmap ofEveryMode => (Beatmap)beatmaps.GetWorkingBeatmap(practice!.Beatmaps.Single(b => b.Ruleset.ShortName == AllModesRuleset.SHORT_NAME), true).Beatmap;
+
+        /// <summary>
+        /// Each part comes after what prepares it (<see cref="PatternChain"/>), whichever was played last, in the map of the mode and in the map of every mode.
+        /// </summary>
+        [Test]
+        public void TestPartsComeAfterWhatPreparesThem()
+        {
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { Endless = false });
+            });
+
+            play(stuck: true, other: 1);
+            play(stuck: true, other: 0);
+            update();
+
+            AddAssert("parts of two maps", () => working.Beatmap.PracticeParts.Select(p => p.Map).Distinct().Count(), () => Is.EqualTo(2));
+            AddAssert("not in the order they were played in", () => ordered(working.Beatmap.PracticeParts, false), () => Is.Not.EqualTo(placesOf(working.Beatmap.PracticeParts)));
+            AddAssert("each after what prepares it", () => ordered(working.Beatmap.PracticeParts, true), () => Is.EqualTo(placesOf(working.Beatmap.PracticeParts)));
+            AddAssert("also in the map of every mode", () => ofEveryMode.PracticeParts.Count, () => Is.GreaterThan(1));
+
+            static IEnumerable<(string, double)> placesOf(IEnumerable<PracticePart> parts) => parts.Select(p => (p.Map, Math.Round(p.Start))).ToList();
+
+            IEnumerable<(string, double)> ordered(IReadOnlyList<PracticePart> parts, bool chains)
+            {
+                var ruleset = new OsuRuleset();
+                string[] record;
+
+                using (var stream = LocalStorage.GetStream(PracticeLog.FILENAME))
+                using (var reader = new StreamReader(stream!))
+                    record = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+                var spots = new PracticeSpots(record, "osu", 0, hash =>
+                {
+                    var map = beatmaps.GetWorkingBeatmap(beatmaps.QueryBeatmap(b => b.MD5Hash == hash)!);
+                    return new PracticeSpots.Map(map.Beatmap, map.GetPlayableBeatmap(ruleset.RulesetInfo));
+                }, ((ModRewind)ruleset.CreateModFromAcronym("RO")!).MeasureEffort);
+
+                var here = spots.Find().Where(s => parts.Any(p => p.Map == s.Map && Math.Abs(p.Start - s.Start) < 1));
+
+                return PracticeMapBuilder.Arrange(here, false, chains ? s => spots.PieceOf(s) : null).Select(s => (s.Map, Math.Round(s.Start))).ToList();
+            }
+        }
 
         /// <summary>
         /// The map of every mode has the hardest parts of each mode, taking turns.

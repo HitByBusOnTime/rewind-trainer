@@ -869,6 +869,8 @@ namespace osu.Game.Database
                 CatalogStorage = storage,
             };
 
+            sources.Spots = spots;
+
             var found = spots.Find();
             double? length = spots.LengthToFinish;
 
@@ -1058,7 +1060,7 @@ namespace osu.Game.Database
             // Catch has no Random.
             bool placed = ruleset.OnlineID != 2;
 
-            return Mix(Again(ruleset, stuck, chances?.Chooses == true), newParts(ruleset, spots, found, used, fits, placed, chances).Select(part => placed ? withRandom(part, ++turn) : part));
+            return Mix(newParts(ruleset, spots, found, stuck, used, fits, placed, chances).Select(part => placed ? withRandom(part, ++turn) : part), Again(ruleset, stuck, chances?.Chooses == true));
         }
 
         /// <summary>
@@ -1151,29 +1153,29 @@ namespace osu.Game.Database
         }
 
         /// <summary>
-        /// One spot the player is stuck at, then a new part, and so on, until there's neither.
+        /// One new part, then a spot the player is stuck at, and so on, until there's neither. The new one first: it was chosen to prepare those (2026-12-23).
         /// </summary>
-        /// <param name="stuckAgain">The spots, as often as they come back.</param>
         /// <param name="fresh">The new parts.</param>
-        internal static IEnumerable<PracticeSpots.Spot> Mix(IEnumerable<PracticeSpots.Spot> stuckAgain, IEnumerable<PracticeSpots.Spot> fresh)
+        /// <param name="stuckAgain">The spots, as often as they come back.</param>
+        internal static IEnumerable<PracticeSpots.Spot> Mix(IEnumerable<PracticeSpots.Spot> fresh, IEnumerable<PracticeSpots.Spot> stuckAgain)
         {
-            using var stuck = stuckAgain.GetEnumerator();
             using var parts = fresh.GetEnumerator();
+            using var stuck = stuckAgain.GetEnumerator();
 
             while (true)
             {
                 bool any = false;
 
-                if (stuck.MoveNext())
-                {
-                    any = true;
-                    yield return stuck.Current;
-                }
-
                 if (parts.MoveNext())
                 {
                     any = true;
                     yield return parts.Current;
+                }
+
+                if (stuck.MoveNext())
+                {
+                    any = true;
+                    yield return stuck.Current;
                 }
 
                 if (!any)
@@ -1185,9 +1187,11 @@ namespace osu.Game.Database
         /// Parts of the player's maps they'd miss most at on the first try (<see cref="PracticeSpots.ShapedParts"/>), about as hard as what they play, from maps not used yet:
         /// the most missed out of each few maps looked through, so it goes on for long without looking through all of them first.
         /// </summary>
+        /// <param name="stuck">The spots in the map: of the better half, what prepares those best comes first (<see cref="PatternChain"/>).</param>
         /// <param name="placed">Whether Random will put the notes elsewhere.</param>
-        /// <param name="chances">How likely each is missed at its first try: each gets its chance, and once that chooses, the likeliest of the better half come first.</param>
-        private IEnumerable<PracticeSpots.Spot> newParts(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, List<PracticeSpots.Spot> used,
+        /// <param name="chances">How likely each is missed at its first try: each gets its chance, and once that chooses, the likeliest of those that prepare as much come first.</param>
+        private IEnumerable<PracticeSpots.Spot> newParts(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, IReadOnlyList<PracticeSpots.Spot> stuck,
+                                                         List<PracticeSpots.Spot> used,
                                                          Func<PracticeSpots.Spot, bool> fits, bool placed, PartPrediction.Chances? chances = null)
         {
             if (spots.StarsPlayed is not var (easiest, hardest))
@@ -1195,6 +1199,7 @@ namespace osu.Game.Database
 
             int notes = Math.Clamp(spots.UsualNotes(found), 5, 30);
             string[] maps = mapsToLookThrough(ruleset, easiest, hardest);
+            var goals = stuck.Where(s => !s.Timing).Select(s => spots.PieceOf(s)).ToList();
 
             foreach (string[] some in maps.Chunk(maps_to_look_through))
             {
@@ -1211,7 +1216,10 @@ namespace osu.Game.Database
                 // The better half. Never what's there already.
                 var better = parts.OrderByDescending(p => p.misses).Take((parts.Count + 1) / 2).Select(p => chances?.With(p.spot) ?? p.spot);
 
-                foreach (var part in chances?.Chooses == true ? better.OrderByDescending(s => s.Predicted ?? 0) : better)
+                if (chances?.Chooses == true)
+                    better = better.OrderByDescending(s => s.Predicted ?? 0);
+
+                foreach (var part in PatternChain.MostHelpfulFirst(better, goals, s => spots.PieceOf(s)))
                 {
                     if (overlaps(used, part))
                         continue;
@@ -1301,6 +1309,10 @@ namespace osu.Game.Database
             {
                 foreach (var turns in new[] { queues, endlessTurns })
                 {
+                    // What's in it is known then: each mode's parts, where that mode's turns are, so that each comes after what prepares it.
+                    if (turns == endlessTurns)
+                        inChains();
+
                     double? room = turns == queues ? length : upTo;
 
                     // Endless parts only with something to end at.
@@ -1349,6 +1361,22 @@ namespace osu.Game.Database
             full:
             if (parts.Count == 0)
                 return;
+
+            void inChains()
+            {
+                foreach (var mode in modes)
+                {
+                    int[] turns = Enumerable.Range(0, parts.Count).Where(i => parts[i].ruleset.Equals(mode.ruleset)).ToArray();
+                    var here = turns.Select(i => parts[i].source).ToList();
+
+                    // The places for timing stay after the ones for misses.
+                    var ordered = new[] { false, true }.SelectMany(timing => PatternChain.Order(here.Select(s => s.Spot).Where(s => s.Timing == timing), mode.sources.PiecesOf(here)))
+                                                       .Select(spot => here.First(s => s.Spot == spot)).ToList();
+
+                    for (int i = 0; i < turns.Length; i++)
+                        parts[turns[i]] = (ordered[i], mode.ruleset);
+                }
+            }
 
             var difficulty = currentSet()!.Beatmaps.FirstOrDefault(b => b.ID == idOf(allModes, 0));
             var before = partsOf(difficulty);
@@ -1400,7 +1428,7 @@ namespace osu.Game.Database
                                             .SetEquals(parts.Select(p => (p.Spot.Map, p.Spot.Chosen, p.Spot.Start, p.Spot.Random, p.Spot.Timing, p.Spot.Jumps))))
                 return;
 
-            var arranged = PracticeMapBuilder.Arrange(parts.Select(p => p.Spot), likeliestMissedFirst).Select(s => parts.Single(p => p.Spot == s)).ToList();
+            var arranged = PracticeMapBuilder.Arrange(parts.Select(p => p.Spot), likeliestMissedFirst, sources.PiecesOf(parts)).Select(s => parts.Single(p => p.Spot == s)).ToList();
 
             // Parts with different numbers of keys: a map for each, which it switches between.
             var (beatmap, clips, total) = arranged.Select(p => PracticeMapBuilder.KeysOf(p.Playable, ruleset)).Distinct().Count() > 1
@@ -1740,6 +1768,17 @@ namespace osu.Game.Database
 
                 return source;
             }
+
+            /// <summary>
+            /// What the player has to learn in this ruleset.
+            /// </summary>
+            public PracticeSpots? Spots { get; set; }
+
+            /// <summary>
+            /// What each of some parts is made of, with the notes where they'll be (<see cref="PatternChain"/>).
+            /// </summary>
+            public Func<PracticeSpots.Spot, PatternChain.Piece>? PiecesOf(IReadOnlyList<PracticeMapBuilder.Source> parts)
+                => Spots == null ? null : spot => Spots.PieceOf(spot, parts.First(p => p.Spot == spot).Playable);
 
             /// <summary>
             /// How fast the jumps the player is late on are, in radii per second of the song (<see cref="LateJumpSpeed"/>). Null if that isn't known.
