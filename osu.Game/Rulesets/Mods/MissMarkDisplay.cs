@@ -7,6 +7,7 @@ using osu.Framework.Extensions.Color4Extensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Lines;
+using osu.Framework.Graphics.Primitives;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Utils;
@@ -95,9 +96,10 @@ namespace osu.Game.Rulesets.Mods
         private readonly Container label;
 
         /// <summary>
-        /// One for each of the notes before: how far from it the press was, and "early" or "late" if it wasn't as good as can be.
+        /// One for each of the notes before: how far from it the press was, and "early" or "late" if it wasn't as good as can be, with the circle that's about
+        /// (2026-12-23: "late from what?", "shouldn't it show the circle it came from?").
         /// </summary>
-        private readonly (Box line, Circle dot, OsuSpriteText text)[] signs;
+        private readonly (Box line, Circle dot, OsuSpriteText text, CircularContainer circle, Box plate)[] signs;
 
         private Vector2[] shownWay = Array.Empty<Vector2>();
 
@@ -126,10 +128,12 @@ namespace osu.Game.Rulesets.Mods
                     Font = OsuFont.Default.With(size: 15, weight: FontWeight.Bold),
                     Shadow = true,
                     Text = isBest(n.note, n.offBy) ? string.Empty : n.offBy < 0 ? "early" : "late",
-                })).ToArray();
+                },
+                createRing(2, mark_colour),
+                new Box { Colour = Color4.Black, Alpha = 0 })).ToArray();
 
-            foreach (var (signLine, signDot, text) in signs)
-                before.AddRange(new Drawable[] { signLine, signDot, text });
+            foreach (var (signLine, signDot, text, circle, plate) in signs)
+                before.AddRange(new Drawable[] { circle, signLine, signDot, plate, text });
 
             // Under a circle, beside a note in a lane, where the notes before it are under it.
             before.Add(label = new Container
@@ -254,6 +258,13 @@ namespace osu.Game.Rulesets.Mods
             : null;
 
         /// <summary>
+        /// The circles before the miss that something is said about, on the screen, with what's said and where. For tests.
+        /// </summary>
+        public (Vector2 at, float radius, string text, Vector2 textAt)[] CirclesShown => Alpha > 0 && before.Alpha > 0
+            ? signs.Where(s => s.circle.Alpha > 0).Select(s => (s.circle.ScreenSpaceDrawQuad.Centre, s.circle.ScreenSpaceDrawQuad.Width / 2, s.text.Text.ToString(), s.text.ScreenSpaceDrawQuad.Centre)).ToArray()
+            : Array.Empty<(Vector2, float, string, Vector2)>();
+
+        /// <summary>
         /// Whether nothing better could be scored on a note this far off.
         /// </summary>
         private static bool isBest(Objects.HitObject note, double offBy)
@@ -288,7 +299,7 @@ namespace osu.Game.Rulesets.Mods
             for (int i = 0; i < signs.Length; i++)
             {
                 var (note, offBy) = lead.Notes[i];
-                var (signLine, signDot, text) = signs[i];
+                var (signLine, signDot, text, circle, plate) = signs[i];
 
                 // On its note where notes scroll, else on the way, where the cursor was at the click.
                 Vector2? onNote = lead.Causes.PressOnScreen(note, note.StartTime);
@@ -298,12 +309,34 @@ namespace osu.Game.Rulesets.Mods
 
                 signLine.Alpha = onNote != null ? 0.6f : 0;
                 signDot.Alpha = text.Alpha = pressed != null ? 1 : 0;
+                circle.Alpha = plate.Alpha = 0;
 
                 if (pressed == null)
                     continue;
 
                 signDot.Position = ToLocalSpace(pressed.Value);
                 text.Position = signDot.Position + new Vector2(8, 0);
+
+                // Only where something is said about it: the others were fine.
+                if (text.Text.ToString().Length > 0 && lead.Causes.CircleOnScreen(note) is var (middle, radius))
+                {
+                    circle.Alpha = 0.6f;
+                    circle.Position = ToLocalSpace(middle);
+                    circle.Size = new Vector2((ToLocalSpace(middle + new Vector2(radius, 0)) - circle.Position).Length * 2);
+
+                    // Under it, where the circle itself doesn't cover it when it appears again. Over it if there's a word already, as for circles on top of each other.
+                    text.Origin = Anchor.TopCentre;
+                    text.Position = circle.Position + new Vector2(0, circle.Height / 2 + 4);
+
+                    if (signs.Take(i).Where(s => s.circle.Alpha > 0).Select(s => s.text).Append<Drawable>(label).Any(other => boundsOf(other).IntersectsWith(boundsOf(text))))
+                        text.Position = circle.Position - new Vector2(0, circle.Height / 2 + 4 + text.DrawHeight);
+
+                    // The way of the cursor can go through it.
+                    var bounds = boundsOf(text).Inflate(new Vector2(4, 0));
+                    plate.Alpha = 0.65f;
+                    plate.Position = bounds.TopLeft;
+                    plate.Size = bounds.Size;
+                }
 
                 if (onNote != null)
                 {
@@ -315,6 +348,11 @@ namespace osu.Game.Rulesets.Mods
             }
         }
 
+        private static RectangleF boundsOf(Drawable word) => new RectangleF(word.Position - word.OriginPosition, word.DrawSize);
+
+        /// <summary>
+        /// Puts the mark itself where it is now.
+        /// </summary>
         private void place()
         {
             dot.Alpha = mark.NotPressed ? 0 : 1;

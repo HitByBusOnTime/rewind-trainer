@@ -98,6 +98,11 @@ namespace osu.Game.Rulesets.UI
         public virtual Vector2? PressOnScreen(HitObject note, double time) => null;
 
         /// <summary>
+        /// For notes with a place of their own: where on the screen a note is, and half its size there. Null in other modes.
+        /// </summary>
+        public virtual (Vector2 at, float radius)? CircleOnScreen(HitObject note) => null;
+
+        /// <summary>
         /// For notes that scroll to a line: a mark of a press that was too early or too late. The ring is where the note had to be (on the line), the dot where it was
         /// when the key was pressed, as the osu! mark shows where the cursor was (2026-12-21: "can it be added something like that for taiko, mania and catch").
         /// </summary>

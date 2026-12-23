@@ -81,6 +81,11 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         private (double circle, int untilRewinds) tooEarly;
 
         /// <summary>
+        /// A circle clicked this many milliseconds after its time.
+        /// </summary>
+        private (int index, double by) late;
+
+        /// <summary>
         /// A circle clicked in time but this far from it, until there have been this many rewinds.
         /// </summary>
         private (int index, Vector2 offset, int untilRewinds) offTarget = (-1, Vector2.Zero, 0);
@@ -111,6 +116,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             approach = IBeatmapDifficultyInfo.DEFAULT_DIFFICULTY;
             parts = Array.Empty<PracticePart>();
             leftOut = default;
+            late = (-1, 0);
             tooEarly = default;
             offTarget = (-1, Vector2.Zero, 0);
             LocalConfig.SetValue(OsuSetting.AudioOffset, 0.0);
@@ -196,7 +202,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                     if (missing || (circle == stuck_at && !hitting) || (circle == leftOut.circle && rewinds < leftOut.untilRewinds))
                         continue;
 
-                    double from = circle == tooEarly.circle && rewinds < tooEarly.untilRewinds ? circle - 250 : circle - 20;
+                    double from = circle == tooEarly.circle && rewinds < tooEarly.untilRewinds ? circle - 250 : i == late.index ? circle + late.by : circle - 20;
 
                     // Late still hits, up to 150 ms. A busy computer can skip over a hundred at once.
                     if (t < from || t > circle + 140 || lastPress >= from)
@@ -261,6 +267,39 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddUntilStep("gone once it's hit", () => missMarkShownAt(), () => Is.Null);
             AddUntilStep("hit the next time", () => Player.ScoreProcessor.HasCompleted.Value);
             AddAssert("no more rewinds", () => mod.Rewinds, () => Is.EqualTo(1));
+        }
+
+        /// <summary>
+        /// "Late" before a miss is about a circle that's gone by then, so that one is shown with it, and the word is outside it (2026-12-23: "late from what?",
+        /// "shouldn't it show the circle it came from?").
+        /// </summary>
+        [Test]
+        public void TestALateCircleBeforeAMissIsShown()
+        {
+            AddStep("the fifth circle late, then short of the sixth", () =>
+            {
+                late = (4, 70);
+                offTarget = (5, Vector2.Normalize(positionOf(4) - positionOf(5)) * 55, 1);
+                hitting = true;
+            });
+
+            createPlay(new OsuModRewindOverloadOnMiss(), Enumerable.Range(0, 16).Select(i => 1200d + i * 300).ToArray());
+
+            AddUntilStep("the circle that was hit late", () =>
+            {
+                var overlay = Player.ChildrenOfType<CompositeDrawable>().FirstOrDefault(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal));
+
+                if (overlay?.GetType().GetProperty("LeadUpCirclesShown")!.GetValue(overlay) is not (Vector2 at, float radius, string text, Vector2 textAt)[] circles)
+                    return false;
+
+                var playfield = Player.DrawableRuleset.Playfield;
+                float size = (float)Player.DrawableRuleset.Objects.OfType<HitCircle>().First().Radius;
+
+                return circles.All(c => c.text is "late" or "early") && circles.Any(c =>
+                    c.text == "late" && Vector2.Distance(playfield.ScreenSpaceToGamefield(c.at), positionOf(4)) < 3
+                                     && Math.Abs(Vector2.Distance(playfield.ScreenSpaceToGamefield(c.at + new Vector2(c.radius, 0)), playfield.ScreenSpaceToGamefield(c.at)) - size) < 1
+                                     && Vector2.Distance(c.textAt, c.at) > c.radius);
+            });
         }
 
         private Vector2? missMarkShownAt()

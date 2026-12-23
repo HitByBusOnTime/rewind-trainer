@@ -1794,6 +1794,9 @@ namespace osu.Game.Rulesets.Mods
 
         public (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? LeadUpShown => missMark?.LeadUpShown;
 
+        /// <inheritdoc cref="MissMarkDisplay.CirclesShown"/>
+        public (Vector2 at, float radius, string text, Vector2 textAt)[] LeadUpCirclesShown => missMark?.CirclesShown ?? Array.Empty<(Vector2, float, string, Vector2)>();
+
         /// <summary>
         /// Where its dot is, and its ring, on the screen, while it shows.
         /// </summary>

@@ -138,6 +138,15 @@ namespace osu.Game.Rulesets.Osu.UI
 
         public override Vector2 PointerOnScreen(Vector2 pointer, double time) => ruleset.Playfield.GamefieldToScreenSpace(pointer);
 
+        public override (Vector2 at, float radius)? CircleOnScreen(HitObject note)
+        {
+            if (note is not HitCircle circle)
+                return null;
+
+            Vector2 at = PointerOnScreen(circle.StackedPosition, 0);
+            return (at, (PointerOnScreen(circle.StackedPosition + new Vector2((float)circle.Radius, 0), 0) - at).Length);
+        }
+
         public override (bool over, float most, double fade) AnotherNoteOver(MissMark mark, double noteTime)
         {
             var objects = ruleset.Beatmap.HitObjects;
@@ -192,8 +201,8 @@ namespace osu.Game.Rulesets.Osu.UI
             if (result.HitObject is not HitCircle circle)
                 return null;
 
-            Vector2 target = PointerOnScreen(circle.StackedPosition, 0);
-            return new MissMark(target, (PointerOnScreen(circle.StackedPosition + new Vector2((float)circle.Radius, 0), 0) - target).Length, target) { NotPressed = true };
+            var (target, radius) = CircleOnScreen(circle)!.Value;
+            return new MissMark(target, radius, target) { NotPressed = true };
         }
 
         public override string? CauseOf(JudgementResult result)
