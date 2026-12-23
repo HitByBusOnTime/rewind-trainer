@@ -222,7 +222,19 @@ namespace osu.Game.Rulesets.Mods
         /// the slower the map played (2026-12-20: a split chord 1 in 4 below 70% of the speed, 1 in 21 at 85-100%), and the map sank to 60% on the user's 2-star maps:
         /// "it still gives me to easy stuff in mania for all modes practice".
         /// </summary>
-        public virtual bool BrokeARule(JudgementResult result) => false;
+        public bool BrokeARule(JudgementResult result) => RuleBroken(result) != null;
+
+        /// <summary>
+        /// The rule a result broke (<see cref="BrokeARule"/>), if it did, with the press that was wrong: every note was hit, so nothing else says why it goes back.
+        /// </summary>
+        public virtual BrokenRule? RuleBroken(JudgementResult result) => null;
+
+        /// <summary>
+        /// A rule about how keys are pressed that was broken.
+        /// </summary>
+        /// <param name="Press">The hit that was furthest from its time. It can be another note's than the one judged last.</param>
+        /// <param name="Together">Whether notes were pressed together that weren't meant to be. Otherwise they were meant to be, and weren't.</param>
+        public readonly record struct BrokenRule(JudgementResult Press, bool Together);
 
         /// <summary>
         /// Anything missed which the game counts as a miss. Not only combo breaks: dropping the end of a slider or a hold
@@ -632,7 +644,7 @@ namespace osu.Game.Rulesets.Mods
                 a => IgnoreDuringRewind(a), () => LetPressThrough(drawableRuleset), () => OnRewindSettled(drawableRuleset),
                 (missed, speed, landings) => FindLanding(togetherWith(missed), missed, speed, landings, staysDone), IsOnlyHeld, AnimationSeconds.Value * 1000, HoldSeconds.Value * 1000,
                 a => LaneOf(a, drawableRuleset), LaneOf, o => PlaceOf(o, drawableRuleset), EffortOf, CountStrayPresses, (a, time) => drawableRuleset.Playfield.TopLevelEntries.Any(e => IsFor(a, time, e.HitObject, e.Result)), CountHeldKeys, NormalNoteHoldLimit, () => Rewinds++, s => TopSpeed = s,
-                stuckSpots, RunUps, ComesBack, Speed, PlayedSpeed, SlowsDownWhenStuck && SpeedUpEasyParts.Value ? NotesBetweenMisses.Value : null, BrokeARule);
+                stuckSpots, RunUps, ComesBack, Speed, PlayedSpeed, SlowsDownWhenStuck && SpeedUpEasyParts.Value ? NotesBetweenMisses.Value : null, RuleBroken);
 
             overlay.EarliestStart = time => EarliestStart?.Invoke(time) ?? double.NegativeInfinity;
             drawableRuleset.Overlays.Add(overlay);
@@ -668,9 +680,9 @@ namespace osu.Game.Rulesets.Mods
         private readonly Func<JudgementResult, bool>? isSlip;
 
         /// <summary>
-        /// Whether a rewind for a result was for a rule about how keys are pressed (see <see cref="ModRewind.BrokeARule"/>).
+        /// The rule about how keys are pressed that a rewind for a result was for, if it was for one (see <see cref="ModRewind.RuleBroken"/>).
         /// </summary>
-        private readonly Func<JudgementResult, bool>? brokeARule;
+        private readonly Func<JudgementResult, ModRewind.BrokenRule?>? ruleBroken;
 
         private readonly Slips? slips;
         private readonly RunUpChoice? runUps;
@@ -944,9 +956,9 @@ namespace osu.Game.Rulesets.Mods
                              Func<TAction, int?> laneOfAction, Func<HitObject, int?> laneOfObject, Func<HitObject, (Vector2 centre, float radius)?> placeOf,
                              Func<HitObject, HitObject?, double> effortOf, bool countStrayPresses, Func<TAction, double, bool> isForSomething, bool countHeldKeys,
                              double normalNoteHoldLimit, Action rewound, Action<double?> topSpeedChanged, StuckSpots? stuckSpots, RunUpChoice? runUps, Bindable<ModRewind.ComingBack> comesBack,
-                             BindableDouble speed, BindableDouble playedSpeed, int? notesBetweenMisses, Func<JudgementResult, bool>? brokeARule = null)
+                             BindableDouble speed, BindableDouble playedSpeed, int? notesBetweenMisses, Func<JudgementResult, ModRewind.BrokenRule?>? ruleBroken = null)
         {
-            this.brokeARule = brokeARule;
+            this.ruleBroken = ruleBroken;
             this.comesBack = comesBack;
             currentHold = holdLength;
             this.notesBetweenMisses = notesBetweenMisses;
@@ -1334,8 +1346,18 @@ namespace osu.Game.Rulesets.Mods
                 return;
             }
 
+            var rule = ruleBroken?.Invoke(result);
+            int? lane = laneOfObject(result.HitObject);
+
+            // Every note was hit, so without this nothing says why it goes back (2026-12-23: "dose it have some mistake indicator for multiple key press at a same time miss for mania ?").
+            if (mark == null && rule is ModRewind.BrokenRule broken && drawableRuleset.MarkOf(broken.Press) is MissMark ofPress)
+            {
+                mark = ofPress with { Together = broken.Together, NoteTime = broken.Press.HitObject.StartTime };
+                lane = laneOfObject(broken.Press.HitObject);
+            }
+
             rewindFor(result.HitObject.StartTime, $"{result.Type} on {describe(result.HitObject)}, judged at {result.TimeAbsolute:N0} ({result.TimeOffset:+0;-0;0} ms)", firstTry, isSlip?.Invoke(result) == true,
-                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), brokeARule?.Invoke(result) == true, mark, laneOfObject(result.HitObject));
+                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), rule != null, mark, lane);
         }
 
         /// <summary>
@@ -1431,11 +1453,12 @@ namespace osu.Game.Rulesets.Mods
             if (!mapIsOver)
                 rewound();
 
-            mark = toldMore(mark, noteTime, lane);
+            double markedTime = mark?.NoteTime ?? noteTime;
+            mark = toldMore(mark, markedTime, lane);
             practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule, mark);
 
-            var lead = leadUpTo(noteTime, mark);
-            missedBy = mark is MissMark seen ? (seen, noteTime, lead) : null;
+            var lead = leadUpTo(markedTime, mark);
+            missedBy = mark is MissMark seen ? (seen, markedTime, lead) : null;
             missMarks.Clear();
 
             if (lead != null)

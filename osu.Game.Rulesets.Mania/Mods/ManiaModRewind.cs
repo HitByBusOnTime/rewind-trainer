@@ -126,7 +126,7 @@ namespace osu.Game.Rulesets.Mania.Mods
                 {
                     Logger.Log($"[rewind] notes {Math.Abs(otherNote.StartTime - note.StartTime):N0} ms apart pressed {Math.Abs(other.TimeAbsolute - result.TimeAbsolute):N0} ms apart: "
                                + $"column {otherNote.Column + 1} at {other.TimeAbsolute:N0} for {otherNote.StartTime:N0}, column {note.Column + 1} at {result.TimeAbsolute:N0} for {note.StartTime:N0}");
-                    brokenBy = (result, result.TimeAbsolute);
+                    brokenBy = (result, result.TimeAbsolute, new BrokenRule(furthestOff(new[] { other, result }), true));
                     return true;
                 }
             }
@@ -182,9 +182,14 @@ namespace osu.Game.Rulesets.Mania.Mods
 
             Logger.Log($"[rewind] {(release ? "long notes let go of" : "chord pressed")} {last - first:N0} ms apart (limit {limit:N0}) at {note.StartTime:N0}: "
                        + string.Join(", ", chord.Select(m => $"column {((ManiaHitObject)m).Column + 1} at {chordResults[m].TimeAbsolute:N0}")));
-            brokenBy = (result, result.TimeAbsolute);
+            brokenBy = (result, result.TimeAbsolute, new BrokenRule(furthestOff(chord.Select(m => chordResults[m])), false));
             return true;
         }
+
+        /// <summary>
+        /// Of keys that weren't pressed right together, the one to do something about: more often it was the first than the last (490 of 736 split chords in the player's logs).
+        /// </summary>
+        private static JudgementResult furthestOff(IEnumerable<JudgementResult> presses) => presses.MaxBy(p => Math.Abs(p.TimeAbsolute - p.HitObject.StartTime))!;
 
         private static long chordKey(double time) => (long)Math.Round(time);
 
@@ -192,9 +197,9 @@ namespace osu.Game.Rulesets.Mania.Mods
         /// The latest hit that broke a rule about how keys are pressed (<see cref="ChordSplit"/>, <see cref="PressedTogether"/>), and when it was judged: a result is reset and
         /// judged again after a rewind.
         /// </summary>
-        private (JudgementResult result, double judgedAt)? brokenBy;
+        private (JudgementResult result, double judgedAt, BrokenRule rule)? brokenBy;
 
-        public override bool BrokeARule(JudgementResult result) => result.IsHit && brokenBy is var (broken, at) && broken == result && at == result.TimeAbsolute;
+        public override BrokenRule? RuleBroken(JudgementResult result) => result.IsHit && brokenBy is var (broken, at, rule) && broken == result && at == result.TimeAbsolute ? rule : null;
 
         private void buildChords(IEnumerable<ManiaHitObject> objects)
         {

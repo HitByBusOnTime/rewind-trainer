@@ -201,7 +201,9 @@ namespace osu.Game.Rulesets.AllModes
                     Breaks = original.Breaks,
                     PlaysIn = target,
                 };
-                map.HitObjects.AddRange(placed(own == 3 && target.OnlineID != 3 ? oneAtATime(asTaps(objects, original), target) : objects, original, target, map.Difficulty));
+
+                var notes = placed(own == 3 && target.OnlineID != 3 ? oneAtATime(asTaps(objects, original), target) : objects, original, target, map.Difficulty);
+                map.HitObjects.AddRange(own is 1 or 3 && target.OnlineID is 0 or 2 ? CircleNumbers.For(notes, original.ControlPointInfo) : notes);
                 return map;
             }).ToList();
         }

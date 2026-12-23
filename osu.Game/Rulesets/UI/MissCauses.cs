@@ -197,6 +197,16 @@ namespace osu.Game.Rulesets.UI
         public double? OffBy { get; init; }
 
         /// <summary>
+        /// For mania: it was pressed at the same moment as a note it isn't in a chord with.
+        /// </summary>
+        public bool Together { get; init; }
+
+        /// <summary>
+        /// When the note it's on is, if that can be another one than the rewind is for: the key that split a chord isn't always the last.
+        /// </summary>
+        public double? NoteTime { get; init; }
+
+        /// <summary>
         /// Nothing was pressed, so there's only the ring.
         /// </summary>
         public bool NotPressed { get; init; }
@@ -226,6 +236,7 @@ namespace osu.Game.Rulesets.UI
         /// </summary>
         public string? Says => NotPressed ? "not pressed"
             : WrongBy != null ? "wrong key"
+            : Together ? "pressed together"
             : OffBy != null ? OffBy < 0 ? "too early" : "too late"
             : Slider ? "left the slider"
             : Aim?.Kind switch { AimMiss.SHORT => shortBecause, AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null };

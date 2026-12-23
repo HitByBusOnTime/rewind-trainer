@@ -136,11 +136,15 @@ namespace osu.Game.Rulesets.Mania.UI
 
         public override MissMark? MarkOf(JudgementResult result)
         {
+            // Hits count in a part for timing, and in a chord that was split. Before the last miss's: after a rewind it can be the same result that's a hit now.
+            if (result.IsHit)
+                return result.HitObject is Note hit ? timingMark(hit, result.TimeAbsolute) : null;
+
             if (lastMark is { } last && last.result == result)
                 return last.mark;
 
-            // Hits count in a part for timing, and so do presses so early the game misses the note at once.
-            if (result.HitObject is Note note && (result.IsHit || result.TimeOffset < -HitWindowOf(note)))
+            // A press so early the game misses the note at once.
+            if (result.HitObject is Note note && result.TimeOffset < -HitWindowOf(note))
                 return timingMark(note, result.TimeAbsolute);
 
             return null;

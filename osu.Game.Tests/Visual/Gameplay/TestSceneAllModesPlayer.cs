@@ -474,6 +474,42 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("before the next notes", () => Player.GameplayClockContainer.CurrentTime, () => Is.LessThan(40000));
         }
 
+        /// <summary>
+        /// A map made for a mode without numbers gets them the way osu! maps have them, not one count through the whole song (2026-12-23: "circles that are 100, 37").
+        /// </summary>
+        /// <param name="own">The mode it was made for.</param>
+        /// <param name="gap">The time between its notes. A measure is 2000 ms.</param>
+        /// <param name="inCombo">How many each combo should have.</param>
+        [TestCase(1, 250, 8)]
+        [TestCase(3, 250, 8)]
+        [TestCase(3, 125, 8, Description = "16 in a measure: split in halves")]
+        [TestCase(3, 500, 4)]
+        [TestCase(3, 1000, 4, Description = "two in a measure: over two measures")]
+        [TestCase(3, 2000, 3, Description = "one in a measure")]
+        public void TestNumbersStartAgainInOsuAndCatch(int own, int gap, int inCombo)
+        {
+            // Every 8th is a long one, for the length of a normal note. In taiko that's a spinner, and osu! starts again after each of those by itself.
+            var map = legacyMap(own, Enumerable.Range(0, 96).Select(i => 2000 + i * gap), 100);
+
+            if (own == 1)
+                map.HitObjects = map.HitObjects.Select(h => (HitObject)new ConvertHitCircle { StartTime = h.StartTime, Position = ((IHasPosition)h).Position, Samples = h.Samples }).ToList();
+
+            bool[] before = map.HitObjects.Select(h => ((IHasCombo)h).NewCombo).ToArray();
+
+            foreach (var mode in AllModesRuleset.SplitIntoModes(map).Where(m => m.PlaysIn!.OnlineID is 0 or 2))
+            {
+                var playable = new FlatWorkingBeatmap(mode).GetPlayableBeatmap(mode.PlaysIn!);
+                var notes = playable.HitObjects.OfType<IHasComboInformation>().ToList();
+                var combos = notes.GroupBy(n => n.ComboIndex).Select(c => c.ToList()).ToList();
+
+                Assert.That(notes, Has.Count.EqualTo(96), mode.PlaysIn!.ShortName);
+                Assert.That(combos.Select(c => c.Count), Has.All.EqualTo(inCombo), mode.PlaysIn.ShortName);
+                Assert.That(combos.Select(c => ((HitObject)c[0]).StartTime % Math.Min(2000, gap * inCombo)), Has.All.EqualTo(0), $"{mode.PlaysIn.ShortName}: on the first beat of a measure, or half way");
+            }
+
+            Assert.That(map.HitObjects.Select(h => ((IHasCombo)h).NewCombo), Is.EqualTo(before), "the map itself stays as it is");
+        }
+
         [Test]
         public void TestManiaMapsGoRoundTheMiddleInOsu()
         {

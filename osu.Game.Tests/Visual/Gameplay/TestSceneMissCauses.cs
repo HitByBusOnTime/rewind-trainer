@@ -490,6 +490,102 @@ namespace osu.Game.Tests.Visual.Gameplay
         }
 
         /// <summary>
+        /// A chord in mania whose notes were all hit, but not together, rewinds: the mark is on the key that was furthest off (2026-12-23: "dose it have some mistake indicator for multiple key
+        /// press at a same time miss for mania ?"). Nothing said why it went back.
+        /// </summary>
+        /// <param name="firstIsOff">The first key came too early and the other in time, or the first in time and the other too late.</param>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestManiaSplitChordIsMarked(bool firstIsOff)
+        {
+            playTwoKeys(2500, 2500, firstIsOff ? 2410 : 2500, firstIsOff ? 2500 : 2590, new ManiaModRewindOnMiss { ChordLimitMilliseconds = { Value = 30 } });
+            twoKeysAreMarked(firstIsOff ? 0 : 1, 2500, firstIsOff, firstIsOff ? "too early" : "too late");
+        }
+
+        /// <summary>
+        /// Two notes of their own in mania, pressed as if they were a chord: the mark is on the one that was pressed at the wrong time, also if it's the one before.
+        /// </summary>
+        /// <param name="firstIsOff">They were pressed when the second one had to be, or the first.</param>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestManiaNotesPressedTogetherAreMarked(bool firstIsOff)
+        {
+            double pressed = firstIsOff ? 2620 : 2500;
+            playTwoKeys(2500, 2620, pressed, pressed, new ManiaModRewindOnMiss());
+            twoKeysAreMarked(firstIsOff ? 0 : 1, firstIsOff ? 2500 : 2620, !firstIsOff, "pressed together");
+        }
+
+        /// <summary>
+        /// What the mark said and which note it was on when it was first seen: the notes aren't pressed after the rewind, so another one follows.
+        /// </summary>
+        private (string says, double noteTime)? firstSaid;
+
+        /// <summary>
+        /// Plays a note in each of the first two columns of mania, pressing them once, at these times.
+        /// </summary>
+        private void playTwoKeys(double firstNote, double secondNote, double firstPress, double secondPress, ManiaModRewind mod)
+        {
+            var keys = new Key[2];
+            bool[] pressed = new bool[2];
+
+            AddStep("watch for the mark", () =>
+            {
+                watchMark = true;
+                firstSaid = null;
+            });
+
+            play(new ManiaRuleset(), new Beatmap
+            {
+                // The widest hit windows, so each press is a hit on its own.
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0 },
+                HitObjects = new List<HitObject>
+                {
+                    new Note { StartTime = firstNote, Column = 0 },
+                    new Note { StartTime = secondNote, Column = 1 },
+                    new Note { StartTime = 6000, Column = 0 },
+                },
+            }, t =>
+            {
+                if (keys[0] == Key.Unknown)
+                {
+                    int columns = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).TotalColumns;
+                    var bindings = new ManiaRuleset().GetDefaultKeyBindings(columns).ToList();
+                    keys[0] = (Key)bindings.First(b => b.GetAction<ManiaAction>() == ManiaAction.Key1).KeyCombination.Keys.First();
+                    keys[1] = (Key)bindings.First(b => b.GetAction<ManiaAction>() == ManiaAction.Key2).KeyCombination.Keys.First();
+                }
+
+                slowBefore(t, new[] { firstPress, secondPress }.Where((_, i) => !pressed[i]));
+
+                for (int i = 0; i < 2; i++)
+                {
+                    if (pressed[i] || t < (i == 0 ? firstPress : secondPress))
+                        continue;
+
+                    pressed[i] = true;
+                    InputManager.PressKey(keys[i]);
+                    InputManager.ReleaseKey(keys[i]);
+                }
+            }, new Mod[] { mod }, "rewind");
+        }
+
+        private void twoKeysAreMarked(int column, double note, bool early, string says)
+        {
+            AddUntilStep($"the ring is on column {column + 1}, the dot where that key was pressed", () =>
+            {
+                if (seenMark is not { } m)
+                    return false;
+
+                var marked = ((ManiaPlayfield)Player.DrawableRuleset.Playfield).Stages[0].Columns[column];
+                return Math.Abs(m.ring.X - marked.ScreenSpaceDrawQuad.Centre.X) < 2 && Math.Abs(m.dot.X - m.ring.X) < 1 && (early ? m.dot.Y > m.ring.Y + 10 : m.dot.Y < m.ring.Y - 10);
+            });
+            AddUntilStep("says so", () => firstSaid?.says, () => Is.EqualTo(says));
+            AddAssert("until that note is passed", () => firstSaid!.Value.noteTime, () => Is.EqualTo(note));
+            AddAssert("for the rule", () => (bool?)rewindLine()["rule"], () => Is.True);
+            AddAssert("in the record", () => (string?)rewindLine()["says"], () => Is.EqualTo(says));
+            AddAssert("with how far off it was", () => (double?)rewindLine()["offBy"], () => early ? Is.InRange(-150, -60) : Is.InRange(60, 150));
+        }
+
+        /// <summary>
         /// The mark stays on its note when play goes on, until the section is played through. After another mistake only that one's shows (2026-12-22).
         /// </summary>
         [TestCase(false)]
@@ -828,6 +924,9 @@ namespace osu.Game.Tests.Visual.Gameplay
                     // Not a mark of a note that wasn't pressed, which a slow frame can cause.
                     if (watchMark && (seenMark is not { } seen || seen.dot == seen.ring) && Player.IsLoaded)
                         seenMark = markShown();
+
+                    if (watchMark && firstSaid == null && seenMark is { } first && first.dot != first.ring && Player.IsLoaded && seenLead is { says: { Length: > 0 } said })
+                        firstSaid = (said, (((double noteTime, Vector2 dot, Vector2 ring)[]?)overlayValue("MissMarksShown"))?.Select(m => m.noteTime).FirstOrDefault() ?? 0);
 
                     if (Player.GameplayClockContainer?.IsRunning == true)
                         everyFrame(Player.DrawableRuleset.FrameStableClock.CurrentTime);
