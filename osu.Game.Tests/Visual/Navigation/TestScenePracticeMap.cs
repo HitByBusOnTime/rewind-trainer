@@ -1,11 +1,14 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Extensions;
 using osu.Framework.Extensions.ObjectExtensions;
@@ -177,6 +180,120 @@ namespace osu.Game.Tests.Visual.Navigation
             AddAssert("the intro can be skipped again", () => Game.ScreenStack.CurrentScreen != player || player.ChildrenOfType<SkipOverlay>().Any(s => s.IsPresent), () => Is.True);
             AddStep("go on", () => ((Player)Game.ScreenStack.CurrentScreen).Resume());
             AddUntilStep("now it plays", () => (Game.ScreenStack.CurrentScreen as Player)?.ChildrenOfType<GameplayClockContainer>().FirstOrDefault()?.IsRunning == true);
+        }
+
+        /// <summary>
+        /// At the end of a part the map is made again if that's worth it, and goes on as the new one (2026-12-24: "make it so the practice map can do a update if it find it that it needs
+        /// one after the end of a section"). Not while they're paused. If it can't be made, the one there is starts again.
+        /// </summary>
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void TestIsMadeAgainAfterAPart(bool paused, bool fails)
+        {
+            BeatmapSetInfo song = null!;
+            SoloSongSelect songSelect = null!;
+            Player player = null!;
+            ModRewind rewind = null!;
+            bool worth = false;
+            int asked = 0;
+            var made = new TaskCompletionSource();
+
+            AddUntilStep("the updater is there", () => (updater = Game.ChildrenOfType<PracticeMapUpdater>().FirstOrDefault()!)?.IsLoaded == true);
+            AddStep("a map", () => song = BeatmapImportHelper.LoadOszIntoOsu(Game).GetResultSafely());
+            AddUntilStep("its notes are there", () => Game.BeatmapManager.GetWorkingBeatmap(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)).Beatmap.HitObjects.Count, () => Is.GreaterThan(120));
+            AddStep("stuck in it", () => writePlay(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)));
+            update();
+
+            PushAndConfirm(() => songSelect = new SoloSongSelect());
+            AddUntilStep("songs are listed", () => !songSelect.IsFiltering);
+            AddStep("select Practice", () => Game.Beatmap.Value = Game.BeatmapManager.GetWorkingBeatmap(practice));
+            AddWaitStep("wait", 5);
+            AddAssert("it's selected", () => Game.Beatmap.Value.BeatmapInfo.ID, () => Is.EqualTo(practice.ID));
+            AddStep("with Rewind Overload", () => Game.SelectedMods.Value = new Mod[] { new OsuModRewindOverloadOnMiss(), new OsuModMuted() });
+            AddStep("making it takes a while", () =>
+            {
+                updater.RoundsWaitFor = made.Task;
+                updater.WorthMakingAgainInTests = (played, _) =>
+                {
+                    asked += played.Count;
+                    return worth;
+                };
+            });
+
+            AddStep("start it", () => InputManager.Key(Key.Enter));
+            AddUntilStep("playing", () => (player = (Game.ScreenStack.CurrentScreen as Player)!)?.IsLoaded == true);
+            AddUntilStep("the first note was tried", () => (rewind = player.GameplayState.Mods.OfType<ModRewind>().Single()).Rewinds, () => Is.GreaterThan(0));
+
+            void partIsOver()
+            {
+                rewind.PartEnding!(2000);
+                rewind.PartOver!();
+            }
+
+            AddStep("a part is over", partIsOver);
+            AddUntilStep("it's asked with what was played", () => asked, () => Is.EqualTo(1));
+            AddWaitStep("a while", 5);
+            AddAssert("not worth it: it plays on", () => updating(player), () => Is.False);
+
+            AddStep("another is, and it's worth it", () =>
+            {
+                worth = true;
+                partIsOver();
+            });
+            AddUntilStep("it says it's updating", () => updating(player));
+            AddAssert("nothing plays", () => clockOf(player).IsRunning, () => Is.False);
+            AddAssert("the play's record is over", () => (string?)record()[^1]["t"] == "end" && (bool?)record()[^1]["update"] == true);
+            AddStep("another part can't start a second one", partIsOver);
+            AddWaitStep("a while", 5);
+            AddAssert("one end in the record", () => record().Count(l => (string?)l["t"] == "end" && l["update"] != null), () => Is.EqualTo(1));
+
+            if (paused)
+            {
+                AddStep("pause", () => player.Pause());
+                AddUntilStep("paused", () => player.ChildrenOfType<PauseOverlay>().Single().State.Value, () => Is.EqualTo(Visibility.Visible));
+            }
+
+            AddStep("it's made", () =>
+            {
+                worth = false;
+
+                if (fails)
+                    made.SetException(new InvalidOperationException("no room left"));
+                else
+                    made.SetResult();
+            });
+
+            if (paused)
+            {
+                AddUntilStep("done updating", () => updating(player), () => Is.False);
+                AddWaitStep("a while", 5);
+                AddAssert("still paused", () => Game.ScreenStack.CurrentScreen == player && !clockOf(player).IsRunning);
+                AddStep("go on", () => player.Resume());
+            }
+
+            AddUntilStep("the new one plays", () => Game.ScreenStack.CurrentScreen is Player next && next != player && next.IsLoaded && clockOf(next).IsRunning);
+            AddAssert("without updating again", () => updating((Player)Game.ScreenStack.CurrentScreen), () => Is.False);
+            AddAssert("it's the newest one", () => Game.Beatmap.Value.BeatmapInfo.Hash, () => Is.EqualTo(practice.Hash));
+            AddUntilStep("its first note was tried", () => ((Player)Game.ScreenStack.CurrentScreen).GameplayState.Mods.OfType<ModRewind>().Single().Rewinds, () => Is.GreaterThan(0));
+
+            // Something written after that would make the new map one from an older record, and it would be made once more before it starts.
+            AddAssert("nothing was recorded in between", () =>
+            {
+                var lines = record();
+                int end = lines.FindIndex(l => (bool?)l["update"] == true);
+                return (string?)lines[end + 1]["t"];
+            }, () => Is.EqualTo("play"));
+
+            static bool updating(Player player) => player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating");
+            static GameplayClockContainer clockOf(Player player) => player.ChildrenOfType<GameplayClockContainer>().First();
+
+            List<JObject> record()
+            {
+                using var stream = Game.Storage.GetStream(PracticeLog.FILENAME, FileAccess.Read, FileMode.Open);
+                using var reader = new StreamReader(stream.AsNonNull());
+                return reader.ReadToEnd().Split('\n').Where(l => l.Trim().Length > 0).Select(JObject.Parse).ToList();
+            }
         }
 
         private void writePlay(params BeatmapInfo[] maps)

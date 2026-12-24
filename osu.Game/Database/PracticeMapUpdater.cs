@@ -175,9 +175,12 @@ namespace osu.Game.Database
         /// The next round of a Practice map, made from the record as it is now, the round just played included.
         /// </summary>
         /// <param name="difficulty">The difficulty played: every mode's own, or the one of every mode.</param>
+        /// <param name="played">The parts just played, in order, so the last ones aren't the first again (<see cref="PracticeMapBuilder.LongestAgoFirst"/>).</param>
         /// <returns>Its next round, or null if there's none (everything in it learnt).</returns>
-        public Task<BeatmapInfo?> NextRound(Guid difficulty)
+        public Task<BeatmapInfo?> NextRound(Guid difficulty, IReadOnlyList<PracticePart>? played = null)
         {
+            justPlayed = played ?? Array.Empty<PracticePart>();
+
             if (!RunsByItself)
             {
                 return Task.Run(async () =>
@@ -208,6 +211,47 @@ namespace osu.Game.Database
             wake.Set();
             return done.Task;
         }
+
+        /// <summary>
+        /// What was played right before the round that's asked for.
+        /// </summary>
+        private volatile IReadOnlyList<PracticePart> justPlayed = Array.Empty<PracticePart>();
+
+        /// <summary>
+        /// How long a player waits for one difficulty to be made on this computer, in seconds: as long as the last one took. Null before any was made, or when the last one couldn't be.
+        /// </summary>
+        public double? SecondsToMake
+        {
+            get => Volatile.Read(ref secondsToMake) is var seconds && seconds > 0 ? seconds : null;
+            private set => Volatile.Write(ref secondsToMake, value ?? 0);
+        }
+
+        private double secondsToMake;
+
+        /// <summary>
+        /// Whether the map a player is in the middle of should be made again now, as they gain more practice by it than they lose waiting (<see cref="PracticeMapUpdate"/>).
+        /// Takes longer than a frame, and can be asked from any thread.
+        /// </summary>
+        /// <param name="modes">What was played of it so far, in each ruleset.</param>
+        /// <param name="time">How far it got: the end of a part.</param>
+        public bool IsWorthMakingAgain(IReadOnlyList<PracticeMapUpdate.Played> modes, double time)
+        {
+            if (WorthMakingAgainInTests != null)
+                return WorthMakingAgainInTests(modes, time);
+
+            // While the prediction doesn't choose the parts, it can't tell which ones are worth more either.
+            if (modes.Count == 0 || SecondsToMake is not double wait || PartPrediction.Latest is not { Chooses: true } prediction)
+                return false;
+
+            double gained = PracticeMapUpdate.SecondsGained(modes, time, prediction, DateTime.UtcNow);
+            Logger.Log($"[practice] {time:N0}: a part is over, making the map again would gain {gained:N0} s of practice and take {wait:N0} s");
+            return gained > wait;
+        }
+
+        /// <summary>
+        /// Tests: what <see cref="IsWorthMakingAgain"/> says.
+        /// </summary>
+        internal Func<IReadOnlyList<PracticeMapUpdate.Played>, double, bool>? WorthMakingAgainInTests { get; set; }
 
         /// <summary>
         /// Tests: every difficulty is made from an older record, so a player waits for it to be made again.
@@ -322,6 +366,7 @@ namespace osu.Game.Database
 
                             // The player waits for it, so nothing is played yet (2026-12-19: 1.7 s of 3 s stopped for memory clean-ups while one was made).
                             cleanUp("round made", true);
+                            SecondsToMake = took.Elapsed.TotalSeconds;
 
                             // What the player waits for, measured: the time to make it, and the most memory the game took so far.
                             using (var game = System.Diagnostics.Process.GetCurrentProcess())
@@ -363,11 +408,15 @@ namespace osu.Game.Database
                             otherSelected = false;
                             updatingAll = true;
                             letGoForPlayer = true;
+                            var took = System.Diagnostics.Stopwatch.StartNew();
 
                             try
                             {
                                 Update();
                                 builtAll = length;
+
+                                // Longer than one of them takes, so until one was made alone the player only waits when it's surely worth it.
+                                SecondsToMake ??= took.Elapsed.TotalSeconds;
 
                                 // A player waiting for one of them starts first.
                                 finishRounds(seen);
@@ -419,6 +468,9 @@ namespace osu.Game.Database
                     catch (Exception e)
                     {
                         Logger.Log($"[practice] Couldn't update the Practice map: {e}");
+
+                        // Not again after every part: only once one could be made.
+                        SecondsToMake = null;
                         finishRounds(null);
                     }
 
@@ -1249,6 +1301,12 @@ namespace osu.Game.Database
             => spot with { Random = new RandomPlacement(spot.Map, $"{{\"seed\":{(uint)HashCode.Combine(spot.Map, spot.Start, spot.Tries, turn) % 1_000_000}}}"), NewLayout = true };
 
         /// <summary>
+        /// How many times a spot comes back in one map: as often as it's missed for each pass.
+        /// </summary>
+        /// <param name="missed">How likely it's missed at its first try.</param>
+        internal static int TimesAgain(double missed) => (int)Math.Ceiling(missed / Math.Max(1 - missed, 1e-6) - 1e-9);
+
+        /// <summary>
         /// The spots again, as many times as they're missed for each pass. Not one passed at the first try the last time it came: that's passed again half the time.
         /// </summary>
         /// <param name="ruleset">The ruleset: catch has no Random.</param>
@@ -1267,7 +1325,7 @@ namespace osu.Game.Database
             int[] times = spots.Select(s =>
             {
                 if (byChance && s.Predicted is double missed)
-                    return (int)Math.Ceiling(missed / Math.Max(1 - missed, 1e-6) - 1e-9);
+                    return TimesAgain(missed);
 
                 if (s.PassedOnLastDay)
                     return 0;
@@ -1362,6 +1420,8 @@ namespace osu.Game.Database
             if (parts.Count == 0)
                 return;
 
+            afterWhatWasPlayed(parts, p => p.source.Spot);
+
             void inChains()
             {
                 foreach (var mode in modes)
@@ -1411,6 +1471,15 @@ namespace osu.Game.Database
             Logger.Log($"[practice] {difficulty.DifficultyName}, {total / 1000:N0} s: " + string.Join(", ", modes.Select(m => $"{m.ruleset.ShortName} {parts.Count(p => p.ruleset.Equals(m.ruleset))}")));
         }
 
+        /// <summary>
+        /// In a round the player goes straight on to, what they just played comes back in the order they played it.
+        /// </summary>
+        private void afterWhatWasPlayed<T>(IList<T> parts, Func<T, PracticeSpots.Spot> spotOf)
+        {
+            if (inRound || roundInTests)
+                PracticeMapBuilder.LongestAgoFirst(parts, justPlayed, spotOf);
+        }
+
         private static int columnsOf(IBeatmap playable) => (playable as IBeatmapWithColumns)?.TotalColumns ?? usual_columns;
 
         /// <param name="ruleset">The ruleset it's for.</param>
@@ -1429,6 +1498,7 @@ namespace osu.Game.Database
                 return;
 
             var arranged = PracticeMapBuilder.Arrange(parts.Select(p => p.Spot), likeliestMissedFirst, sources.PiecesOf(parts)).Select(s => parts.Single(p => p.Spot == s)).ToList();
+            afterWhatWasPlayed(arranged, p => p.Spot);
 
             // Parts with different numbers of keys: a map for each, which it switches between.
             var (beatmap, clips, total) = arranged.Select(p => PracticeMapBuilder.KeysOf(p.Playable, ruleset)).Distinct().Count() > 1

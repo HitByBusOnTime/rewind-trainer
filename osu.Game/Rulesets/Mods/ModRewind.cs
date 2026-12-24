@@ -363,6 +363,27 @@ namespace osu.Game.Rulesets.Mods
         public Bindable<ComingBack> ComesBack { get; } = new Bindable<ComingBack>();
 
         /// <summary>
+        /// Called on a map made of parts of others when every note of one was played, with where it ends. Its music goes on, and if nothing in it is still to be repeated,
+        /// <see cref="PartOver"/> comes after that. Again each time it went back into it since.
+        /// </summary>
+        public Action<double>? PartEnding { get; set; }
+
+        /// <summary>
+        /// Called after <see cref="PartEnding"/>, once the music of the part is over too and nothing in it is still to be repeated.
+        /// </summary>
+        public Action? PartOver { get; set; }
+
+        /// <summary>
+        /// What was played so far of a map made of parts, or null if nothing was yet.
+        /// </summary>
+        public Func<PracticeMapUpdate.Played?> PlayedSoFar { get; internal set; } = () => null;
+
+        /// <summary>
+        /// Ends the record of this play where it is, as the map is about to be made again from it (<see cref="PracticeMapUpdate"/>).
+        /// </summary>
+        public Action EndRecordForUpdate { get; internal set; } = () => { };
+
+        /// <summary>
         /// The key the top speed is saved under, next to the rewind count.
         /// </summary>
         public const string TOP_SPEED_KEY = "top_speed";
@@ -648,6 +669,10 @@ namespace osu.Game.Rulesets.Mods
                 stuckSpots, RunUps, ComesBack, Speed, PlayedSpeed, SlowsDownWhenStuck && SpeedUpEasyParts.Value ? NotesBetweenMisses.Value : null, RuleBroken);
 
             overlay.EarliestStart = time => EarliestStart?.Invoke(time) ?? double.NegativeInfinity;
+            overlay.PartEnding = end => PartEnding?.Invoke(end);
+            overlay.PartOver = () => PartOver?.Invoke();
+            PlayedSoFar = () => overlay.PlayedSoFar;
+            EndRecordForUpdate = overlay.EndRecordForUpdate;
             drawableRuleset.Overlays.Add(overlay);
             drawableRuleset.NewResult += overlay.OnNewResult;
             drawableRuleset.RevertResult += overlay.OnRevertResult;
@@ -664,6 +689,16 @@ namespace osu.Game.Rulesets.Mods
         /// See <see cref="ModRewind.EarliestStart"/>.
         /// </summary>
         public Func<double, double> EarliestStart { get; set; } = _ => double.NegativeInfinity;
+
+        /// <summary>
+        /// See <see cref="ModRewind.PartEnding"/>.
+        /// </summary>
+        public Action<double> PartEnding { get; set; } = _ => { };
+
+        /// <summary>
+        /// See <see cref="ModRewind.PartOver"/>.
+        /// </summary>
+        public Action PartOver { get; set; } = () => { };
 
         private enum Phase
         {
@@ -1758,12 +1793,17 @@ namespace osu.Game.Rulesets.Mods
             if (drawableRuleset.HasReplayLoaded.Value || drawableRuleset.Causes is not MissCauses causes)
                 return null;
 
-            var notesBefore = notesHit.Where(n => n.note.StartTime < noteTime - 1).OrderBy(n => n.note.StartTime).TakeLast(LeadUp.NOTES).ToArray();
-            double[] starts = drawableRuleset.Objects.Select(o => o.StartTime).Where(t => t < noteTime - 1).Distinct().TakeLast(LeadUp.NOTES).ToArray();
+            // A part before it is another song, which is over (2026-12-24: "if i miss on to the next it shows the mistakes on the previous part").
+            double partStart = drawableRuleset.Beatmap.PracticeParts.PartAt(noteTime)?.At - 1 ?? double.NegativeInfinity;
+
+            var notesBefore = notesHit.Where(n => n.note.StartTime >= partStart && n.note.StartTime < noteTime - 1).OrderBy(n => n.note.StartTime).TakeLast(LeadUp.NOTES).ToArray();
+            double[] starts = drawableRuleset.Objects.Select(o => o.StartTime).Where(t => t >= partStart && t < noteTime - 1).Distinct().TakeLast(LeadUp.NOTES).ToArray();
 
             // Up to the click it's about: where the cursor went after it was on the way to the next note.
             double until = mark?.PressedAt ?? fromTime;
-            double since = starts.Length == 0 ? noteTime - way_kept / LeadUp.NOTES : starts[0];
+            double since = starts.Length == 0
+                ? Math.Max(noteTime - way_kept / LeadUp.NOTES, drawableRuleset.Objects.Where(o => o.StartTime < partStart).Select(o => o.GetEndTime()).DefaultIfEmpty(double.NegativeInfinity).Max())
+                : starts[0];
 
             var wayBefore = new List<(double time, Vector2 at)>();
 
@@ -2206,6 +2246,9 @@ namespace osu.Game.Rulesets.Mods
                 comeBack();
 
             if (phase == Phase.Idle)
+                lookForPartOver();
+
+            if (phase == Phase.Idle)
             {
                 if (!gameplayClock.IsPaused.Value)
                 {
@@ -2301,8 +2344,77 @@ namespace osu.Game.Rulesets.Mods
             }
         }
 
-        private void endRecord(bool finished)
-            => practiceLog?.End(finished, mapSpeed?.Estimate, mapSpeed?.KeptUp, mapSpeed?.UsualSpeed, mapSpeed?.PredictedMisses, mapSpeed?.Misses, (mapSpeed as PracticeMapSpeed)?.KeptUpOn);
+        /// <summary>
+        /// How many parts of the map are over, and of the next one: its notes, until when its music plays, and whether they were all played.
+        /// </summary>
+        private int partsOver;
+
+        private List<HitObjectLifetimeEntry>? partNotes;
+        private double partMusicEnd;
+        private bool partEnding;
+
+        private void lookForPartOver()
+        {
+            var parts = drawableRuleset.Beatmap.PracticeParts;
+
+            if (partsOver >= parts.Count || mapIsOver || gameplayClock.IsPaused.Value || drawableRuleset.HasReplayLoaded.Value)
+                return;
+
+            var part = parts[partsOver];
+            double end = part.End + part.Shift;
+            double now = drawableRuleset.FrameStableClock.CurrentTime;
+
+            if (now < end)
+            {
+                partEnding = false;
+                return;
+            }
+
+            if (partNotes == null)
+            {
+                partNotes = playedEntries.Where(e => part.Contains(e.HitObject.StartTime)).ToList();
+                partMusicEnd = PracticeMapBuilder.EndOfMusic(drawableRuleset.Beatmap, part);
+            }
+
+            if (!partNotes.All(e => e.AllJudged))
+            {
+                partEnding = false;
+                return;
+            }
+
+            // Not when it's only noticed long after, as when the parts of other modes came in between: that can be in the middle of another one.
+            bool late = now > partMusicEnd + (partMusicEnd - end);
+
+            if (!partEnding && !late)
+            {
+                partEnding = true;
+                PartEnding(end);
+            }
+
+            // A spot at the end of it is only known to be learnt once its music is over.
+            if (now < partMusicEnd || stuckSpots?.Repeating == true)
+                return;
+
+            partsOver++;
+            partNotes = null;
+            partEnding = false;
+
+            if (!late)
+                PartOver();
+        }
+
+        /// <summary>
+        /// See <see cref="ModRewind.PlayedSoFar"/>.
+        /// </summary>
+        public PracticeMapUpdate.Played? PlayedSoFar => practiceLog?.PlayedSoFar;
+
+        /// <summary>
+        /// See <see cref="ModRewind.EndRecordForUpdate"/>.
+        /// </summary>
+        public void EndRecordForUpdate() => endRecord(false, true);
+
+        private void endRecord(bool finished, bool update = false)
+            => practiceLog?.End(finished, mapSpeed?.Estimate, mapSpeed?.KeptUp, mapSpeed?.UsualSpeed, mapSpeed?.PredictedMisses, mapSpeed?.Misses, (mapSpeed as PracticeMapSpeed)?.KeptUpOn, update);
 
         protected override void Dispose(bool isDisposing)
         {

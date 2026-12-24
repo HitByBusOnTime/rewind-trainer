@@ -147,6 +147,23 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
+        /// What was played so far of a map made of parts, for whether it should be made again (<see cref="PracticeMapUpdate"/>).
+        /// </summary>
+        public PracticeMapUpdate.Played PlayedSoFar => new PracticeMapUpdate.Played(rulesetName, startedAt, seconds, furthest, beatmap.PracticeParts, missedAtFirst.ToArray(), stuckUntil.ToArray());
+
+        private readonly DateTime startedAt = DateTime.UtcNow;
+
+        /// <summary>
+        /// The notes missed at their first try, as <see cref="PartPrediction"/> counts them in the record.
+        /// </summary>
+        private readonly List<double> missedAtFirst = new List<double>();
+
+        /// <summary>
+        /// Where each spot that was repeated ends. That's always in its own part, and where it starts can be before that.
+        /// </summary>
+        private readonly List<double> stuckUntil = new List<double>();
+
+        /// <summary>
         /// Real time spent playing, without pauses.
         /// </summary>
         public void AddTime(double milliseconds) => seconds += milliseconds / 1000;
@@ -238,6 +255,9 @@ namespace osu.Game.Rulesets.Mods
 
             rewinds++;
 
+            if (first && !onlyFirstNote && !ended)
+                missedAtFirst.Add(missed);
+
             if (first && !repeating)
             {
                 firstMisses++;
@@ -264,6 +284,9 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="cause">Why it went wrong, if that's known (<see cref="UI.MissCauses"/>).</param>
         public void Slipped(double from, double missed, double speed, bool first, bool repeating, string? cause = null, bool rule = false)
         {
+            if (first && !ended)
+                missedAtFirst.Add(missed);
+
             if (first && !repeating)
             {
                 firstMisses++;
@@ -319,6 +342,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="later">Whether it's left early, to come back to after the map (<see cref="StuckSpots.ForLater"/>).</param>
         public void Stuck(double start, double end, double nextSpeed, double? halfClean, double fullSpeed, bool? later = null)
         {
+            stuckUntil.Add(end);
+
             var notes = starts.Where(s => s >= start && s < end).ToList();
             double? tightest = notes.Count < 2 ? null : notes.Zip(notes.Skip(1), (a, b) => b - a).Min();
 
@@ -384,15 +409,16 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="predictedMisses">The <see cref="MeasuredMapSpeed.PredictedMisses"/>.</param>
         /// <param name="misses">The <see cref="MeasuredMapSpeed.Misses"/> there really were.</param>
         /// <param name="maps">The <see cref="PracticeMapSpeed.KeptUpOn"/> of a map made of parts of others.</param>
+        /// <param name="update">Whether the player didn't stop, but the map is made again (<see cref="PracticeMapUpdate"/>).</param>
         public void End(bool finished, double? mapSpeed = null, double? topSpeed = null, double? usualSpeed = null, double? predictedMisses = null, int? misses = null,
-                        IEnumerable<(string map, double speed, int notesBetweenMisses)>? maps = null)
+                        IEnumerable<(string map, double speed, int notesBetweenMisses)>? maps = null, bool update = false)
         {
             if (ended)
                 return;
 
             ended = true;
 
-            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), usualSpeed = percent(usualSpeed), predictedMisses = roundOrNull(predictedMisses), misses, maps = maps?.Select(m => new { m.map, topSpeed = percent(m.speed), between = m.notesBetweenMisses }), hold = roundOrNull(Hold), parts = parts.Select(p => describe(p.Key, p.Value)) });
+            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, update = update ? true : (bool?)null, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), usualSpeed = percent(usualSpeed), predictedMisses = roundOrNull(predictedMisses), misses, maps = maps?.Select(m => new { m.map, topSpeed = percent(m.speed), between = m.notesBetweenMisses }), hold = roundOrNull(Hold), parts = parts.Select(p => describe(p.Key, p.Value)) });
 
             write(new
             {

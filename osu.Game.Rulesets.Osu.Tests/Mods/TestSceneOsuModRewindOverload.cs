@@ -1152,6 +1152,44 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         }
 
         /// <summary>
+        /// The Practice map can be made again when a part is over: with its music, and once nothing in it is still to be repeated.
+        /// </summary>
+        [Test]
+        public void TestSaysWhenAPartIsOver()
+        {
+            var ending = new List<(double end, double time)>();
+            var over = new List<(double time, int rewinds, bool learnt)>();
+
+            AddStep("a map of two parts", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                ending.Clear();
+                over.Clear();
+                beat = 300;
+                parts = new[] { new PracticePart("one", 11000, 12500, 1000, new BeatmapDifficulty()), new PracticePart("two", 53800, 55300, 3800, new BeatmapDifficulty()) };
+                leftOut = (2500, 2);
+            });
+
+            createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 2 }, MeasureSlowSpeed = { Value = false }, SpeedUpEasyParts = { Value = false } }, Enumerable.Range(0, 6).Select(i => 1000 + i * 300d).Concat(Enumerable.Range(0, 6).Select(i => 3800 + i * 300d)).ToArray());
+
+            AddStep("listen", () =>
+            {
+                mod.PartEnding = end => ending.Add((end, Player.DrawableRuleset.FrameStableClock.CurrentTime));
+                mod.PartOver = () => over.Add((Player.DrawableRuleset.FrameStableClock.CurrentTime, mod.Rewinds,
+                    readRecord().Any(l => (string?)l["t"] == "clean" && l["next"]?.Type == JTokenType.Null)));
+            });
+
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddUntilStep("both parts were over", () => over.Count, () => Is.EqualTo(2));
+            AddAssert("the first with its music", () => over[0].time, () => Is.InRange(2799, 2900));
+            AddAssert("known since its last note", () => ending.Select(e => e.end).Distinct(), () => Is.EqualTo(new[] { 2500d, 5300 }));
+            AddAssert("while the music still played", () => ending.Last(e => e.end == 2500).time, () => Is.InRange(2500, 2790));
+            AddAssert("once it was learnt", () => (over[0].rewinds, over[0].learnt), () => Is.EqualTo((2, true)));
+            AddAssert("what was played is told", () => mod.PlayedSoFar()!.Missed, () => Is.EqualTo(new[] { 2500d }));
+            AddAssert("and where it got stuck", () => mod.PlayedSoFar()!.Parts.Select(mod.PlayedSoFar()!.ComesBack), () => Is.EqualTo(new[] { true, false }));
+        }
+
+        /// <summary>
         /// What was reported: clicking the first note of a part too early went back into the part before, which had been played already. The miss was before the start of its part.
         /// </summary>
         [Test]
@@ -1219,6 +1257,43 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("went back once", () => mod.Rewinds, () => Is.EqualTo(1));
             AddAssert("as far as chosen", () => (int?)readRecord().Single(l => (string?)l["t"] == "rewind")["run"], () => Is.EqualTo(notes));
             AddAssert("recorded what was chosen", () => (int?)readRecord().Single(l => (string?)l["t"] == "rewind")["aim"], () => Is.EqualTo(notes));
+        }
+
+        /// <summary>
+        /// What was reported (2026-12-24): "in the practice map on a part if i miss on to the next it shows the mistakes on the previous part". What led up to a miss at the start of a part
+        /// were the last notes of the part before, with how late they were: another song, over for good.
+        /// </summary>
+        /// <param name="missed">The first note of the second part, or its third.</param>
+        [TestCase(3800)]
+        [TestCase(4400)]
+        public void TestAMissDoesntShowThePartBefore(double missed)
+        {
+            JObject lead = null!;
+
+            AddStep("two parts", () =>
+            {
+                if (LocalStorage.Exists(PracticeLog.LEAD_FILENAME))
+                    LocalStorage.Delete(PracticeLog.LEAD_FILENAME);
+
+                parts = new[]
+                {
+                    new PracticePart("one", 11000, 12500, 1000, new BeatmapDifficulty()),
+                    new PracticePart("two", 53800, 55300, 3800, new BeatmapDifficulty()),
+                };
+                leftOut = (missed, 1);
+            });
+
+            createPlay(new OsuModRewindOverloadOnMiss(), new[] { 1000, 3800 }.SelectMany(s => Enumerable.Range(0, 6).Select(i => s + i * 300d)).ToArray());
+
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddStep("read what led up to it", () =>
+            {
+                using (var stream = LocalStorage.GetStream(PracticeLog.LEAD_FILENAME, FileAccess.Read, FileMode.Open))
+                using (var reader = new StreamReader(stream))
+                    lead = reader.ReadToEnd().Split('\n').Where(l => l.Length > 0).Select(JObject.Parse).First(l => Math.Abs((double)l["missed"]! - missed) < 1);
+            });
+            AddAssert("only the notes of its own part", () => lead["notes"]!.Select(n => (double)n[0]!), () => Is.EqualTo(new[] { 3800d, 4100 }.Where(t => t < missed)));
+            AddAssert("the cursor from after the part before", () => lead["way"]!.Select(w => (double)w[0]!).ToArray(), () => Has.Length.GreaterThan(2).And.All.GreaterThanOrEqualTo(missed > 3800 ? 3799 : 2499));
         }
 
         /// <summary>

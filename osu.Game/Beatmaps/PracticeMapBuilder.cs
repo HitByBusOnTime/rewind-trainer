@@ -247,6 +247,38 @@ namespace osu.Game.Beatmaps
             => PatternChain.Order((likeliestMissedFirst ? spots.OrderByDescending(s => s.Predicted ?? double.PositiveInfinity) : spots.OrderBy(s => s.LastTried))
                                   .ThenBy(s => s.Map, StringComparer.Ordinal).ThenBy(s => s.Start), pieceOf);
 
+        /// <summary>
+        /// The parts that were just played keep their places in the map between them, but come in the order they were played in, so there's the most in between for each
+        /// and the one played last is never the first again. Only where each comes the first time: what comes after that has its own order.
+        /// </summary>
+        /// <param name="parts">The parts of the new map, in order.</param>
+        /// <param name="played">What was just played, in order.</param>
+        /// <param name="spotOf">Which part it is.</param>
+        public static void LongestAgoFirst<T>(IList<T> parts, IReadOnlyList<PracticePart> played, Func<T, PracticeSpots.Spot> spotOf)
+        {
+            var places = new List<(int place, int lastPlayed)>();
+
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var spot = spotOf(parts[i]);
+                int last = -1;
+
+                for (int p = 0; p < played.Count; p++)
+                {
+                    if (PartPrediction.IsMostlySame(played[p], spot.Map, spot.Start, spot.End))
+                        last = p;
+                }
+
+                if (last >= 0 && places.All(p => p.lastPlayed != last))
+                    places.Add((i, last));
+            }
+
+            var inOrder = places.OrderBy(p => p.lastPlayed).Select(p => parts[p.place]).ToList();
+
+            for (int i = 0; i < places.Count; i++)
+                parts[places[i].place] = inOrder[i];
+        }
+
         private static List<HitObject> objectsOf(Source source)
         {
             var playable = source.Playable;

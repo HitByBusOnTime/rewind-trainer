@@ -144,6 +144,8 @@ namespace osu.Game.Tests.Visual.Gameplay
                 () => Does.Match("^[3-9]"));
             AddAssert("catch, then only taiko", () => seen.Select(m => drawable.Modes[m].Ruleset.ShortName), () => Is.EqualTo(new[] { "fruits", "taiko" }));
             AddAssert("its music never started again before taiko's turn", () => earliestAfterRewind, () => Is.GreaterThanOrEqualTo(drawable.TurnList[^1].from));
+            AddAssert("the first part was over before the next mode's turn", () => partsOver.Select(p => (p.mode, inTurn: p.time < drawable.TurnList[^1].from)),
+                () => Is.EqualTo(new[] { ("Catch", true) }));
             AddAssert("no spot is left for after the map", () => modeRewinds.Select(m => m.ComesBack.Value), () => Is.All.EqualTo(ModRewind.ComingBack.Nothing));
             AddAssert("each mode has a record of its own", () =>
             {
@@ -159,6 +161,11 @@ namespace osu.Game.Tests.Visual.Gameplay
         private static IEnumerable<ModRewind> rewindsIn(GameplayState state) => state.Mods.OfType<IHasModeMods>().SelectMany(m => m.ModeMods).OfType<ModRewind>();
 
         private double earliestAfterRewind = double.PositiveInfinity;
+
+        /// <summary>
+        /// When the parts were over (<see cref="ModRewind.PartOver"/>), and whose they were.
+        /// </summary>
+        private readonly List<(string mode, double time)> partsOver = new List<(string, double)>();
 
         private IBeatmap bananasThenTaiko(RulesetInfo ruleset)
         {
@@ -193,6 +200,11 @@ namespace osu.Game.Tests.Visual.Gameplay
 
             protected override void StartGameplay()
             {
+                test.partsOver.Clear();
+
+                foreach (var rewind in rewindsIn(GameplayState))
+                    rewind.PartOver = () => test.partsOver.Add((rewind.GetType().Namespace!.Split('.')[3], GameplayClockContainer.CurrentTime));
+
                 if (!test.startPaused)
                     base.StartGameplay();
             }

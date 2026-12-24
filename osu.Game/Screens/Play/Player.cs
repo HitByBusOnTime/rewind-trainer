@@ -462,7 +462,11 @@ namespace osu.Game.Screens.Play
             };
 
             foreach (var rewind in ModRewind.In(GameplayState.Mods))
+            {
                 rewind.ComesBack.BindValueChanged(e => onComesBackChanged(e.NewValue));
+                rewind.PartEnding = askIfWorthUpdating;
+                rewind.PartOver = updatePracticeMapAfterPart;
+            }
 
             DimmableStoryboard.HasStoryboardEnded.ValueChanged += _ => checkScoreCompleted();
 
@@ -1038,7 +1042,7 @@ namespace osu.Game.Screens.Play
 
             Logger.Log("[practice] next round");
 
-            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID).ContinueWith(t => Schedule(() =>
+            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed()).ContinueWith(t => Schedule(() =>
             {
                 if (!this.IsCurrentScreen())
                     return;
@@ -1258,6 +1262,12 @@ namespace osu.Game.Screens.Play
                 return;
             }
 
+            if (restartWhenResumed)
+            {
+                Restart(true);
+                return;
+            }
+
             if (startWhenResumed)
             {
                 startWhenResumed = false;
@@ -1366,15 +1376,7 @@ namespace osu.Game.Screens.Play
                 || Beatmap.Value.BeatmapSetInfo?.ID != PracticeMapUpdater.SET_ID || !practiceMapUpdater.IsBehind(Beatmap.Value.BeatmapInfo.ID))
                 return false;
 
-            var updating = new OsuSpriteText
-            {
-                Anchor = Anchor.Centre,
-                Origin = Anchor.Centre,
-                Text = "Updating",
-                Font = OsuFont.Default.With(size: 30),
-            };
-
-            messages.Add(updating);
+            var updating = sayUpdating();
 
             // There's nothing to skip to yet (2026-12-23: "why its showing skip while its updating"). Not there at all, or the mouse and the skip key would still reach it.
             SkipIntroOverlay.Hide();
@@ -1418,6 +1420,116 @@ namespace osu.Game.Screens.Play
             }));
 
             return true;
+        }
+
+        private OsuSpriteText sayUpdating()
+        {
+            var updating = new OsuSpriteText
+            {
+                Anchor = Anchor.Centre,
+                Origin = Anchor.Centre,
+                Text = "Updating",
+                Font = OsuFont.Default.With(size: 30),
+            };
+
+            messages.Add(updating);
+            return updating;
+        }
+
+        /// <summary>
+        /// Rewind Trainer: the Practice map was made again after a part while they paused, so going on starts it.
+        /// </summary>
+        private bool restartWhenResumed;
+
+        /// <summary>
+        /// Rewind Trainer: the parts of the Practice map played so far, in order.
+        /// </summary>
+        private IReadOnlyList<PracticePart> practicePartsPlayed() => PracticeMapUpdate.PartsUntil(practicePlayed(), DrawableRuleset.FrameStableClock.CurrentTime);
+
+        private IReadOnlyList<PracticeMapUpdate.Played> practicePlayed() => ModRewind.In(GameplayState.Mods).Select(m => m.PlayedSoFar()).OfType<PracticeMapUpdate.Played>().ToList();
+
+        /// <summary>
+        /// Rewind Trainer: at the end of a part the Practice map is made again if that's worth the wait, so what the player just got stuck at comes back
+        /// (2026-12-24: "make it so the practice map can do a update if it find it that it needs one after the end of a section"). See <see cref="PracticeMapUpdate"/>.
+        /// </summary>
+        private void updatePracticeMapAfterPart()
+        {
+            var worth = worthUpdating;
+            worthUpdating = null;
+
+            // Known by now, or a few hundredths of a second later.
+            if (worth?.IsCompleted == true)
+                updatePracticeMapIf(worth);
+            else
+                worth?.ContinueWith(t => Schedule(() => updatePracticeMapIf(t)));
+        }
+
+        private Task<bool>? worthUpdating;
+
+        /// <summary>
+        /// Rewind Trainer: once the last note of a part was played, while its music still goes on, so the answer is there when that's over and no frame is late.
+        /// </summary>
+        private void askIfWorthUpdating(double partEnd)
+        {
+            if (practiceMapUpdater == null || ChangeBeatmapForRestart == null || !Configuration.AllowRestart || DrawableRuleset.HasReplayLoaded.Value
+                || Beatmap.Value.BeatmapSetInfo?.ID != PracticeMapUpdater.SET_ID)
+                return;
+
+            var played = practicePlayed();
+            worthUpdating = Task.Run(() => practiceMapUpdater.IsWorthMakingAgain(played, partEnd));
+        }
+
+        private void updatePracticeMapIf(Task<bool> worth)
+        {
+            if (!worth.IsCompletedSuccessfully)
+            {
+                Logger.Log($"[practice] couldn't tell if the map should be made again: {worth.Exception}");
+                return;
+            }
+
+            if (!worth.GetResultSafely() || practiceMapUpdater == null || ChangeBeatmapForRestart == null)
+                return;
+
+            if (!this.IsCurrentScreen() || waitingForPracticeMap || isRestarting || GameplayState.HasPassed || GameplayState.HasFailed)
+                return;
+
+            Logger.Log("[practice] made again after a part");
+            waitingForPracticeMap = true;
+
+            // At once, or the next part's music would be heard slowing down.
+            GameplayClockContainer.HoldClock();
+            GameplayClockContainer.Stop();
+
+            // The new map is made from the record, with this play in it.
+            foreach (var rewind in ModRewind.In(GameplayState.Mods))
+                rewind.EndRecordForUpdate();
+
+            DrawableRuleset.FadeOut(250);
+            var updating = sayUpdating();
+
+            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed()).ContinueWith(t => Schedule(() =>
+            {
+                if (!this.IsCurrentScreen())
+                    return;
+
+                // If it couldn't be made, the one there is starts again: this play's record is over, so it can't go on.
+                if (t.IsCompletedSuccessfully && t.GetResultSafely() is BeatmapInfo next)
+                    ChangeBeatmapForRestart(roundBeatmaps.GetWorkingBeatmap(next, true));
+                else
+                    Logger.Log($"[practice] couldn't be made again after a part: {t.Exception?.InnerException?.Message}");
+
+                waitingForPracticeMap = false;
+
+                // Paused while it waited: it starts when they go on.
+                if (PauseOverlay.State.Value == Visibility.Visible)
+                {
+                    updating.Expire();
+                    restartWhenResumed = true;
+                    return;
+                }
+
+                Restart(true);
+            }));
         }
 
         /// <summary>

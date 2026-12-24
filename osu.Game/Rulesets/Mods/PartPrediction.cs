@@ -8,6 +8,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
+using osu.Game.Beatmaps;
 
 namespace osu.Game.Rulesets.Mods
 {
@@ -120,7 +121,7 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         public string Says { get; private set; } = "nothing shown in a Practice map yet";
 
-        private readonly History history = new History();
+        private History history = new History();
         private string[] rulesets = Array.Empty<string>();
         private double[]? weights;
         private double[] middle = Array.Empty<double>();
@@ -143,6 +144,35 @@ namespace osu.Game.Rulesets.Mods
 
             return chanceOf(vectorOf(history.FeaturesOf(ruleset, spot.Map, spot.Start, spot.End, spot.Chosen != null, now), ruleset), weights, middle, spread);
         }
+
+        /// <summary>
+        /// The one learnt last, if any was: from the record as it was when the Practice map played now was made.
+        /// </summary>
+        public static PartPrediction? Latest
+        {
+            get
+            {
+                lock (fitted_lock)
+                    return fitted?.prediction;
+            }
+        }
+
+        /// <summary>
+        /// The chances of a play's own parts in the middle of it, as the record says once it's stopped now.
+        /// </summary>
+        public Chances After(PracticeMapUpdate.Played play, DateTime now)
+        {
+            var after = (PartPrediction)MemberwiseClone();
+            after.history = history.With(play);
+            return after.In(play.Ruleset, now);
+        }
+
+        /// <summary>
+        /// Whether two parts are mostly the same notes of the same map.
+        /// </summary>
+        public static bool IsMostlySame(PracticePart a, PracticePart b) => IsMostlySame(a, b.Map, b.Start, b.End);
+
+        public static bool IsMostlySame(PracticePart part, string map, double start, double end) => mapOf(part.Map) == mapOf(map) && mostly(part.Start, part.End, start, end);
 
         /// <summary>
         /// The chances in one ruleset, now.
@@ -169,6 +199,8 @@ namespace osu.Game.Rulesets.Mods
             public bool Chooses => Prediction.Chooses;
 
             public double? Of(PracticeSpots.Spot spot) => Prediction.ChanceOf(Ruleset, spot, Now);
+
+            public double? Of(PracticePart part) => Of(new PracticeSpots.Spot(part.Map, part.Start, part.End, default, 0, 0, part.Chosen));
 
             /// <summary>
             /// The part with its chance (<see cref="PracticeSpots.Spot.Predicted"/>), so it's written down with it whether or not it chose by that.
@@ -626,6 +658,30 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private class History
         {
+            /// <summary>
+            /// What it tells about the parts of a play that's still going on, with that play so far in it.
+            /// </summary>
+            public History With(PracticeMapUpdate.Played played)
+            {
+                var play = new Play { Id = "now", Ruleset = played.Ruleset, At = played.Since, Practice = true, Reached = played.Reached };
+                play.Parts.AddRange(played.Parts.Select(p => (p.Map, p.Start, p.End, p.At, p.Chosen != null)));
+                play.Misses.AddRange(played.Missed);
+
+                var result = new History();
+
+                foreach (var key in play.Parts.Select(p => (play.Ruleset, mapOf(p.map))).Distinct())
+                {
+                    if (showings.TryGetValue(key, out var shown))
+                        result.showings[key] = shown.ToList();
+
+                    if (stretches.TryGetValue(key, out var went))
+                        result.stretches[key] = went.ToList();
+                }
+
+                result.Add(play);
+                return result;
+            }
+
             /// <summary>
             /// The showings of parts in Practice maps, one for each part in each play.
             /// </summary>
