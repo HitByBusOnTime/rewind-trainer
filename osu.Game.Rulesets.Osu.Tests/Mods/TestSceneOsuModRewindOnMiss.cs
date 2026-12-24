@@ -21,6 +21,7 @@ using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Rulesets.Osu.Objects.Drawables;
 using osu.Game.Rulesets.Osu.UI;
 using osu.Game.Rulesets.Scoring;
+using osu.Game.Tests.Visual;
 using osu.Game.Utils;
 using osuTK;
 using osuTK.Input;
@@ -139,6 +140,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         public void TestRewoundMissLeavesNoMissMarkBehind()
         {
             bool sawMark = false, rewound = false;
+            TestPlayer? watched = null;
 
             CreateModTest(new ModTestData
             {
@@ -159,8 +161,13 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                     double t = Player.GameplayClockContainer.CurrentTime;
                     int marks = Player.ChildrenOfType<DrawableOsuJudgement>().Count(j => j.JudgedHitObject != null);
 
-                    if (marks > 0 && t > 3000)
-                        sawMark = true;
+                    // The mark is only there for a few frames, and this isn't checked in every one.
+                    if (watched != Player)
+                    {
+                        var player = watched = Player;
+                        player.OnUpdate += _ => sawMark |= player.GameplayClockContainer.CurrentTime > 3000
+                                                          && player.ChildrenOfType<DrawableOsuJudgement>().Any(j => j.JudgedHitObject != null);
+                    }
 
                     if (sawMark && t < 2600)
                         rewound = true;

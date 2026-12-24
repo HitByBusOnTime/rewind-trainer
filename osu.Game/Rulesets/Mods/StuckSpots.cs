@@ -194,6 +194,11 @@ namespace osu.Game.Rulesets.Mods
         public Func<HitObject, bool> IsOnlyHeld { get; set; } = _ => false;
 
         /// <summary>
+        /// For a map made of parts of others, when the music of the part that a time is in is over. A pass doesn't go on into the next song.
+        /// </summary>
+        public Func<double, double> MusicEnd { get; set; } = _ => double.PositiveInfinity;
+
+        /// <summary>
         /// How many notes a rewind goes back before what was missed. A spot with hardly more than these is soon back at full speed:
         /// in the record those with up to 9 notes were played clean as often at full speed as slowed down (about 70%), and longer ones half as often.
         /// </summary>
@@ -632,7 +637,7 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
-        /// A little after the last thing missed, but not into a break or past the end of the map:
+        /// A little after the last thing missed, but not into a break, another song or past the end of the map:
         /// the game skips breaks and shows the results by itself.
         /// </summary>
         private double endOfSpot(double lastMiss)
@@ -651,6 +656,7 @@ namespace osu.Game.Rulesets.Mods
             }
 
             latest = Math.Min(latest, objects.Max(judgedBy));
+            latest = Math.Min(latest, MusicEnd(lastMiss));
 
             return Math.Max(latest, judged);
 

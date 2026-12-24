@@ -630,6 +630,7 @@ namespace osu.Game.Rulesets.Mods
                     RunUpNotes = RunUpNotes.Default,
                     CleanPassChoice = ChooseCleanPasses.Value && CleanPassChoice.Enabled ? new CleanPassChoice((AnimationSeconds.Value + HoldSeconds.Value) * 1000) : null,
                     IsSamePart = (a, b) => drawableRuleset.Beatmap.PracticeParts.PartAt(a) == drawableRuleset.Beatmap.PracticeParts.PartAt(b),
+                    MusicEnd = time => drawableRuleset.Beatmap.PracticeParts.PartAt(time) is PracticePart part ? PracticeMapBuilder.EndOfMusic(drawableRuleset.Beatmap, part) : double.PositiveInfinity,
                     MayLeave = MayLeaveSpots,
                 }
                 : null;

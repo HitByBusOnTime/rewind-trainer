@@ -291,6 +291,15 @@ namespace osu.Game.Beatmaps
             return (start, (int)beats, measure);
         }
 
+        /// <summary>
+        /// When the music of a part is over. That of the next one starts right after it.
+        /// </summary>
+        public static double EndOfMusic(IBeatmap beatmap, PracticePart part)
+        {
+            double lastEnd = beatmap.HitObjects.Where(o => part.Contains(o.StartTime)).Select(o => o.GetEndTime()).Append(part.End + part.Shift).Max();
+            return lastEnd + tailAt(beatmap, lastEnd);
+        }
+
         private static double tailAt(IBeatmap playable, double end) => Math.Clamp(playable.ControlPointInfo.TimingPointAt(end).BeatLength, least_tail, most_lead / 2);
 
         private static void setNewCombo(HitObject hitObject)

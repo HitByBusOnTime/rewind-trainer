@@ -42,6 +42,27 @@ namespace osu.Game.Tests.NonVisual
             return spots;
         }
 
+        /// <summary>
+        /// In a map made of parts of others, a pass ends with the music of its part, before the next song starts. But never before the last note can be hit.
+        /// </summary>
+        [TestCase(double.PositiveInfinity, 5500)]
+        [TestCase(5900, 5500)]
+        [TestCase(5300, 5300)]
+        [TestCase(5100, 5250)]
+        public void TestAPassEndsWithTheMusic(double musicEnd, double end)
+        {
+            var spots = create();
+            spots.MusicEnd = _ => musicEnd;
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000);
+
+            Assert.That(spots.Repeating);
+            Assert.That(spots.Spot.end, Is.EqualTo(end));
+            Assert.That(spots.Played(end - 1), Is.Null);
+            Assert.That(spots.Played(end), Is.EqualTo(4500));
+        }
+
         [Test]
         public void TestFewMissesRewindAsUsual()
         {

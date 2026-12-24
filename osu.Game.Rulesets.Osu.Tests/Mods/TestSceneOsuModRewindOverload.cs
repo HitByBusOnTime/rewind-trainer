@@ -18,6 +18,7 @@ using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Audio;
 using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Configuration;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Mods;
@@ -115,6 +116,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             jumpsFrom = null;
             approach = IBeatmapDifficultyInfo.DEFAULT_DIFFICULTY;
             parts = Array.Empty<PracticePart>();
+            beat = null;
             leftOut = default;
             late = (-1, 0);
             tooEarly = default;
@@ -160,13 +162,26 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
 
         private IReadOnlyList<PracticePart> parts = Array.Empty<PracticePart>();
 
+        /// <summary>
+        /// How long a beat of the map takes, if that matters.
+        /// </summary>
+        private double? beat;
+
         private void createPlay(Mod mod, params double[] circles)
         {
             CreateModTest(new ModTestData
             {
                 Mod = mod,
                 Autoplay = false,
-                CreateBeatmap = () => new Beatmap { PracticeParts = parts.ToList(), Difficulty = { ApproachRate = approach }, HitObjects = circles.Select((t, i) => (HitObject)new HitCircle { StartTime = t, Position = positionOf(i) }).ToList() },
+                CreateBeatmap = () =>
+                {
+                    var beatmap = new Beatmap { PracticeParts = parts.ToList(), Difficulty = { ApproachRate = approach }, HitObjects = circles.Select((t, i) => (HitObject)new HitCircle { StartTime = t, Position = positionOf(i) }).ToList() };
+
+                    if (beat != null)
+                        beatmap.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = beat.Value });
+
+                    return beatmap;
+                },
                 // The steps below run before this is checked.
                 PassCondition = () => true,
             });
@@ -1109,6 +1124,31 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("to the start of the part", () => (double?)readRecord().Last(l => (string?)l["t"] == "rewind")["to"], () => Is.InRange(2700, 3800));
             AddAssert("nothing else was missed", () => mod.Rewinds, () => Is.EqualTo(1));
             AddAssert("recorded where it's from", () => readRecord().Last(l => (string?)l["t"] == "play")["parts"]?.Select(p => (string?)p["map"]), () => Is.EqualTo(new[] { "one", "two" }));
+        }
+
+        /// <summary>
+        /// What was reported (2026-12-24): "when a sections needs more rewinds to pass in the practice map at the end of the rewind it plays a bit of the next song before it rewinds back".
+        /// A spot goes on for half a second after its last note, but at the end of a part its music is over sooner.
+        /// </summary>
+        [Test]
+        public void TestRepeatingTheEndOfAPartDoesntPlayTheNextSong()
+        {
+            AddStep("a map of two parts", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                // A part's music goes on for a beat after its last note, so the second one's starts at 2800.
+                beat = 300;
+                parts = new[] { new PracticePart("one", 11000, 12500, 1000, new BeatmapDifficulty()), new PracticePart("two", 53800, 55300, 3800, new BeatmapDifficulty()) };
+                leftOut = (2500, 2);
+            });
+
+            createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 2 }, MeasureSlowSpeed = { Value = false }, SpeedUpEasyParts = { Value = false } }, Enumerable.Range(0, 6).Select(i => 1000 + i * 300d).Concat(Enumerable.Range(0, 6).Select(i => 3800 + i * 300d)).ToArray());
+
+            AddUntilStep("got stuck", () => mod.Rewinds, () => Is.EqualTo(2));
+            AddUntilStep("played it again after a clean pass", () => repeats().Length, () => Is.GreaterThan(1));
+            AddAssert("only as long as its music plays", () => repeats().Max(), () => Is.InRange(2750, 2880));
+
+            double[] repeats() => readRecord().Where(l => (string?)l["t"] == "clean" && l["to"]?.Type == JTokenType.Float).Select(l => (double)l["from"]!).ToArray();
         }
 
         /// <summary>

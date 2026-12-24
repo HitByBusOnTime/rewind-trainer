@@ -168,6 +168,7 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(clips.Zip(clips.Skip(1), (a, b) => b.At - (a.At + a.To - a.From)), Is.All.GreaterThanOrEqualTo(0), "no music at the same time");
 
             var times = new List<(double start, double end)>();
+            var musicEnds = new List<double>();
 
             foreach (var mode in read.ModeBeatmaps)
             {
@@ -177,8 +178,11 @@ namespace osu.Game.Tests.NonVisual
                 var different = differences(practice, spots.Where(s => s.mode == ruleset.RulesetInfo.OnlineID).Select(s => s.spot).ToList(), _ => map, ruleset);
                 Assert.That(different, Is.Empty, $"{ruleset.ShortName}: {string.Join('\n', different.Take(10))}");
 
+                musicEnds.AddRange(practice.PracticeParts.Select(p => PracticeMapBuilder.EndOfMusic(practice, p)));
                 times.AddRange(practice.PracticeParts.Select(p => practice.HitObjects.Where(o => p.Contains(o.StartTime)).ToList()).Select(o => (o[0].StartTime, o.Max(h => h.GetEndTime()))));
             }
+
+            Assert.That(musicEnds.Order(), Is.EqualTo(clips.Select(c => c.At + c.To - c.From)).Within(2), "each mode knows when the music of its parts is over");
 
             times.Sort();
             Assert.That(times, Has.Count.EqualTo(5));
@@ -259,6 +263,7 @@ namespace osu.Game.Tests.NonVisual
                 Assert.That(part.At - clip.At, Is.GreaterThan(((OsuHitObject)beatmap.HitObjects.First(o => o.StartTime == part.At)).TimePreempt));
                 at = clip.At + clip.To - clip.From;
                 Assert.That(at, Is.GreaterThan(part.End + part.Shift));
+                Assert.That(PracticeMapBuilder.EndOfMusic(beatmap, part), Is.EqualTo(at).Within(1));
             }
 
             Assert.That(length, Is.EqualTo(at).Within(1));
