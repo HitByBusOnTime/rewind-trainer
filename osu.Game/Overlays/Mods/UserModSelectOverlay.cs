@@ -57,7 +57,9 @@ namespace osu.Game.Overlays.Mods
                 modsAfterRemoval = modsAfterRemoval.Append(addedMod).ToList();
             }
 
-            return modsAfterRemoval.ToList();
+            // A mod that only does something with another one goes along with it.
+            var selected = modsAfterRemoval.ToList();
+            return selected.Where(m => ModUtils.HasRequiredMod(m, selected)).ToList();
         }
 
         public override bool OnPressed(KeyBindingPressEvent<GlobalAction> e)

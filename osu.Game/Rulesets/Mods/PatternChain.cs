@@ -43,11 +43,30 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="misses">How many misses the player is expected to have at each note, by its time. Without it, as many at each.</param>
         public static Piece Of(PracticeSpots.Spot spot, IBeatmap playable, int ruleset, IReadOnlyDictionary<double, double>? misses = null)
         {
-            var parts = ShapeCatalog.PartsOf(ruleset);
             var ways = new Dictionary<int, (int times, double misses)>();
+
+            foreach (var (time, way) in WaysOf(playable, ruleset, spot.Start - 1, spot.End + 1))
+            {
+                var (times, expected) = ways.GetValueOrDefault(way);
+                ways[way] = (times + 1, expected + (misses == null ? 1 : misses.GetValueOrDefault(time)));
+            }
+
+            return new Piece(spot, ways);
+        }
+
+        /// <summary>
+        /// The way each note is reached from the one before. The first one isn't reached from anywhere.
+        /// </summary>
+        /// <param name="playable">The map.</param>
+        /// <param name="ruleset">The ruleset's ID.</param>
+        /// <param name="from">Only notes from here on.</param>
+        /// <param name="to">Only notes until then.</param>
+        public static IEnumerable<(double time, int way)> WaysOf(IBeatmap playable, int ruleset, double from = double.NegativeInfinity, double to = double.PositiveInfinity)
+        {
+            var parts = ShapeCatalog.PartsOf(ruleset);
             double? before = null;
 
-            foreach (var (time, shape) in ShapeCatalog.Of(playable, ruleset).Where(n => n.Key >= spot.Start - 1 && n.Key <= spot.End + 1).OrderBy(n => n.Key))
+            foreach (var (time, shape) in ShapeCatalog.Of(playable, ruleset).Where(n => n.Key >= from && n.Key <= to).OrderBy(n => n.Key))
             {
                 // Nothing comes before the first note but the count-in. Notes pressed together are reached once.
                 if (before is double last && time - last > 1)
@@ -58,15 +77,12 @@ namespace osu.Game.Rulesets.Mods
                     for (int p = 1; p < parts.Count; p++)
                         way = way * parts[p].Values.Length + (parts[p].ChangedByRandom ? 0 : shape[(ShapeCatalog.STEPS - 1) * parts.Count + p]);
 
-                    var (times, expected) = ways.GetValueOrDefault(way);
-                    ways[way] = (times + 1, expected + (misses == null ? 1 : misses.GetValueOrDefault(time)));
+                    yield return (time, way);
                 }
 
                 if (before == null || time - before > 1)
                     before = time;
             }
-
-            return new Piece(spot, ways);
         }
 
         /// <summary>

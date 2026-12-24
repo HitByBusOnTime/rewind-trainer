@@ -36,8 +36,28 @@ namespace osu.Game.Rulesets.Catch.Mods
             lastTime = time;
         }
 
+        /// <summary>
+        /// Where the first fruit is after a rewind that put the fruits somewhere else: the catcher starts there, as where it was before is just as far from where that fruit was.
+        /// </summary>
+        private float? firstMovedTo;
+
+        protected override void OnNotesMoved(DrawableRuleset<CatchHitObject> drawableRuleset, NotesMoved? moved)
+        {
+            firstMovedTo = (moved?.First as CatchHitObject)?.EffectiveX;
+
+            // A dash to where a fruit was.
+            if (moved != null)
+                ((CatchPlayfield)drawableRuleset.Playfield).CatcherArea.Catcher.SetHyperDashState();
+        }
+
         protected override void OnRewindSettled(DrawableRuleset<CatchHitObject> drawableRuleset)
         {
+            if (firstMovedTo is float first)
+            {
+                ((CatchPlayfield)drawableRuleset.Playfield).CatcherArea.SetCatcherPosition(first);
+                return;
+            }
+
             double time = drawableRuleset.FrameStableClock.CurrentTime;
 
             for (int i = catcherPositions.Count - 1; i >= 0; i--)
@@ -49,6 +69,8 @@ namespace osu.Game.Rulesets.Catch.Mods
                 }
             }
         }
+
+        protected override bool IsSpinner(HitObject hitObject) => hitObject is BananaShower;
 
         // How far the catcher has to go. Bananas can be anywhere, and missing them costs nothing.
         protected override double EffortOf(HitObject hitObject, HitObject? previous)

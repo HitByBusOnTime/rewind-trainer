@@ -223,6 +223,10 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                     if (t < from || t > circle + 140 || lastPress >= from)
                         continue;
 
+                    // Those before where it went back to are still hit. Once the map is over everything is, also what's played again.
+                    if (!Player.ScoreProcessor.HasCompleted.Value && Player.ScoreProcessor.HitEvents.Any(e => e.HitObject.StartTime == circle && e.Result.IsHit()))
+                        continue;
+
                     lastPress = t;
                     Vector2 at = positionOf(i) + (i == offTarget.index && rewinds < offTarget.untilRewinds ? offTarget.offset : Vector2.Zero);
                     InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(at));

@@ -30,6 +30,18 @@ namespace osu.Game.Rulesets.Catch.UI
 
         public override string? CauseOf(JudgementResult result) => AIM;
 
+        /// <summary>
+        /// How far from the middle of the plate a fruit was caught: 1 is at its edge.
+        /// </summary>
+        public override double? OffBy(JudgementResult result)
+        {
+            var catcher = playfield.CatcherArea.Catcher;
+
+            return result.IsHit && result.HitObject is PalpableCatchHitObject fruit and not (Banana or TinyDroplet) && catcher.CatchWidth > 0
+                ? Math.Min(1, Math.Abs(catcher.X - fruit.EffectiveX) / (catcher.CatchWidth / 2))
+                : null;
+        }
+
         private CatchPlayfield playfield => (CatchPlayfield)ruleset.Playfield;
 
         public override Vector2? Pointer => new Vector2(playfield.CatcherArea.Catcher.X, 0);
@@ -62,7 +74,8 @@ namespace osu.Game.Rulesets.Catch.UI
         /// </summary>
         public override MissMark? MarkOf(JudgementResult result)
         {
-            if (result.IsHit || result.HitObject is not PalpableCatchHitObject fruit || fruit is Banana)
+            // One that was caught has a mark too, for where it has to be nearer the middle of the plate.
+            if (result.HitObject is not PalpableCatchHitObject fruit || fruit is Banana)
                 return null;
 
             var catcher = playfield.CatcherArea.Catcher;

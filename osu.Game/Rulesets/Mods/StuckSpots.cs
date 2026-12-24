@@ -242,6 +242,9 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         public Func<double, double, bool> IsSamePart { get; set; } = (_, _) => true;
 
+        /// <inheritdoc cref="ModRewind.IsSpinner"/>
+        public Func<HitObject, bool> IsSpinner { get; set; } = _ => false;
+
         /// <summary>
         /// Whether a spot is being repeated.
         /// </summary>
@@ -654,6 +657,10 @@ namespace osu.Game.Rulesets.Mods
                 if (breakPeriod.StartTime >= missedEnd)
                     latest = Math.Min(latest, breakPeriod.StartTime);
             }
+
+            // Going back from inside a spinner would be going back past it.
+            foreach (var spinner in objects.Where(o => o.StartTime >= missedEnd && IsSpinner(o)))
+                latest = Math.Min(latest, spinner.StartTime);
 
             latest = Math.Min(latest, objects.Max(judgedBy));
             latest = Math.Min(latest, MusicEnd(lastMiss));

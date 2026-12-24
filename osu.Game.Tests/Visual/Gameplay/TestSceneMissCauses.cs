@@ -783,22 +783,25 @@ namespace osu.Game.Tests.Visual.Gameplay
         [TestCase("osu, slider let go of with strict tracking", "let go too early")]
         [TestCase("osu, slider let go of with the other button down", "let go too early")]
         [TestCase("osu, spinner", "not spun enough")]
-        [TestCase("osu, hit early for SS", "too early")]
-        [TestCase("osu, hit late for SS", "too late")]
+        [TestCase("osu, hit early for SS", "not perfect, too early")]
+        [TestCase("osu, hit late for SS", "not perfect, too late")]
         [TestCase("osu, relax", "not reached")]
         [TestCase("osu, nothing there", "extra click")]
+        [TestCase("osu, clicked twice", "extra click")]
+        [TestCase("osu, both buttons on a slider", "extra click")]
+        [TestCase("osu, clicked long before", "too early")]
         [TestCase("taiko, the other colour", "wrong colour")]
         [TestCase("taiko, no press", "not pressed")]
         [TestCase("taiko, nothing there", "extra press")]
         [TestCase("taiko, drum roll", "too few hits")]
-        [TestCase("taiko, hit late for SS", "too late")]
+        [TestCase("taiko, hit late for SS", "not perfect, too late")]
         [TestCase("mania, no press", "not pressed")]
         [TestCase("mania, nothing there", "extra press")]
         [TestCase("mania, long note let go of", "let go too early")]
         [TestCase("mania, long note held on", "let go too late")]
         [TestCase("mania, key held", "held too long")]
-        [TestCase("mania, hit early for SS", "too early")]
-        [TestCase("mania, long note let go of late for SS", "let go too late")]
+        [TestCase("mania, hit early for SS", "not perfect, too early")]
+        [TestCase("mania, long note let go of late for SS", "not perfect, let go too late")]
         public void TestEveryMistakeSaysWhy(string mistake, string says)
         {
             var place = new Vector2(150, 150);
@@ -835,6 +838,21 @@ namespace osu.Game.Tests.Visual.Gameplay
                                                                                            && Vector2.Distance(Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(m.ring), place) < 5);
                     AddUntilStep("not what it was before, when it isn't clicked at all", () => (string?)linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").ElementAtOrDefault(1)?["says"],
                         () => Is.EqualTo("not pressed"));
+                    break;
+
+                // "i press x and z with should be the hit in osu and it dosent count as a miss" (2026-12-24)
+                case "osu, clicked twice":
+                    mistakeSays(new OsuRuleset(), circles, new OsuModRewindOnMiss(), says, (2500, () => tap(place)), (2540, () => { press(place, Key.X); release(Key.X); }));
+                    AddAssert("by the rule", () => (bool?)rewindLine()["rule"], () => Is.True);
+                    break;
+
+                case "osu, both buttons on a slider":
+                    mistakeSays(new OsuRuleset(), slider, new OsuModRewindOnMiss(), says, (2500, () => press(place, Key.Z)), (2540, () => { press(place, Key.X); release(Key.X); release(Key.Z); }));
+                    break;
+
+                case "osu, clicked long before":
+                    mistakeSays(new OsuRuleset(), new HitObject[] { new HitCircle { StartTime = 1000, Position = next }, new HitCircle { StartTime = 2500, Position = place } }, new OsuModRewindOnMiss(), says,
+                        (1000, () => tap(next)), (2000, () => tap(place)));
                     break;
 
                 case "osu, nothing there":
@@ -1048,11 +1066,10 @@ namespace osu.Game.Tests.Visual.Gameplay
         }
 
         /// <summary>
-        /// Clicks that hit nothing but aren't outside of what's there: a second one on a circle, one on a circle that can't be hit yet, the other button on a slider that's
-        /// being followed, and those around a spinner.
+        /// Clicks that hit nothing but have something to do: the other button to hold a slider on with, and those around a spinner.
         /// </summary>
         [Test]
-        public void TestClicksOnSomethingAreFine()
+        public void TestClicksForSomethingAreFine()
         {
             Vector2 first = new Vector2(100, 200), second = new Vector2(300, 100), start = new Vector2(100, 300), last = new Vector2(400, 200);
             var buttons = new HashSet<Key>();
@@ -1062,9 +1079,8 @@ namespace osu.Game.Tests.Visual.Gameplay
 
             (double at, Action act)[] script =
             {
-                (1000, () => clickAt(first)), (1080, () => clickAt(first)),
-                (2100, () => clickAt(second)), (3500, () => clickAt(second)),
-                (5000, () => { InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(start)); down(Key.Z); }), (5700, () => { down(Key.X); up(Key.X); }), (6550, () => up(Key.Z)),
+                (1000, () => clickAt(first)), (3500, () => clickAt(second)),
+                (5000, () => { InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(start)); down(Key.Z); }), (5700, () => { up(Key.Z); down(Key.X); }), (6480, () => up(Key.X)),
                 (7850, () => clickAt(first)), (8150, () => clickAt(second)), (8450, () => clickAt(first)),
                 (10000, () => clickAt(last)),
             };

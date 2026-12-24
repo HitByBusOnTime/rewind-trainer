@@ -838,6 +838,20 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.Missed(6000), Is.EqualTo(5500), "not back to what was learnt");
         }
 
+        /// <summary>
+        /// A spot that's repeated ends before a spinner, so going back to its start never goes past one.
+        /// </summary>
+        [Test]
+        public void TestSpotEndsBeforeASpinner()
+        {
+            var spots = create(rewinds: 1, clean: 1, objects: new List<HitObject> { new HitCircle { StartTime = 4500 }, new HitCircle { StartTime = 5000 }, new Spinner { StartTime = 5300, EndTime = 7000 }, new HitCircle { StartTime = 9000 } });
+            spots.IsSpinner = o => o is Spinner;
+
+            spots.Missed(5000);
+            Assert.That(spots.Repeating);
+            Assert.That(spots.Spot.end, Is.EqualTo(5300));
+        }
+
         [Test]
         public void TestRewindFarIntoALongLearntSpotStaysWhereItIs()
         {

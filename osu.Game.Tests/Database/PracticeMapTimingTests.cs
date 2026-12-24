@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -158,16 +159,49 @@ namespace osu.Game.Tests.Database
             play();
             update();
 
-            AddAssert("both parts for misses", () => inOsu.PracticeParts.Count(p => !p.Timing), () => Is.EqualTo(2));
+            AddAssert("both parts for misses", () => inOsu.PracticeParts.Count(isForMisses), () => Is.EqualTo(2));
             AddAssert("and one for timing", () => inOsu.PracticeParts.Count(p => p.Timing), () => Is.EqualTo(1));
             AddAssert("where the notes were hit late", () =>
             {
                 var part = inOsu.PracticeParts.Single(p => p.Timing);
                 return hit_late.Select(i => notes[i]).Count(t => t >= part.Start && t <= part.End);
             }, () => Is.GreaterThan(0));
-            AddAssert("not where a part for misses is", () => inOsu.PracticeParts.Where(p => p.Timing).Any(t => inOsu.PracticeParts.Where(p => !p.Timing).Any(m => overlap(t, m))), () => Is.False);
-            AddAssert("also in the map of every mode", () => osuOfEveryMode.PracticeParts.Select(p => p.Timing).Order(), () => Is.EqualTo(new[] { false, false, true }));
+            AddAssert("not where a part for misses is", () => inOsu.PracticeParts.Where(p => p.Timing).Any(t => inOsu.PracticeParts.Where(isForMisses).Any(m => overlap(t, m))), () => Is.False);
+            AddAssert("also in the map of every mode", () => osuOfEveryMode.PracticeParts.Where(p => !p.Foundation).Select(p => p.Timing).Order(), () => Is.EqualTo(new[] { false, false, true }));
         }
+
+        private static bool isForMisses(PracticePart part) => !part.Timing && !part.Foundation;
+
+        /// <summary>
+        /// What the parts for misses are built on comes right before one of them, from where every note was hit at every first try: in osu!'s own map and in the map of every mode.
+        /// </summary>
+        [Test]
+        public void TestFoundationsUnderThePartsForMisses()
+        {
+            start();
+            play();
+            play();
+            play();
+            update();
+
+            foreach (bool everyMode in new[] { false, true })
+            {
+                string where = everyMode ? " in the map of every mode" : string.Empty;
+                IReadOnlyList<PracticePart> parts() => (everyMode ? osuOfEveryMode : inOsu).PracticeParts;
+
+                AddAssert("a foundation" + where, () => parts().Count(p => p.Foundation), () => Is.GreaterThan(0));
+                AddAssert("a few, not most of the map" + where, () => parts().Count(p => p.Foundation), () => Is.LessThanOrEqualTo(parts().Count(isForMisses) * 2));
+                AddAssert("the last one of some is right before a part for misses" + where,
+                    () => parts().Zip(parts().Skip(1)).Where(p => p.First.Foundation && !p.Second.Foundation).All(p => isForMisses(p.Second)) && !parts()[^1].Foundation);
+                AddAssert("not where a note was missed or late" + where, () => parts().Where(p => p.Foundation).Any(p => new[] { 44, 104 }.Any(i => notes[i] >= p.Start && notes[i] <= p.End)), () => Is.False);
+            }
+
+            AddStep("remember them", () => before = inOsu.PracticeParts.Select(p => (p.Start, p.Foundation)).ToArray());
+            update();
+            AddAssert("the same ones if nothing changed", () => inOsu.PracticeParts.Select(p => (p.Start, p.Foundation)).ToArray(), () => Is.EqualTo(before));
+        }
+
+        private (double, bool)[] before = Array.Empty<(double, bool)>();
 
         /// <summary>
         /// The parts for misses come first: in a map with room for only one, that's one for misses.
@@ -182,8 +216,8 @@ namespace osu.Game.Tests.Database
             play();
             update();
 
-            AddAssert("one part", () => inOsu.PracticeParts.Count, () => Is.EqualTo(1));
-            AddAssert("for misses", () => inOsu.PracticeParts.Single().Timing, () => Is.False);
+            AddAssert("one part", () => inOsu.PracticeParts.Count(p => !p.Foundation), () => Is.EqualTo(1));
+            AddAssert("for misses", () => inOsu.PracticeParts.Single(p => !p.Foundation).Timing, () => Is.False);
         }
     }
 }

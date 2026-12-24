@@ -16,6 +16,11 @@ namespace osu.Game.Overlays.Mods
     {
         private readonly BindableBool incompatible = new BindableBool();
 
+        /// <summary>
+        /// Whether it only does something with another mod, and none of those is selected: it can't be picked then.
+        /// </summary>
+        private readonly BindableBool missingRequired = new BindableBool();
+
         [Resolved]
         private OverlayColourProvider overlayColourProvider { get; set; } = null!;
 
@@ -36,6 +41,7 @@ namespace osu.Game.Overlays.Mods
         {
             selectedMods.BindValueChanged(_ => updateIncompatibility(), true);
             incompatible.BindValueChanged(_ => Scheduler.AddOnce(UpdateState));
+            missingRequired.BindValueChanged(_ => Scheduler.AddOnce(UpdateState));
             // base call will run `UpdateState()` first time and finish transforms.
             base.LoadComplete();
         }
@@ -45,15 +51,25 @@ namespace osu.Game.Overlays.Mods
             incompatible.Value = selectedMods.Value.Count > 0
                                  && selectedMods.Value.All(selected => selected.GetType() != Mod.GetType())
                                  && !ModUtils.CheckCompatibleSet(selectedMods.Value.Append(Mod));
+            missingRequired.Value = !ModUtils.HasRequiredMod(Mod, selectedMods.Value);
         }
 
-        protected override Colour4 BackgroundColour => incompatible.Value ? ColourProvider.Background6 : base.BackgroundColour;
-        protected override Colour4 ForegroundColour => incompatible.Value ? ColourProvider.Background5 : base.ForegroundColour;
+        protected override void Select()
+        {
+            if (!missingRequired.Value)
+                base.Select();
+        }
+
+        protected override Colour4 BackgroundColour => incompatible.Value || missingRequired.Value ? ColourProvider.Background6 : base.BackgroundColour;
+        protected override Colour4 ForegroundColour => incompatible.Value || missingRequired.Value ? ColourProvider.Background5 : base.ForegroundColour;
 
         protected override void UpdateState()
         {
             base.UpdateState();
-            SwitchContainer.FadeColour(incompatible.Value ? Colour4.Gray : Colour4.White, TRANSITION_DURATION, Easing.OutQuint);
+            SwitchContainer.FadeColour(incompatible.Value || missingRequired.Value ? Colour4.Gray : Colour4.White, TRANSITION_DURATION, Easing.OutQuint);
+
+            // Another mod gives way to one it doesn't go with, so that one can still be picked. This one can't.
+            TextFlow.FadeTo(missingRequired.Value ? 0.4f : 1, TRANSITION_DURATION, Easing.OutQuint);
         }
 
         #region IHasCustomTooltip

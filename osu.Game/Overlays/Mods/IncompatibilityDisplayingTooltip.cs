@@ -49,12 +49,14 @@ namespace osu.Game.Overlays.Mods
         {
             base.UpdateDisplay(mod);
 
-            var incompatibleTypes = mod.IncompatibleMods;
+            // What it needs says more about a mod that can't be picked without it.
+            bool needsAnother = mod.RequiredMods.Length > 0;
+            var types = needsAnother ? mod.RequiredMods : mod.IncompatibleMods;
 
             var allMods = ruleset.Value.CreateInstance().AllMods;
 
-            incompatibleMods.Value = allMods.Where(m => m.GetType() != mod.GetType() && incompatibleTypes.Any(t => t.IsInstanceOfType(m))).Select(m => m.CreateInstance()).ToList();
-            incompatibleText.Text = incompatibleMods.Value.Any() ? "Incompatible with:" : "Compatible with all mods";
+            incompatibleMods.Value = allMods.Where(m => m.GetType() != mod.GetType() && types.Any(t => t.IsInstanceOfType(m))).Select(m => m.CreateInstance()).ToList();
+            incompatibleText.Text = needsAnother ? "Only together with one of:" : incompatibleMods.Value.Any() ? "Incompatible with:" : "Compatible with all mods";
         }
     }
 }

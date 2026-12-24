@@ -36,7 +36,7 @@ namespace osu.Game.Rulesets.Mods
             /// Whether an update would bring a part back: it was missed at the first try, and it's a spot the player got stuck at, now or before. A new part they missed and then
             /// passed isn't one yet (see <see cref="PracticeSpots"/>). The places for timing are judged by something else.
             /// </summary>
-            public bool ComesBack(PracticePart part) => !part.Timing && Missed.Any(part.Contains) && (part.Chosen == null || StuckAt.Any(t => Parts.PartAt(t) == part));
+            public bool ComesBack(PracticePart part) => !part.Timing && !part.Foundation && Missed.Any(part.Contains) && (part.Chosen == null || StuckAt.Any(t => Parts.PartAt(t) == part));
         }
 
         /// <summary>
@@ -65,7 +65,7 @@ namespace osu.Game.Rulesets.Mods
             }).OrderBy(p => p.part.At).ToList();
 
             int played = parts.Count(p => isOver(p.part, time));
-            var ahead = parts.Skip(played).Take(played).Where(p => !p.part.Timing).ToList();
+            var ahead = parts.Skip(played).Take(played).Where(p => !p.part.Timing && !p.part.Foundation).ToList();
             var back = new List<(PracticePart part, Played mode, PartPrediction.Chances chances)>();
 
             foreach (var p in parts.Take(played).Where(p => p.mode.ComesBack(p.part)))

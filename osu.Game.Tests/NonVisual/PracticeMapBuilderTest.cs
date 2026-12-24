@@ -338,11 +338,14 @@ namespace osu.Game.Tests.NonVisual
                          new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), null, null, null, null, true),
                          new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), "1234", random, 2, 0.734, true, 0.183),
                          new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), null, null, null, null, true, 0.25),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), "1234", random, 2, 0.734, Accuracy: 0.35),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), Timing: true, Accuracy: 0.05),
+                         new PracticePart("a", 100, 900, 5000, new BeatmapDifficulty(), Foundation: true),
                      })
             {
                 var saved = PracticePart.Decode(part.Encode());
-                Assert.That((saved.Chosen, saved.Random, saved.CountIn, saved.Predicted, saved.Timing, saved.UsualNotBest),
-                    Is.EqualTo((part.Chosen, part.Random, part.CountIn, part.Predicted, part.Timing, part.UsualNotBest)));
+                Assert.That((saved.Chosen, saved.Random, saved.CountIn, saved.Predicted, saved.Timing, saved.UsualNotBest, saved.Foundation, saved.Accuracy),
+                    Is.EqualTo((part.Chosen, part.Random, part.CountIn, part.Predicted, part.Timing, part.UsualNotBest, part.Foundation, part.Accuracy)));
             }
         }
 

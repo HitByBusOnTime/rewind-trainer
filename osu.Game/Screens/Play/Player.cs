@@ -577,7 +577,7 @@ namespace osu.Game.Screens.Play
                     }),
                     skipOutroOverlay = new SkipOverlay(GameplayState.Storyboard.LatestEventTime ?? 0)
                     {
-                        RequestSkip = () => progressToResults(false),
+                        RequestSkip = () => progressToResults(false, true),
                         Alpha = 0
                     },
                     DrawableRuleset.ResumeOverlay?.CreateProxy() ?? new Container(),
@@ -971,7 +971,8 @@ namespace osu.Game.Screens.Play
         /// A final display will only occur once all work is completed in <see cref="PrepareScoreForResultsAsync"/>. This means that even after calling this method, the results screen will never be shown until <see cref="JudgementProcessor.HasCompleted">ScoreProcessor.HasCompleted</see> becomes <see langword="true"/>.
         /// </remarks>
         /// <param name="withDelay">Whether a minimum delay (<see cref="RESULTS_DISPLAY_DELAY"/>) should be added before the screen is displayed.</param>
-        private void progressToResults(bool withDelay)
+        /// <param name="skippedOutro">Rewind Trainer: whether the player skipped what comes after the map, which is the end of it too.</param>
+        private void progressToResults(bool withDelay, bool skippedOutro = false)
         {
             if (!Configuration.ShowResults)
                 return;
@@ -985,6 +986,10 @@ namespace osu.Game.Screens.Play
             ValidForResume = false;
 
             double delay = withDelay ? RESULTS_DISPLAY_DELAY : 0;
+
+            // Rewind Trainer: at the end of the map it starts again instead. Leaving still shows the results.
+            bool playedAgain = (withDelay || skippedOutro) && Configuration.AllowRestart && PrepareLoaderForRestart != null && !DrawableRuleset.HasReplayLoaded.Value
+                               && GameplayState.Mods.Any(m => m.Acronym == ModContinuousPlay.ACRONYM);
 
             resultsDisplayDelegate?.Cancel();
             resultsDisplayDelegate = new ScheduledDelegate(() =>
@@ -1001,6 +1006,17 @@ namespace osu.Game.Screens.Play
                     return;
 
                 resultsDisplayDelegate?.Cancel();
+
+                if (playedAgain)
+                {
+                    if (this.IsCurrentScreen())
+                    {
+                        Logger.Log("[continuous play] again");
+                        Restart(true);
+                    }
+
+                    return;
+                }
 
                 if (prepareScoreForDisplayTask.GetResultSafely() == null)
                 {

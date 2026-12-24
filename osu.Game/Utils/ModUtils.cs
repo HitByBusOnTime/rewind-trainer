@@ -134,8 +134,19 @@ namespace osu.Game.Utils
             if (!CheckCompatibleSet(mods, out invalidMods))
                 return false;
 
+            if (!checkValid(mods, m => HasRequiredMod(m, mods), out invalidMods))
+                return false;
+
             return checkValid(mods, m => m.HasImplementation, out invalidMods);
         }
+
+        /// <summary>
+        /// Rewind Trainer: whether a mod that only does something together with others (<see cref="Mod.RequiredMods"/>) has one of them.
+        /// </summary>
+        /// <param name="mod">The mod.</param>
+        /// <param name="selection">The mods it's used with.</param>
+        public static bool HasRequiredMod(Mod mod, IEnumerable<Mod> selection)
+            => mod.RequiredMods.Length == 0 || selection.Any(m => mod.RequiredMods.Any(t => t.IsInstanceOfType(m)));
 
         /// <summary>
         /// Checks whether the given combination of mods may be set as the <see cref="MultiplayerPlaylistItem.RequiredMods">required mods</see> of a multiplayer playlist item.

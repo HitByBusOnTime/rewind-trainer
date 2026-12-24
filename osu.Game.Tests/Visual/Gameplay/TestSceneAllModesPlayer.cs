@@ -14,6 +14,7 @@ using osu.Game.Audio;
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Database;
+using osu.Game.Graphics.Sprites;
 using osu.Game.IO;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.AllModes;
@@ -595,6 +596,56 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddUntilStep("a second on", () => Player.GameplayClockContainer.CurrentTime > drawable.TurnList[1].from + 1000);
             AddStep("stop watching", () => watch?.Cancel());
             AddAssert("the mode changed once, with no flicker back", () => shown, () => Is.EqualTo(new[] { drawable.TurnList[0].mode, drawable.TurnList[1].mode }));
+        }
+
+        /// <summary>
+        /// Where a part has to be done perfectly, the mode's name says so, also if the mode plays already (2026-12-24: "when it switches to a SS part in the practice map to show like
+        /// mania SS part for all the mods for exemple 6 K SS or some shit").
+        /// </summary>
+        [Test]
+        public void TestTheNameSaysWhereAnSSIsNeeded()
+        {
+            string? shown() => Player.ChildrenOfType<OsuSpriteText>().FirstOrDefault(t => t.Alpha > 0 && t.Font.Size == 64)?.Text.ToString();
+            var said = new List<string?>();
+
+            AddStep("osu! twice, then mania, of which the second and third need an SS", () =>
+            {
+                startPaused = false;
+                ownMap = ruleset =>
+                {
+                    using var reader = new LineBufferedReader(TestResources.OpenResource("Soleily - Renatus (Gamu) [Insane].osu"));
+                    var map = osu.Game.Beatmaps.Formats.Decoder.GetDecoder<Beatmap>(reader).Decode(reader);
+                    double[] starts = map.HitObjects.Select(o => o.StartTime).ToArray();
+
+                    var sources = new[] { (mode: 0, ss: false), (mode: 0, ss: true), (mode: 3, ss: true), (mode: 3, ss: false) }.Select((p, i) =>
+                    {
+                        var modeRuleset = PracticeMapBuilderTest.RulesetFor(p.mode);
+                        var spot = new PracticeSpots.Spot("a", starts[40 + i * 60], starts[40 + i * 60 + 8], default, Foundation: p.ss);
+                        return (new PracticeMapBuilder.Source(spot, new FlatWorkingBeatmap(map).GetPlayableBeatmap(modeRuleset.RulesetInfo)), modeRuleset.RulesetInfo);
+                    }).ToList();
+
+                    return PracticeMapBuilder.BuildAllModes(sources, ruleset).beatmap;
+                };
+                said.Clear();
+            });
+            AddStep("load the player", () => LoadPlayer(new Mod[] { new AllModesModRewindOverloadOnMiss() }));
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            // Nobody plays, and it would go back for every note.
+            AddStep("no rewinds", () => drawable.HasReplayLoaded.Value = true);
+            AddAssert("four turns", () => drawable.TurnList.Select(t => t.mode), () => Is.EqualTo(new[] { 0, 0, 1, 1 }));
+
+            for (int i = 1; i < 4; i++)
+            {
+                int turn = i;
+                AddStep($"just before turn {turn + 1}", () => Player.GameplayClockContainer.Seek(drawable.TurnList[turn].from - 200));
+                AddUntilStep("the song stops", () => !Player.GameplayClockContainer.IsRunning && shown() != null);
+                AddStep("what it says", () => said.Add(shown()));
+                AddUntilStep("and plays on", () => Player.GameplayClockContainer.IsRunning && shown() == null);
+            }
+
+            string[] names = null!;
+            AddStep("the modes' names", () => names = DrawableAllModesRuleset.NamesOf(Player.GameplayState.Beatmap).ToArray());
+            AddAssert("the name with SS where it's needed", () => said, () => Is.EqualTo(new[] { $"{names[0]} SS", $"{names[1]} SS", names[1] }));
         }
 
         [Test]

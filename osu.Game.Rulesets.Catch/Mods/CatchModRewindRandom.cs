@@ -1,0 +1,230 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using osu.Game.Beatmaps;
+using osu.Game.Rulesets.Catch.Beatmaps;
+using osu.Game.Rulesets.Catch.Objects;
+using osu.Game.Rulesets.Catch.UI;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.UI;
+using osuTK;
+
+namespace osu.Game.Rulesets.Catch.Mods
+{
+    /// <summary>
+    /// The fruits that are played again fall somewhere else, as far from each other as before but on the other side for some.
+    /// </summary>
+    public class CatchModRewindRandom : ModRewindRandom
+    {
+        /// <summary>
+        /// How many layouts are looked at for the best one. With few fruits there are only a few, and always taking the very best would soon make it the same two over and over.
+        /// </summary>
+        private const int attempts = 8;
+
+        private readonly Random random = new Random();
+
+        /// <summary>
+        /// Fruits that were moved, as the map has them: every layout is made from that.
+        /// </summary>
+        private readonly Dictionary<CatchHitObject, (Note note, float[] nested, PathControlPoint[] points)> inTheMap = new Dictionary<CatchHitObject, (Note note, float[] nested, PathControlPoint[] points)>();
+
+        /// <summary>
+        /// The ones that are mirrored now.
+        /// </summary>
+        private readonly HashSet<CatchHitObject> mirrored = new HashSet<CatchHitObject>();
+
+        /// <summary>
+        /// A fruit or a juice stream as the map has it.
+        /// </summary>
+        /// <param name="Start">Where it starts.</param>
+        /// <param name="End">Where it ends: the same for a fruit.</param>
+        /// <param name="Left">How far left of its start it goes.</param>
+        /// <param name="Right">How far right of its start it goes.</param>
+        public record Note(float Start, float End, float Left, float Right);
+
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to)
+        {
+            // Bananas are anywhere, and missing them costs nothing.
+            var objects = beatmap.HitObjects.OfType<CatchHitObject>().Where(o => o is not BananaShower).OrderBy(o => o.StartTime).ToArray();
+            var again = objects.Where(o => o.StartTime >= from && o.StartTime <= to).ToArray();
+
+            if (again.Length == 0)
+                return null;
+
+            var next = objects.FirstOrDefault(o => o.StartTime > to && SamePart(beatmap, o.StartTime, to));
+            var before = again.Select(o => (x: o.EffectiveX, mirrored: mirrored.Contains(o))).ToArray();
+
+            var places = Find(again.Select(asInTheMap).ToArray(), before.Select(b => b.x).ToArray(), next == null ? null : (asInTheMap(next), next.EffectiveX),
+                Catcher.CalculateCatchWidth(beatmap.Difficulty), random);
+
+            for (int i = 0; i < again.Length; i++)
+                move(again[i], places[i].start, places[i].mirrored);
+
+            // What needs a hyperdash is something else now.
+            CatchBeatmapProcessor.InitialiseHyperDash(beatmap);
+
+            return new NotesMoved(again[0]);
+        }
+
+        /// <summary>
+        /// Finds other places for fruits that follow each other.
+        /// </summary>
+        /// <param name="notes">The fruits and juice streams, as the map has them.</param>
+        /// <param name="last">Where they are now.</param>
+        /// <param name="next">The one that comes after them and stays where it is: where the map has it, and where it is now.</param>
+        /// <param name="width">How wide the catcher is.</param>
+        /// <param name="random">What picks the places.</param>
+        /// <returns>Where each one starts, and whether it's mirrored.</returns>
+        public static (float start, bool mirrored)[] Find(IReadOnlyList<Note> notes, IReadOnlyList<float> last, (Note note, float start)? next, float width, Random random)
+        {
+            (float start, bool mirrored)[]? best = null;
+            double least = double.PositiveInfinity;
+
+            for (int i = 0; i < attempts; i++)
+            {
+                var places = new (float start, bool mirrored)[notes.Count];
+                double cost = 0;
+
+                // Where the fruit being placed ends, and which way round the jump out of it goes.
+                bool other = random.Next(2) == 0;
+                float end;
+
+                if (next is var (after, start))
+                {
+                    float way = after.Start - notes[^1].End;
+
+                    // After a big jump there's often no room on the other side, and then the one that was missed would be in the same place every time. So that jump, the only one, can be up to
+                    // half as far again or half as far.
+                    if (random.Next(2) == 0)
+                    {
+                        float changed = Math.Min(width, Math.Abs(way) / 2) * (0.5f + 0.5f * (float)random.NextDouble());
+                        way += random.Next(2) == 0 ? changed : -changed;
+
+                        // Only if it's worth it.
+                        cost += changed / width / 2;
+                    }
+
+                    if (outside(start - turned(way, other)) > outside(start - turned(way, !other)))
+                        other = !other;
+
+                    end = keptIn(start - turned(way, other));
+                }
+                else
+                    end = (float)random.NextDouble() * CatchPlayfield.WIDTH;
+
+                for (int n = notes.Count - 1; n >= 0; n--)
+                {
+                    var note = notes[n];
+                    float? way = n > 0 ? note.Start - notes[n - 1].End : null;
+
+                    // How far out of the playfield it goes, or the one before it.
+                    float outsideIf(bool m)
+                    {
+                        float at = end - turned(note.End - note.Start, m);
+                        return Math.Max(Math.Max(outside(at - (m ? note.Right : note.Left)), outside(at + (m ? note.Left : note.Right))), way is float w ? outside(at - turned(w, m)) : 0);
+                    }
+
+                    if (random.Next(2) == 0)
+                        other = !other;
+
+                    if (outsideIf(other) > outsideIf(!other))
+                        other = !other;
+
+                    cost += outsideIf(other) / width;
+
+                    // What doesn't fit either way is moved until it does, or as far as it goes for a juice stream as wide as that.
+                    float left = other ? note.Right : note.Left, right = other ? note.Left : note.Right;
+                    float at = Math.Max(left, Math.Min(CatchPlayfield.WIDTH - right, end - turned(note.End - note.Start, other)));
+
+                    places[n] = (at, other);
+                    cost += Math.Max(0, 1 - Math.Abs(at - last[n]) / width);
+
+                    if (way is float into)
+                        end = keptIn(at - turned(into, other));
+                }
+
+                // As many times as the map turns around.
+                cost += Math.Abs(turns(notes.Select(n => (n.Start, n.End)), next?.note.Start)
+                                 - turns(notes.Select((n, j) => (places[j].start, places[j].start + turned(n.End - n.Start, places[j].mirrored))), next?.start)) / 2.0;
+
+                if (cost < least)
+                    (least, best) = (cost, places);
+            }
+
+            return best!;
+
+            static float turned(float way, bool mirrored) => mirrored ? -way : way;
+            static float keptIn(float x) => Math.Clamp(x, 0, CatchPlayfield.WIDTH);
+            static float outside(float x) => Math.Abs(x - keptIn(x)) is var by and > 0.01f ? by : 0;
+        }
+
+        private static int turns(IEnumerable<(float start, float end)> notes, float? next)
+        {
+            int count = 0, direction = 0;
+            float? at = null;
+
+            foreach (float x in notes.SelectMany(n => new[] { n.start, n.end }).Concat(next is float last ? new[] { last } : Array.Empty<float>()))
+            {
+                int way = at is float before && Math.Abs(x - before) > 0.5f ? Math.Sign(x - before) : 0;
+
+                if (way != 0)
+                {
+                    if (direction == -way)
+                        count++;
+
+                    direction = way;
+                }
+
+                at = x;
+            }
+
+            return count;
+        }
+
+        private void move(CatchHitObject note, float start, bool mirror)
+        {
+            var (original, nestedInMap, points) = inTheMap[note];
+
+            if (mirror)
+                mirrored.Add(note);
+            else
+                mirrored.Remove(note);
+
+            float now(float x) => start + (x - original.Start) * (mirror ? -1 : 1);
+
+            if (note is JuiceStream stream)
+            {
+                stream.Path = new SliderPath(points.Select(p => new PathControlPoint(new Vector2(mirror ? -p.Position.X : p.Position.X, p.Position.Y), p.Type)).ToArray(), stream.Path.ExpectedDistance.Value ?? stream.Path.Distance);
+
+                for (int i = 0; i < nestedInMap.Length; i++)
+                    put((CatchHitObject)stream.NestedHitObjects[i], now(nestedInMap[i]));
+            }
+
+            put(note, start);
+        }
+
+        private static void put(CatchHitObject note, float x)
+        {
+            note.XOffset = 0;
+            note.OriginalX = x;
+        }
+
+        private Note asInTheMap(CatchHitObject note)
+        {
+            if (inTheMap.TryGetValue(note, out var known))
+                return known.note;
+
+            float start = note.EffectiveX;
+            float[] nested = note.NestedHitObjects.OfType<CatchHitObject>().Select(n => n.EffectiveX).ToArray();
+            var points = (note as JuiceStream)?.Path.ControlPoints.Select(p => new PathControlPoint(p.Position, p.Type)).ToArray() ?? Array.Empty<PathControlPoint>();
+
+            var original = new Note(start, nested.Length > 0 ? nested[^1] : start, start - nested.Append(start).Min(), nested.Append(start).Max() - start);
+            inTheMap[note] = (original, nested, points);
+            return original;
+        }
+    }
+}

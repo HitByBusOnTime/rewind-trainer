@@ -192,6 +192,7 @@ namespace osu.Game.Rulesets.Osu
                         new OsuModRewindOnNotSS(),
                         new OsuModRewindOverloadOnMiss(),
                         new OsuModRewindOverloadOnNotSS(),
+                        new OsuModRewindRandom(),
                     };
 
                 case ModType.DifficultyIncrease:
@@ -246,6 +247,7 @@ namespace osu.Game.Rulesets.Osu
                         new OsuModDepth(),
                         new OsuModBloom(),
                         new OsuModOverlapColours(),
+                        new ModContinuousPlay(),
                     };
 
                 case ModType.System:

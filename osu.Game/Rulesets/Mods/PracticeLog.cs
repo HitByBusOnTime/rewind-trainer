@@ -103,6 +103,11 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private readonly double[] starts;
 
+        /// <summary>
+        /// The parts of a Practice map something was missed in, and not only hit less well than it had to be.
+        /// </summary>
+        private readonly HashSet<PracticePart> partsMissed = new HashSet<PracticePart>();
+
         private double tryFrom = double.NegativeInfinity;
 
         /// <summary>
@@ -110,6 +115,11 @@ namespace osu.Game.Rulesets.Mods
         /// A miss has its cause after those, when the ruleset can tell it (<see cref="UI.MissCauses"/>).
         /// </summary>
         private readonly List<object?[]> firstTryResults = new List<object?[]>();
+
+        /// <summary>
+        /// Where there's no timing (catch), how far off each first try was that was hit: when, and how far from the middle, as a share of how far it can be.
+        /// </summary>
+        private readonly List<double[]> firstTryOffs = new List<double[]>();
 
         public PracticeLog(Storage storage, IBeatmap beatmap, Ruleset ruleset, IEnumerable<Mod> mods, bool speedsUp = false, int? notesBetweenMisses = null)
         {
@@ -124,7 +134,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 21,
+                v = 22,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -142,7 +152,7 @@ namespace osu.Game.Rulesets.Mods
                 // How many notes there should be between misses.
                 between = notesBetweenMisses,
                 // Where each part of a map made of other maps comes from, so what happens counts there too.
-                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
+                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
             });
         }
 
@@ -176,7 +186,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="speed">The speed it was played at.</param>
         /// <param name="repeating">Whether a spot is being repeated.</param>
         /// <param name="cause">Why it was missed, if it was and that's known (<see cref="UI.MissCauses"/>).</param>
-        public bool Tried(JudgementResult result, double speed, bool repeating, string? cause = null)
+        /// <param name="offBy">How far off it was hit (<see cref="UI.MissCauses.OffBy"/>).</param>
+        public bool Tried(JudgementResult result, double speed, bool repeating, string? cause = null, double? offBy = null)
         {
             var hitObject = result.HitObject;
 
@@ -198,6 +209,8 @@ namespace osu.Game.Rulesets.Mods
 
                 if (timed)
                     part.Offsets.Add(result.TimeOffset / speed);
+                else if (offBy is double off)
+                    firstTryOffs.Add(new[] { round(hitObject.StartTime), Math.Round(off, 3) });
 
                 // Notes and the ends of held ones, not ticks or bonuses. Only a miss has a cause, so hits stay as short as they were.
                 if (result.Judgement.MaxResult.IsBasic())
@@ -243,8 +256,9 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="mark">For a miss by aim, where the cursor was: its kind and how far off, in radii, along the way to the note and to the side
         /// (2026-12-21: to find out from more plays which kinds slowing down fixes); for a slider in follow-circle radii, the way being the ball's.
         /// For a wrong key in mania, the column pressed less the note's.</param>
+        /// <param name="stricter">Whether it was hit well enough for anywhere but this part of a Practice map (<see cref="PracticePart.Foundation"/>, <see cref="PracticePart.Accuracy"/>).</param>
         public void Rewound(double from, double missed, double to, double speed, bool first, double? halfClean, bool repeating, bool onlyFirstNote = false, int? aim = null, string? cause = null,
-                            bool rule = false, UI.MissMark? mark = null)
+                            bool rule = false, UI.MissMark? mark = null, bool stricter = false)
         {
             // Raw facts only. What they say about how much time the player needs is worked out from this file afterwards, so that can change without changing the game.
             int hit = starts.Count(s => s >= tryFrom && s < missed);
@@ -254,6 +268,12 @@ namespace osu.Game.Rulesets.Mods
             int run = starts.Count(s => s >= to && s < missed);
 
             rewinds++;
+
+            if (foundationAt(missed) is PracticePart foundation)
+                foundations[foundation] = foundations.GetValueOrDefault(foundation) + 1;
+
+            if (!stricter && beatmap.PracticeParts.PartAt(missed) is PracticePart missedIn)
+                partsMissed.Add(missedIn);
 
             if (first && !onlyFirstNote && !ended)
                 missedAtFirst.Add(missed);
@@ -265,13 +285,20 @@ namespace osu.Game.Rulesets.Mods
             }
 
             // What's practised after the map isn't part of the play, so it has names of its own.
-            write(new { t = ended ? "backRewind" : "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), run, aim, speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating, onlyFirstNote, hold = roundOrNull(Hold), cause,
+            writeAt(missed, new { t = ended ? "backRewind" : "rewind", id, real = round(seconds), from = round(from), missed = round(missed), to = round(to), run, aim, speed, first, tried = firstTries, hit, gap = round(gap), halfClean = percent(halfClean), repeating, onlyFirstNote, hold = roundOrNull(Hold), cause,
                 rule = rule ? true : (bool?)null, aimKind = mark?.Aim?.Kind, aimAlong = mark?.Aim is { } a ? Math.Round(a.Along, 2) : (double?)null,
                 aimSide = mark?.Aim is { } s ? Math.Round(s.Sideways, 2) : (double?)null, aimSlider = mark?.Slider == true ? true : (bool?)null, wrongBy = mark?.WrongBy, offBy = mark?.OffBy is double off ? Math.Round(off) : (double?)null,
                 cursorCame = mark?.CursorCame is double came && double.IsFinite(came) ? Math.Round(came) : (double?)null, leftLate = mark?.LeftLate is double late ? Math.Round(late) : (double?)null, says = mark?.Says, times = mark?.Times,
                 // The rewind can be for the other note of two.
-                marked = mark?.NoteTime is double on && Math.Abs(on - missed) >= 1 ? round(on) : (double?)null });
+                marked = mark?.NoteTime is double on && Math.Abs(on - missed) >= 1 ? round(on) : (double?)null }, first, stricter);
         }
+
+        /// <summary>
+        /// The notes from one time to another are somewhere else for the next try (<see cref="ModRewindRandom"/>), so whether that teaches more than trying them again where they were can be told
+        /// from the record (2026-12-24: "make it so it gets data from random rewind mod").
+        /// </summary>
+        public void Moved(double from, double to)
+            => writeAt(from, new { t = "moved", id, real = round(seconds), from = round(from), to = round(to), notes = starts.Count(s => s >= from && s <= to) });
 
         /// <summary>
         /// Something went wrong without missing a note, and the map played on (see <see cref="Slips"/>). It counts as a miss for how the notes went.
@@ -293,7 +320,7 @@ namespace osu.Game.Rulesets.Mods
                 partAt(missed).Missed++;
             }
 
-            write(new { t = ended ? "backSlip" : "slip", id, real = round(seconds), from = round(from), missed = round(missed), speed, first, tried = firstTries, repeating, cause, rule = rule ? true : (bool?)null });
+            writeAt(missed, new { t = ended ? "backSlip" : "slip", id, real = round(seconds), from = round(from), missed = round(missed), speed, first, tried = firstTries, repeating, cause, rule = rule ? true : (bool?)null }, first);
         }
 
         /// <summary>
@@ -347,7 +374,7 @@ namespace osu.Game.Rulesets.Mods
             var notes = starts.Where(s => s >= start && s < end).ToList();
             double? tightest = notes.Count < 2 ? null : notes.Zip(notes.Skip(1), (a, b) => b - a).Min();
 
-            write(new
+            writeAt(start, new
             {
                 t = "section",
                 id,
@@ -368,7 +395,7 @@ namespace osu.Game.Rulesets.Mods
         /// A spot is left early. It counts as still to be learnt until <see cref="DoneComingBack"/> says otherwise, or a later play gets past it.
         /// </summary>
         public void Left(double start, double end)
-            => write(new { t = "left", id, real = round(seconds), start = round(start), end = round(end) });
+            => writeAt(start, new { t = "left", id, real = round(seconds), start = round(start), end = round(end) });
 
         /// <summary>
         /// After the map, a spot that was left early is played again.
@@ -376,14 +403,14 @@ namespace osu.Game.Rulesets.Mods
         public void CameBack(double start, double end, double nextSpeed, double? halfClean, double fullSpeed)
         {
             tryFrom = start;
-            write(new { t = "back", id, real = round(seconds), start = round(start), end = round(end), next = nextSpeed, halfClean = percent(halfClean), full = fullSpeed });
+            writeAt(start, new { t = "back", id, real = round(seconds), start = round(start), end = round(end), next = nextSpeed, halfClean = percent(halfClean), full = fullSpeed });
         }
 
         /// <summary>
         /// That's enough of a spot that was come back to.
         /// </summary>
         public void DoneComingBack(double start, double end, bool learnt)
-            => write(new { t = "backDone", id, real = round(seconds), start = round(start), end = round(end), learnt });
+            => writeAt(start, new { t = "backDone", id, real = round(seconds), start = round(start), end = round(end), learnt });
 
         /// <summary>
         /// A clean pass at a spot being repeated. The next speed is null once it's learnt and the map goes on.
@@ -399,7 +426,7 @@ namespace osu.Game.Rulesets.Mods
         public void Passed(double from, double? to, double speed, double? nextSpeed, double? halfClean, int inARow, int? needed, double? chance)
         {
             tryFrom = to ?? from;
-            write(new { t = ended ? "backClean" : "clean", id, real = round(seconds), from = round(from), to = to == null ? (double?)null : round(to.Value), speed, next = nextSpeed, halfClean = percent(halfClean), inARow, needed, chance = percent(chance) });
+            writeAt(from, new { t = ended ? "backClean" : "clean", id, real = round(seconds), from = round(from), to = to == null ? (double?)null : round(to.Value), speed, next = nextSpeed, halfClean = percent(halfClean), inARow, needed, chance = percent(chance) });
         }
 
         /// <param name="finished">Whether the map was played to its end.</param>
@@ -418,7 +445,7 @@ namespace osu.Game.Rulesets.Mods
 
             ended = true;
 
-            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, update = update ? true : (bool?)null, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), usualSpeed = percent(usualSpeed), predictedMisses = roundOrNull(predictedMisses), misses, maps = maps?.Select(m => new { m.map, topSpeed = percent(m.speed), between = m.notesBetweenMisses }), hold = roundOrNull(Hold), parts = parts.Select(p => describe(p.Key, p.Value)) });
+            write(new { t = "end", id, real = round(seconds), rewinds, tried = firstTries, firstMisses, reached = tried.Count == 0 ? (double?)null : round(furthest), finished, foundations = foundationsReached(finished), update = update ? true : (bool?)null, mapSpeed = percent(mapSpeed), topSpeed = percent(topSpeed), usualSpeed = percent(usualSpeed), predictedMisses = roundOrNull(predictedMisses), misses, maps = maps?.Select(m => new { m.map, topSpeed = percent(m.speed), between = m.notesBetweenMisses }), hold = roundOrNull(Hold), parts = parts.Select(p => describe(p.Key, p.Value)) });
 
             write(new
             {
@@ -428,6 +455,7 @@ namespace osu.Game.Rulesets.Mods
                 // When each note starts and ends, so what's around a try can be told: a held one, a pause, the rhythm changing.
                 objects = beatmap.HitObjects.Select(h => new[] { round(h.StartTime), round(h.GetEndTime()) }),
                 tries = firstTryResults,
+                off = firstTryOffs.Count == 0 ? null : firstTryOffs,
             }, NOTES_FILENAME);
         }
 
@@ -494,6 +522,60 @@ namespace osu.Game.Rulesets.Mods
                 notes = lead.Notes.Select(n => new[] { Math.Round(n.note.StartTime, 1), Math.Round(n.offBy, 1) }),
                 way = way.Count == 0 ? null : way,
             }, LEAD_FILENAME);
+        }
+
+        /// <summary>
+        /// In a line about a place where only perfect was good enough (<see cref="PracticePart.Foundation"/>): it's not for what's learnt about the player from their misses.
+        /// </summary>
+        public const string FOR_SS = "\"forSS\":true";
+
+        /// <summary>
+        /// Whether the foundations in the map have to be done perfectly. That's only so where what's too hard gets slower.
+        /// </summary>
+        public bool NeedsSS { get; init; }
+
+        /// <summary>
+        /// How many times each foundation went back.
+        /// </summary>
+        private readonly Dictionary<PracticePart, int> foundations = new Dictionary<PracticePart, int>();
+
+        private PracticePart? foundationAt(double time) => NeedsSS && beatmap.PracticeParts.PartAt(time) is { Foundation: true } part ? part : null;
+
+        /// <summary>
+        /// The foundations that were played, for <see cref="PracticeSpots.Foundations"/>: whether they were done to the end, and how many times they went back until then.
+        /// </summary>
+        private object[]? foundationsReached(bool finished)
+        {
+            if (!NeedsSS)
+                return null;
+
+            var reached = beatmap.PracticeParts.Where(p => p.Foundation && furthest >= p.At - 1).ToList();
+
+            return reached.Count == 0 ? null : reached.Select(p => (object)new
+            {
+                map = p.Map, start = p.Start, end = p.End, rewinds = foundations.GetValueOrDefault(p),
+                // Something after it was tried, so it was over.
+                done = furthest > p.End + p.Shift + 1 || finished,
+            }).ToArray();
+        }
+
+        /// <param name="place">Where it's about.</param>
+        /// <param name="line">What to write.</param>
+        /// <param name="missed">Whether a note was missed at its first try, which says as much there as anywhere.</param>
+        /// <param name="stricter">For a miss, whether it's only one because the part is stricter than others. What isn't about one miss is, as long as nothing else was missed there.</param>
+        private void writeAt(double place, object line, bool missed = false, bool? stricter = null)
+        {
+            bool onlyAccuracy = beatmap.PracticeParts.PartAt(place) is { Accuracy: not null } part && (stricter ?? !partsMissed.Contains(part));
+
+            if (missed || (foundationAt(place) == null && !onlyAccuracy))
+            {
+                write(line);
+                return;
+            }
+
+            var marked = JObject.FromObject(line);
+            marked["forSS"] = true;
+            write(marked);
         }
 
         private void write(object? line, string file = FILENAME)

@@ -7,11 +7,13 @@ using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using osu.Framework.Graphics.Containers;
 using osu.Framework.Logging;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
 using osu.Game.Configuration;
+using osu.Game.Graphics.Sprites;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Osu.Mods;
@@ -19,6 +21,7 @@ using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Rulesets.Osu.Scoring;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.UI;
+using osu.Game.Screens.Play;
 using osu.Game.Tests.Visual;
 using osuTK;
 using osuTK.Input;
@@ -228,6 +231,168 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             JArray late = null!;
             AddUntilStep("its first try was recorded", () => (late = firstTryAt(late_circle)) != null);
             AddAssert("recorded as hit", () => (int)late[2]!, () => Is.Zero);
+        }
+
+        /// <summary>
+        /// In a foundation only an SS will do with Rewind Overload, whichever part it is: it says so where it begins, and that the hit wasn't perfect where it goes back
+        /// (2026-12-24: "make it so it needs to be done SS", "visual inticators for SS that say not pressed perfectly or something", "just to be a small pause and to be writhen just SS").
+        /// </summary>
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void TestAFoundationNeedsAnSS(bool slowsDown, bool first)
+        {
+            var said = new List<string>();
+            var signs = new List<(bool running, double at)>();
+            bool lateInIt = slowsDown && first;
+
+            AddStep($"a map whose {(first ? "first" : "second")} part is a foundation", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(PracticeLog.NOTES_FILENAME);
+                said.Clear();
+                signs.Clear();
+
+                var easy = new BeatmapDifficulty { OverallDifficulty = 0 };
+                parts = new[] { new PracticePart("one", 11000, 12500, 1000, easy, Foundation: first), new PracticePart("two", 53800, 55300, 3800, easy, Foundation: !first) };
+            });
+
+            createPlay(slowsDown ? new OsuModRewindOverloadOnMiss { SpeedUpEasyParts = { Value = false } } : new OsuModRewindOnMiss(),
+                Enumerable.Range(0, 6).Select(i => 1000 + i * 300d).Concat(Enumerable.Range(0, 6).Select(i => 3800 + i * 300d)).ToArray());
+
+            ScheduledDelegate? watcher = null;
+            AddStep("watch what it says", () =>
+            {
+                var watched = Player;
+                watcher = Scheduler.AddDelayed(() =>
+                {
+                    if (Player != watched || !watched.IsLoaded)
+                        return;
+
+                    said.AddRange(wordsOfMarks(watched).Except(said).ToList());
+
+                    if (watched.ChildrenOfType<FoundationSign>().Any(s => s.IsShown))
+                        signs.Add((watched.GameplayClockContainer.IsRunning, watched.GameplayClockContainer.CurrentTime));
+                }, 0, true);
+            });
+
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddStep("stop watching", () => watcher?.Cancel());
+            AddAssert("hit late, not a 300", () => lateResults.Count(notBest), () => Is.GreaterThan(0));
+
+            if (!lateInIt)
+                AddAssert("never rewound for a hit", () => rewoundForNotBest(), () => Is.Zero);
+            else
+            {
+                AddAssert("rewound for every such hit", () => rewoundForNotBest(late_circle), () => Is.EqualTo(lateResults.Count(notBest)));
+                AddAssert("says it wasn't perfect", () => said, () => Has.Some.StartsWith("not perfect, too late"));
+
+                JObject rewind = null!;
+                AddUntilStep("the rewind was recorded", () => (rewind = readRecord()?.FirstOrDefault(l => (string?)l["t"] == "rewind" && (double?)l["missed"] == late_circle)!) != null);
+                AddAssert("as one that says nothing about misses", () => ((bool?)rewind["forSS"], (bool?)rewind["first"]), () => Is.EqualTo(((bool?)true, (bool?)false)));
+
+                JArray late = null!;
+                AddUntilStep("its first try was recorded", () => (late = firstTryAt(late_circle)) != null);
+                AddAssert("as hit", () => (int)late[2]!, () => Is.EqualTo(notBest(lateResults[0]) ? 0 : 1));
+                AddAssert("nor does it teach the next play", () => PracticeHistory.AllLines(LocalStorage).Any(l => l.Contains("\"forSS\"", StringComparison.Ordinal)), () => Is.False);
+            }
+
+            if (!slowsDown)
+            {
+                AddAssert("nothing is said", () => signs, () => Is.Empty);
+                return;
+            }
+
+            AddAssert("says SS", () => signs, () => Is.Not.Empty);
+
+            if (first)
+                AddAssert("from the start, before the first note", () => signs[0].at, () => Is.LessThan(1000));
+            else
+            {
+                AddAssert("in a pause between the parts", () => signs.Where(s => !s.running).Select(s => s.at).ToList(), () => Has.Count.GreaterThan(1).And.All.InRange(2500, 3800));
+                AddAssert("only there", () => signs.Select(s => s.at), () => Has.None.LessThan(2500));
+            }
+
+            JToken? foundation = null;
+            AddUntilStep("the record says how it went", () => (foundation = readRecord()?.LastOrDefault(l => (string?)l["t"] == "end")?["foundations"]?.Single()) != null);
+            AddAssert("done", () => (bool)foundation!["done"]!, () => Is.True);
+            AddAssert("and how many times it went back", () => (int)foundation!["rewinds"]!, () => lateInIt ? Is.GreaterThan(0) : Is.GreaterThanOrEqualTo(0));
+        }
+
+        private static IEnumerable<string> wordsOfMarks(Player player) => player.ChildrenOfType<CompositeDrawable>().Where(d => d.GetType().Name == "MissMarkDisplay")
+                                                                                 .SelectMany(m => m.ChildrenOfType<OsuSpriteText>()).Select(t => t.Text.ToString());
+
+        /// <summary>
+        /// Where a part says how accurate it has to be played, a hit that's further off goes back as a miss does and says why. It isn't one in the record. Before its first note it says how accurate
+        /// (2026-12-24: "if you miss because it uses that for the visual indicator to say that and when a section uses this to tell at the start of it").
+        /// </summary>
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void TestAPartHasToBeAccurate(bool overload, bool first)
+        {
+            var said = new List<string>();
+            var signs = new List<(string text, double at)>();
+
+            AddStep($"a map whose {(first ? "first" : "second")} part is stricter", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(PracticeLog.NOTES_FILENAME);
+                said.Clear();
+                signs.Clear();
+
+                // A 300 is always good enough, and what isn't one (the late circle) never is.
+                var easy = new BeatmapDifficulty { OverallDifficulty = 0 };
+                parts = new[]
+                {
+                    new PracticePart("one", 11000, 12500, 1000, easy, Accuracy: first ? 0.6 : null),
+                    new PracticePart("two", 53800, 55300, 3800, easy, Accuracy: first ? null : 0.6),
+                };
+            });
+
+            createPlay(overload ? new OsuModRewindOverloadOnMiss { SpeedUpEasyParts = { Value = false } } : new OsuModRewindOnMiss(),
+                Enumerable.Range(0, 6).Select(i => 1000 + i * 300d).Concat(Enumerable.Range(0, 6).Select(i => 3800 + i * 300d)).ToArray());
+
+            ScheduledDelegate? watcher = null;
+            AddStep("watch what it says", () =>
+            {
+                var watched = Player;
+                watcher = Scheduler.AddDelayed(() =>
+                {
+                    if (Player != watched || !watched.IsLoaded)
+                        return;
+
+                    said.AddRange(wordsOfMarks(watched).Except(said).ToList());
+
+                    if (watched.ChildrenOfType<AccuracySign>().Select(s => s.Shown).FirstOrDefault(s => s != null) is string sign)
+                        signs.Add((sign, watched.GameplayClockContainer.CurrentTime));
+                }, 0, true);
+            });
+
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddStep("stop watching", () => watcher?.Cancel());
+            AddAssert("hit late", () => lateResults.Count(notBest), () => Is.GreaterThan(0));
+
+            AddAssert("says how accurate", () => signs.Select(s => s.text).Distinct(), () => Is.EqualTo(new[] { "Accuracy 60%" }));
+            AddAssert("before it begins", () => signs[0].at, () => first ? Is.LessThan(1000) : Is.InRange(1300, 3800));
+
+            if (!first)
+            {
+                AddAssert("never rewound for a hit", () => rewoundForNotBest(), () => Is.Zero);
+                return;
+            }
+
+            AddAssert("rewound for every such hit", () => rewoundForNotBest(late_circle), () => Is.EqualTo(lateResults.Count(notBest)));
+            AddAssert("says it wasn't accurate enough", () => said, () => Has.Some.StartsWith("not accurate enough, too late"));
+
+            JObject rewind = null!;
+            AddUntilStep("the rewind was recorded", () => (rewind = readRecord()?.FirstOrDefault(l => (string?)l["t"] == "rewind" && (double?)l["missed"] == late_circle)!) != null);
+            AddAssert("as one that says nothing about misses", () => !notBest(lateResults[0]) || ((bool?)rewind["forSS"] == true && (bool?)rewind["first"] == false));
+
+            JArray late = null!;
+            AddUntilStep("its first try was recorded", () => (late = firstTryAt(late_circle)) != null);
+            AddAssert("as hit", () => (int)late[2]!, () => Is.EqualTo(notBest(lateResults[0]) ? 0 : 1));
+            AddAssert("the play says how accurate", () => readRecord()?.First(l => (string?)l["t"] == "play")["parts"]?.Select(p => (double?)p["accuracy"]), () => Is.EqualTo(new double?[] { 0.6, null }));
         }
 
         /// <summary>

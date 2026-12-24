@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using osu.Game.Beatmaps.Timing;
 using osu.Game.Configuration;
 using osu.Game.Rulesets.Mania.Mods;
 using osu.Game.Rulesets.Mania.Objects;
@@ -47,6 +48,66 @@ namespace osu.Game.Tests.NonVisual
 
             Assert.That(notesBefore(objects, landing, missed), Is.EqualTo(expected));
             Assert.That(objects.First(o => o.StartTime >= landing).StartTime - landing, Is.InRange(40, 500), "time to get to the first note");
+        }
+
+        /// <summary>
+        /// "make so rewinds cant go before a spinner" (2026-12-24): not with any of the rewind mods, however many notes they go back.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestNeverBackPastASpinner(bool overload)
+        {
+            ModRewind mod = overload ? new OsuModRewindOverloadOnMiss() : new OsuModRewindOnMiss();
+            var before = circles(every(200, 10));
+            var spinner = new Spinner { StartTime = 3000, EndTime = 5000 };
+            var after = circles(every(200, 10).Select(t => t + 4200).ToArray());
+            var objects = before.Append(spinner).Concat(after).ToArray();
+
+            for (int missed = 0; missed < after.Length; missed++)
+            {
+                double landing = mod.FindLanding(objects, after[missed].StartTime, 1);
+                Assert.That(landing, Is.InRange(spinner.EndTime, after[missed].StartTime), $"note {missed + 1} after it");
+
+                if (missed >= 2)
+                    Assert.That(notesBefore(objects, landing, after[missed].StartTime), Is.GreaterThanOrEqualTo(2), "still a run-up");
+            }
+
+            foreach (double during in new[] { 3000.0, 4000.0 })
+                Assert.That(mod.FindLanding(objects, during, 1), Is.InRange(before[^1].StartTime + 1, 3000), "a missed spinner is played again, and nothing before it");
+
+            Assert.That(mod.FindLanding(objects, before[^1].StartTime, 1), Is.LessThan(before[^2].StartTime), "one that comes later doesn't matter");
+
+            // The next note right when it ends, with no room to land in between.
+            var tight = new HitObject[] { before[0], spinner, new HitCircle { StartTime = 5000 }, new HitCircle { StartTime = 5150 } };
+            Assert.That(mod.FindLanding(tight, 5000, 1), Is.EqualTo(5000));
+            Assert.That(mod.FindLanding(tight, 5150, 1), Is.EqualTo(5000));
+
+            // Notes while it's spun can't be played without it.
+            var together = new HitObject[] { before[0], spinner, new HitCircle { StartTime = 4500 } };
+            Assert.That(mod.FindLanding(together, 4500, 1), Is.InRange(before[0].StartTime + 1, 3000));
+        }
+
+        /// <summary>
+        /// "and make the rewind not rewind before a skip section" (2026-12-24): what's before a break is another section, and going back there meant sitting through the break again.
+        /// </summary>
+        [Test]
+        public void TestNeverBeforeABreak([Values(1, 2, 4)] int pastBreak)
+        {
+            var mod = new OsuModRewindOnMiss();
+            var before = circles(every(200, 10).ToArray());
+            double breakEnd = before[^1].StartTime + 10000;
+            var after = circles(every(200, 10).Select(t => t + breakEnd).ToArray());
+            var objects = before.Concat(after).ToArray();
+            var breaks = new[] { new BreakPeriod(before[^1].StartTime + 200, breakEnd) };
+
+            double land(HitObject missed) => mod.FindLanding(ModRewind.SinceLastBreak(objects, breaks, missed.StartTime), missed.StartTime, 1);
+
+            Assert.That(land(after[pastBreak - 1]), Is.InRange(breaks[0].StartTime, after[0].StartTime));
+            Assert.That(land(before[^1]), Is.EqualTo(mod.FindLanding(objects, before[^1].StartTime, 1)), "one that comes later doesn't matter");
+
+            Assert.That(ModRewind.NoBreakBetween(breaks, before[^1].StartTime, after[0].StartTime), Is.False);
+            Assert.That(ModRewind.NoBreakBetween(breaks, after[0].StartTime, before[^1].StartTime), Is.False);
+            Assert.That(ModRewind.NoBreakBetween(breaks, after[0].StartTime, after[5].StartTime), Is.True);
         }
 
         [Test]

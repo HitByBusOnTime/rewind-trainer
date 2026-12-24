@@ -74,9 +74,9 @@ namespace osu.Game.Rulesets.UI
         public virtual MissMark? MarkOfStrayPress(int lane, double time) => null;
 
         /// <summary>
-        /// For modes where notes are clicked at a place of their own: whether the last click was next to everything there is to click.
+        /// For modes where notes are clicked at a place of their own: whether the last click was for nothing. It hit nothing, and there was nothing it had to do.
         /// </summary>
-        public virtual bool ClickedOutside => false;
+        public virtual bool ClickedForNothing => false;
 
         /// <summary>
         /// Misses the note that the last click was in time for but went past. That can take a moment, to see what was wrong with it.
@@ -191,6 +191,22 @@ namespace osu.Game.Rulesets.UI
             }
 
             return 0;
+        }
+
+        /// <summary>
+        /// How far off something was that was hit, as a share of how far off it can be: 0 is as good as can be, 1 is only just hit. Null if there's no such thing, as for a spinner
+        /// (<see cref="Mods.PracticeAccuracy"/>). By default that's its timing.
+        /// </summary>
+        public virtual double? OffBy(JudgementResult result)
+        {
+            var note = result.HitObject;
+
+            if (!result.IsHit || !result.Judgement.MaxResult.IsBasic() || !HitEventExtensions.AffectsUnstableRate(note, result.Type) || HitWindowOf(note) is not (> 0 and double window))
+                return null;
+
+            // The end of a long note in mania can be further off than its windows say.
+            double missWindow = MissWindowOf(note);
+            return Math.Abs(result.TimeOffset) / (missWindow > 0 && note.MaximumJudgementOffset > missWindow ? window * note.MaximumJudgementOffset / missWindow : window);
         }
 
         /// <summary>
@@ -323,6 +339,17 @@ namespace osu.Game.Rulesets.UI
         public float? ClosingRadius { get; init; }
 
         /// <summary>
+        /// It was hit, but not as well as it had to be: where only an SS will do (2026-12-24: "make visual inticators for SS that say not pressed perfectly or something").
+        /// </summary>
+        public bool NotPerfect { get; init; }
+
+        /// <summary>
+        /// It was hit, but further off than it may be in that part of a Practice map (<see cref="Mods.PracticeAccuracy"/>, 2026-12-24: "if you miss because it uses that for the visual indicator to
+        /// say that").
+        /// </summary>
+        public bool NotAccurate { get; init; }
+
+        /// <summary>
         /// What was wrong, where the rest of the mark doesn't tell.
         /// </summary>
         public string? Reason { get; init; }
@@ -330,7 +357,9 @@ namespace osu.Game.Rulesets.UI
         /// <summary>
         /// What was wrong, in a few words.
         /// </summary>
-        public string? Says => Reason ?? (NotPressed ? "not pressed"
+        public string? Says => (NotAccurate ? "not accurate enough" : NotPerfect ? "not perfect" : null) is string hit ? wrong is string how ? $"{hit}, {how}" : hit : wrong;
+
+        private string? wrong => Reason ?? (NotPressed ? "not pressed"
             : WrongBy != null ? "wrong key"
             : Together ? "pressed together"
             : OffBy != null ? OffBy < 0 ? "too early" : "too late"

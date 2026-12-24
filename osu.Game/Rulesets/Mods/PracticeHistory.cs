@@ -37,8 +37,9 @@ namespace osu.Game.Rulesets.Mods
 
         /// <summary>
         /// Mods which don't change what there is to play: the two that only give things other colours, and No Fail. With and without them is the same map.
+        /// So is Rewind Random: it only moves notes that were tried already, and everything here is about first tries. Continuous Play only plays the map again.
         /// </summary>
-        private static readonly string[] same_play = { "CC", "OC", "NF" };
+        private static readonly string[] same_play = { "CC", "OC", "NF", ModRewindRandom.ACRONYM, ModContinuousPlay.ACRONYM };
 
         /// <summary>
         /// Everything recorded about plays of some maps, in order.
@@ -85,8 +86,12 @@ namespace osu.Game.Rulesets.Mods
                 using (var stream = storage.GetStream(PracticeLog.FILENAME, FileAccess.Read, FileMode.Open))
                 using (var reader = new StreamReader(stream))
                 {
+                    // What happened where only perfect would do says nothing about what the player misses, how fast they are or where they get stuck.
                     while (reader.ReadLine() is string line)
-                        lines.Add(line);
+                    {
+                        if (!line.Contains(PracticeLog.FOR_SS, StringComparison.Ordinal))
+                            lines.Add(line);
+                    }
                 }
             }
             catch (Exception e)

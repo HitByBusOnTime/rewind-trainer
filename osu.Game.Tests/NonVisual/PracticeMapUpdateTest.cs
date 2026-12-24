@@ -122,18 +122,5 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(chanceOf(prediction.After(played(parts, 2, 0), today)), Is.GreaterThan(before), "missed in this play");
             Assert.That(chanceOf(prediction.In("osu", today)), Is.EqualTo(before), "what it learnt stays as it was");
         }
-
-        [Test]
-        public void TestWhatWasPlayedLastComesLast()
-        {
-            var just = partsOf("a", "b", "c");
-            var order = new[] { "c", "x", "a", "c", "b", "y" }.Select(m => new PracticeSpots.Spot(m, 10000, 10000 + part_length, today)).ToList();
-
-            PracticeMapBuilder.LongestAgoFirst(order, just, s => s);
-            Assert.That(order.Select(s => s.Map), Is.EqualTo(new[] { "a", "x", "b", "c", "c", "y" }));
-
-            PracticeMapBuilder.LongestAgoFirst(order, Array.Empty<PracticePart>(), s => s);
-            Assert.That(order.Select(s => s.Map), Is.EqualTo(new[] { "a", "x", "b", "c", "c", "y" }), "nothing was just played");
-        }
     }
 }

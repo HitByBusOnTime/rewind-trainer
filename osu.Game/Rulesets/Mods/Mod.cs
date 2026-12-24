@@ -122,6 +122,12 @@ namespace osu.Game.Rulesets.Mods
         [JsonIgnore]
         public virtual Type[] IncompatibleMods => Array.Empty<Type>();
 
+        /// <summary>
+        /// Rewind Trainer: the mods this one does something with. One of them has to be selected too, and it can't be without any. Empty if it works by itself.
+        /// </summary>
+        [JsonIgnore]
+        public virtual Type[] RequiredMods => Array.Empty<Type>();
+
         private IReadOnlyDictionary<string, IBindable>? settingsBacking;
 
         /// <summary>

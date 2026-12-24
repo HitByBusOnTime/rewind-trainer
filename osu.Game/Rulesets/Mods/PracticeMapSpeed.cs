@@ -53,11 +53,14 @@ namespace osu.Game.Rulesets.Mods
 
         private int indexAt(double time) => Math.Max(0, Array.FindLastIndex(parts, p => time >= p.At - 1));
 
-        public override double Speed => maps[here].Speed;
+        public override double Speed => inPart(here, maps[here].Speed);
+
+        // Nothing else is as easy as a foundation, so following the player would play it much faster than it is. It has to be done perfectly, not fast.
+        private double inPart(int index, double speed) => parts[index].Foundation ? Math.Min(1, speed) : speed;
 
         protected override bool IsOneMap => false;
 
-        public override double SpeedFor(double time) => maps[indexAt(time)].Speed;
+        public override double SpeedFor(double time) => inPart(indexAt(time), maps[indexAt(time)].Speed);
 
         public override double PredictedMisses => maps.Distinct().Sum(m => m.PredictedMisses);
 

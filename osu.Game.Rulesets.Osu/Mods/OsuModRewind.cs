@@ -20,7 +20,7 @@ namespace osu.Game.Rulesets.Osu.Mods
     {
         public override Type[] IncompatibleMods => base.IncompatibleMods.Append(typeof(OsuModAutopilot)).ToArray();
 
-        [SettingSource("Rewind on clicks outside circles", "A click that isn't on a circle or a slider counts as a miss. Clicks for a spinner are fine.")]
+        [SettingSource("Rewind on clicks that hit nothing", "A click next to everything counts as a miss, and so does a second one on the same circle or slider. Clicks for a spinner are fine.")]
         public BindableBool RewindOnStrayPresses { get; } = new BindableBool(true);
 
         protected override bool CountStrayPresses => RewindOnStrayPresses.Value;
@@ -32,6 +32,8 @@ namespace osu.Game.Rulesets.Osu.Mods
 
         protected override bool IsFor(OsuAction action, double time, HitObject hitObject, JudgementResult? result)
             => hitObject is Spinner && time >= hitObject.StartTime - spinner_window * RealTime && time <= hitObject.GetEndTime() + spinner_window * RealTime;
+
+        protected override bool IsSpinner(HitObject hitObject) => hitObject is Spinner;
 
         // Moving the cursor and smoke are fine; only clicks could hit something.
         protected override bool IgnoreDuringRewind(OsuAction action) => action is OsuAction.LeftButton or OsuAction.RightButton;

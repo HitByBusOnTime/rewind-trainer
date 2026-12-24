@@ -51,8 +51,10 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="staysDone">Whether a long object doesn't have to be played again, so the rewind can land inside it.</param>
         /// <param name="fromPattern">Whether to go further back if a pattern starts there.</param>
         /// <param name="rest">The longest gap between notes to go back over, in the song's time (see <see cref="REST"/>). The note right before the missed one is always played.</param>
+        /// <param name="isSpinner">Which objects a rewind never goes back past (see <see cref="ModRewind.IsSpinner"/>).</param>
         public static double GetRewindTarget(IEnumerable<HitObject> objects, double missedTime, int notes, double longest, double speed, IEnumerable<double>? earlierLandings = null,
-                                             Func<HitObject, bool>? staysDone = null, bool fromPattern = true, double rest = double.PositiveInfinity)
+                                             Func<HitObject, bool>? staysDone = null, bool fromPattern = true, double rest = double.PositiveInfinity,
+                                             Func<HitObject, bool>? isSpinner = null)
         {
             var sorted = objects.OrderBy(o => o.StartTime).ToList();
 
@@ -64,6 +66,7 @@ namespace osu.Game.Rulesets.Mods
             var starts = new List<Start>();
             double latestEnd = double.NegativeInfinity;
             double latestHit = double.NegativeInfinity;
+            int? spinner = null;
 
             foreach (var hitObject in sorted)
             {
@@ -72,6 +75,9 @@ namespace osu.Game.Rulesets.Mods
 
                 if (starts.Count == 0 || hitObject.StartTime - starts[^1].Time > same_time)
                     starts.Add(new Start(hitObject.StartTime, latestEnd, latestHit));
+
+                if (isSpinner?.Invoke(hitObject) == true)
+                    spinner = starts.Count - 1;
 
                 double end = staysDone?.Invoke(hitObject) == true && hitObject.GetEndTime() <= missedStart ? hitObject.StartTime : hitObject.GetEndTime();
 
@@ -84,10 +90,13 @@ namespace osu.Game.Rulesets.Mods
             if (missed < 0)
                 return missedTime - least_count_in * speed;
 
+            // The first note after a spinner, or the spinner if that's what was missed. Notes that start while it's still spun can't be played without it.
+            int earliestStart = spinner is not int last ? 0 : Enumerable.Range(last + 1, missed - last).Where(i => starts[i].LatestEnd <= starts[i].Time).DefaultIfEmpty(last).First();
+
             // As many notes as asked for and as fit, but one at least.
             int first = missed;
 
-            while (first > 0 && missed - first < Math.Max(1, notes) && (first == missed || (missedStart - starts[first - 1].Time <= longest && gapBefore(first) < rest && gapBefore(missed) < rest)))
+            while (first > earliestStart && missed - first < Math.Max(1, notes) && (first == missed || (missedStart - starts[first - 1].Time <= longest && gapBefore(first) < rest && gapBefore(missed) < rest)))
                 first--;
 
             double usualGap = median(Enumerable.Range(Math.Max(1, first), missed - Math.Max(1, first) + 1).Select(gapBefore));
@@ -95,7 +104,7 @@ namespace osu.Game.Rulesets.Mods
             int? found = null;
 
             // A little further back if the pattern starts there.
-            for (int i = first; fromPattern && i >= 0 && missed - i <= notes * 2 && (i == first || missedStart - starts[i].Time <= longest); i--)
+            for (int i = first; fromPattern && i >= earliestStart && missed - i <= notes * 2 && (i == first || missedStart - starts[i].Time <= longest); i--)
             {
                 if (!canLandBefore(i) || (i > 0 && gapBefore(i) < usualGap * longer_gap))
                     continue;
@@ -105,20 +114,20 @@ namespace osu.Game.Rulesets.Mods
             }
 
             // Otherwise the shortest run-up there is. The first note can always be landed before.
-            for (int i = first; found == null && i >= 0; i--)
+            for (int i = first; found == null && i >= earliestStart; i--)
             {
                 if (canLandBefore(i))
                     found = i;
             }
 
-            double landing = landingBefore(found ?? 0);
+            double landing = landingBefore(found ?? earliestStart);
             double latestEarlierLanding = earlierLandings?.Where(l => l < starts[first].Time - least_space * speed).DefaultIfEmpty(double.NegativeInfinity).Max() ?? double.NegativeInfinity;
 
             return Math.Max(landing, latestEarlierLanding);
 
             double gapBefore(int i) => starts[i].Time - starts[i - 1].Time;
 
-            bool canLandBefore(int i) => i == 0 || starts[i].Time - landingBefore(i) >= least_space * speed;
+            bool canLandBefore(int i) => i == earliestStart || starts[i].Time - landingBefore(i) >= least_space * speed;
 
             double landingBefore(int i)
             {
@@ -126,7 +135,7 @@ namespace osu.Game.Rulesets.Mods
                 // In a stream there's no room for that, so settle for the middle of the gap.
                 double earliest = starts[i].LatestHit < starts[i].Time ? starts[i].LatestHit : (starts[i].LatestEnd + starts[i].Time) / 2;
 
-                return Math.Max(earliest, starts[i].Time - Math.Clamp(usualGap, least_count_in * speed, most_count_in * speed));
+                return Math.Max(Math.Min(earliest, starts[i].Time), starts[i].Time - Math.Clamp(usualGap, least_count_in * speed, most_count_in * speed));
             }
         }
 

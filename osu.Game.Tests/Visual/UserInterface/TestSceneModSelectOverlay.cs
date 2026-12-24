@@ -32,6 +32,7 @@ using osu.Game.Rulesets.Taiko.Mods;
 using osu.Game.Screens;
 using osu.Game.Screens.Footer;
 using osu.Game.Tests.Mods;
+using osu.Game.Utils;
 using osuTK;
 using osuTK.Input;
 
@@ -155,6 +156,46 @@ namespace osu.Game.Tests.Visual.UserInterface
             changeRuleset(1);
             changeRuleset(2);
             changeRuleset(3);
+        }
+
+        /// <summary>
+        /// "make it so the mod cant be selected if you dont use a rewind" (2026-12-24).
+        /// </summary>
+        [Test]
+        public void TestAModThatNeedsAnother()
+        {
+            createScreen();
+            changeRuleset(0);
+
+            click<OsuModRewindRandom>();
+            AddAssert("can't be picked by itself", () => SelectedMods.Value, () => Is.Empty);
+            AddAssert("nor with another mod", () => ModUtils.CheckValidForGameplay(new Mod[] { new OsuModHidden(), new OsuModRewindRandom() }, out var invalid) ? null : invalid!.Single().GetType(),
+                () => Is.EqualTo(typeof(OsuModRewindRandom)));
+
+            click<OsuModHidden>();
+            click<OsuModRewindRandom>();
+            selectedAre(typeof(OsuModHidden));
+
+            click<OsuModRewindOnMiss>();
+            click<OsuModRewindRandom>();
+            selectedAre(typeof(OsuModHidden), typeof(OsuModRewindOnMiss), typeof(OsuModRewindRandom));
+
+            click<OsuModRewindOverloadOnMiss>();
+            selectedAre(typeof(OsuModHidden), typeof(OsuModRewindOverloadOnMiss), typeof(OsuModRewindRandom));
+
+            click<OsuModRewindOverloadOnMiss>();
+            selectedAre(typeof(OsuModHidden));
+
+            AddStep("remembered with it, or picked with a preset", () => SelectedMods.Value = new Mod[] { new OsuModRewindOnNotSS(), new OsuModRewindRandom() });
+            selectedAre(typeof(OsuModRewindOnNotSS), typeof(OsuModRewindRandom));
+
+            void click<T>() => AddStep($"click {typeof(T).Name}", () => getPanelForMod(typeof(T)).TriggerClick());
+
+            void selectedAre(params Type[] mods)
+            {
+                AddAssert("selected", () => SelectedMods.Value.Select(m => m.GetType()), () => Is.EquivalentTo(mods));
+                AddUntilStep("and shown so", () => modSelectOverlay.ChildrenOfType<ModPanel>().Where(p => p.Active.Value).Select(p => p.Mod.GetType()), () => Is.EquivalentTo(mods));
+            }
         }
 
         [Test]

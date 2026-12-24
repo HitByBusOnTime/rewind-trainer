@@ -1,0 +1,159 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json;
+using NUnit.Framework;
+using osu.Game.Beatmaps;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Osu;
+using osu.Game.Rulesets.Osu.Objects;
+using osuTK;
+
+namespace osu.Game.Tests.NonVisual
+{
+    /// <summary>
+    /// How accurate each part of a Practice map has to be played (2026-12-24: "it uses diferent levels of acuracy to cound a miss based on something for the sections").
+    /// </summary>
+    [TestFixture]
+    public class PracticeAccuracyTest
+    {
+        private const double window = 120;
+
+        /// <summary>
+        /// Hits up to 100 ms off, more of them close than far.
+        /// </summary>
+        private static double[] hits(double furthest = 100, int count = 1000) => Enumerable.Range(1, count).Select(i => furthest * Math.Pow((double)i / count, 2)).ToArray();
+
+        private static PracticeAccuracy player(double[]? offs = null, double missed = 0.05, params (double, bool)[] predictions) => new PracticeAccuracy(offs ?? hits(), missed, predictions, 30);
+
+        [Test]
+        public void TestStricterWhereItsEasier()
+        {
+            var accuracy = player();
+
+            double?[] levels = new[] { 0.95, 0.7, 0.3, 0.05 }.Select(predicted => accuracy.Level(predicted, 6, window)).ToArray();
+
+            Assert.That(levels, Has.All.Not.Null.And.All.InRange(0.05, 0.6));
+            Assert.That(levels, Is.Ordered);
+            Assert.That(levels[^1], Is.GreaterThan(levels[0]!.Value + 0.05));
+        }
+
+        /// <summary>
+        /// No part gets so strict that they can't get through any more, however long it is, and one that's hard already is hardly any harder than it was.
+        /// </summary>
+        [Test]
+        public void TestStillPassable()
+        {
+            double[] offs = hits();
+            var accuracy = player(offs);
+
+            foreach (double predicted in new[] { 0.05, 0.2, 0.4, 0.6, 0.8, 0.95 })
+            {
+                foreach (int notes in new[] { 3, 8, 20, 40 })
+                {
+                    if (accuracy.Level(predicted, notes, window) is not double level)
+                        continue;
+
+                    double within = offs.Count(o => !PracticeAccuracy.IsTooFarOff(level, o / window)) / (double)offs.Length;
+                    double passed = accuracy.PassedAt(predicted, notes);
+                    double now = passed * Math.Pow(within, notes);
+
+                    Assert.That(now, Is.GreaterThan(passed * 0.35), $"{predicted}, {notes} notes: {level}");
+                    Assert.That(within, Is.GreaterThan(0.75));
+
+                    if (passed < 0.1)
+                        Assert.That(now, Is.GreaterThan(passed * 0.75));
+                }
+            }
+        }
+
+        [Test]
+        public void TestGoesUpAsTheyGetSteadier()
+        {
+            double[] levels = new[] { 110.0, 90, 70, 50 }.Select(furthest => player(hits(furthest)).Level(0.5, 8, window) ?? 0).ToArray();
+
+            Assert.That(levels, Is.Ordered.And.Unique);
+        }
+
+        [Test]
+        public void TestNoLevel()
+        {
+            Assert.That(player(Array.Empty<double>()).Level(0.5, 8, window), Is.Null, "nothing known");
+            Assert.That(player(hits(count: 10)).Level(0.5, 8, window), Is.Null, "too little");
+            Assert.That(player(hits(200)).Level(0.9, 8, window), Is.Null, "they use the whole window");
+            Assert.That(player().Level(0.5, 0, window), Is.Null, "nothing to hit in time");
+        }
+
+        [Test]
+        public void TestNoStricterThanTheBestHit()
+        {
+            Assert.That(player(hits(10)).Level(0.5, 8, window, 60), Is.EqualTo(0.5));
+        }
+
+        /// <summary>
+        /// Parts that are passed more often than predicted get stricter, and the other way round.
+        /// </summary>
+        [Test]
+        public void TestLearnsFromHowPartsWent()
+        {
+            double passed(int missedOf20) => player(null, 0.05, Enumerable.Range(0, 20).Select(i => (0.8, i < missedOf20)).ToArray()).PassedAt(0.8, 8);
+
+            Assert.That(player().PassedAt(0.8, 8), Is.EqualTo(0.2).Within(0.001));
+            Assert.That(passed(16), Is.InRange(0.15, 0.3));
+            Assert.That(passed(6), Is.InRange(0.55, 0.75));
+            Assert.That(passed(20), Is.LessThan(0.1));
+        }
+
+        [TestCase(null, 1.0, false)]
+        [TestCase(0.35, 0.65, false)]
+        [TestCase(0.35, 0.66, true)]
+        [TestCase(0.35, null, false)]
+        public void TestTooFarOff(double? level, double? off, bool expected) => Assert.That(PracticeAccuracy.IsTooFarOff(level, off), Is.EqualTo(expected));
+
+        [Test]
+        public void TestSaidInWords() => Assert.That(PracticeAccuracy.Describe(0.35), Is.EqualTo("Accuracy 35%"));
+
+        /// <summary>
+        /// The whole way: from the player's record to the level of a part, kept in the map.
+        /// </summary>
+        [Test]
+        public void TestFromTheRecord()
+        {
+            var beatmap = new Beatmap
+            {
+                BeatmapInfo = { Ruleset = new OsuRuleset().RulesetInfo },
+                HitObjects = Enumerable.Range(0, 40).Select(i => (HitObject)new HitCircle { StartTime = 1000 + i * 300, Position = new Vector2(100 + i % 5 * 40, 200) }).ToList(),
+            };
+
+            foreach (var hitObject in beatmap.HitObjects)
+                hitObject.ApplyDefaults(beatmap.ControlPointInfo, new BeatmapDifficulty { OverallDifficulty = 5 });
+
+            var lines = new List<string> { JsonConvert.SerializeObject(new { t = "play", id = "a", ruleset = "osu", map = "song", at = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), stars = 4, start = 1000, end = 12700 }) };
+            var noteLines = new[]
+            {
+                JsonConvert.SerializeObject(new
+                {
+                    t = "notes", id = "a", ruleset = "osu",
+                    // At a slower speed, and as often early as late. In the song's time they're up to 100 ms off.
+                    tries = hits().Select((off, i) => new object?[] { 1000 + i * 300, off * (i % 2 == 0 ? 2 : -2), 0, 0.5 }),
+                }),
+            };
+
+            var spots = new PracticeSpots(lines, "osu", 0, _ => new PracticeSpots.Map(beatmap, beatmap));
+            var accuracy = spots.Accuracy(noteLines);
+            var easy = new PracticeSpots.Spot("song", 1000, 2500, default, Predicted: 0.1);
+
+            double level = spots.AccuracyIn(accuracy, easy, beatmap)!.Value;
+
+            // A 50 can be 150 ms off there.
+            Assert.That(level, Is.InRange(0.3, 0.6));
+            Assert.That(spots.AccuracyIn(accuracy, easy with { Predicted = 0.95 }, beatmap), Is.LessThan(level));
+            Assert.That(spots.AccuracyIn(accuracy, easy with { Foundation = true }, beatmap), Is.Null, "that needs an SS");
+            Assert.That(PracticePart.Decode(new PracticePart("song", 1000, 2500, 5000, new BeatmapDifficulty(), Accuracy: level).Encode()).Accuracy, Is.EqualTo(level));
+        }
+    }
+}

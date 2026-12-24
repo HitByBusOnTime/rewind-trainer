@@ -1,0 +1,108 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using osu.Game.Beatmaps;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Taiko.Objects;
+using osu.Game.Rulesets.UI;
+
+namespace osu.Game.Rulesets.Taiko.Mods
+{
+    /// <summary>
+    /// The notes that are played again have other colours, which change as often as before, and as often at each speed.
+    /// </summary>
+    public class TaikoModRewindRandom : ModRewindRandom
+    {
+        /// <summary>
+        /// How many ways to colour them are looked at for one that's different enough. Every other one or so is.
+        /// </summary>
+        private const int attempts = 50;
+
+        /// <summary>
+        /// Up to how much longer a gap between two notes can be and still be the same rhythm. The next longer one there is in music is a third longer.
+        /// </summary>
+        private const double same_rhythm = 1.15;
+
+        private readonly Random random = new Random();
+
+        /// <summary>
+        /// The colours notes that were moved have in the map: every layout is made from those.
+        /// </summary>
+        private readonly Dictionary<Hit, HitType> inTheMap = new Dictionary<Hit, HitType>();
+
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to)
+        {
+            var again = beatmap.HitObjects.OfType<Hit>().Where(o => o.StartTime >= from && o.StartTime <= to).OrderBy(o => o.StartTime).ToArray();
+
+            if (again.Length == 0)
+                return null;
+
+            foreach (var hit in again)
+                inTheMap.TryAdd(hit, hit.Type);
+
+            var colours = Find(again.Select(h => (inTheMap[h], h.Type, h.StartTime)).ToArray(), random);
+
+            for (int i = 0; i < again.Length; i++)
+                again[i].Type = colours[i];
+
+            return new NotesMoved(again[0]);
+        }
+
+        /// <summary>
+        /// Finds other colours for notes that follow each other.
+        /// </summary>
+        /// <param name="notes">The notes: their colour in the map, the one they have now, and when they are.</param>
+        /// <param name="random">What picks the colours.</param>
+        /// <returns>The new colours.</returns>
+        public static HitType[] Find((HitType colour, HitType now, double time)[] notes, Random random)
+        {
+            HitType[] best = notes.Select(n => n.now).ToArray();
+            int most = 0;
+
+            // Which notes change colour from the one before, by how long after it they come: a change in a fast stream is harder than one after a rest.
+            var byGap = Enumerable.Range(1, notes.Length - 1).OrderBy(gapBefore).ToArray();
+
+            // As different as chance makes it: always the opposite of everything would only be one other way to play it.
+            for (int i = 0; i < attempts && most * 2 < notes.Length; i++)
+            {
+                bool[] changes = new bool[notes.Length];
+
+                for (int start = 0; start < byGap.Length;)
+                {
+                    int end = start + 1;
+
+                    while (end < byGap.Length && gapBefore(byGap[end]) <= gapBefore(byGap[start]) * same_rhythm)
+                        end++;
+
+                    bool[] here = byGap[start..end].Select(n => notes[n].colour != notes[n - 1].colour).ToArray();
+                    random.Shuffle(here);
+
+                    for (int j = start; j < end; j++)
+                        changes[byGap[j]] = here[j - start];
+
+                    start = end;
+                }
+
+                var colours = new HitType[notes.Length];
+                colours[0] = random.Next(2) == 0 ? HitType.Centre : HitType.Rim;
+
+                for (int n = 1; n < notes.Length; n++)
+                    colours[n] = changes[n] ? other(colours[n - 1]) : colours[n - 1];
+
+                int different = colours.Where((c, n) => c != notes[n].now).Count();
+
+                if (different > most)
+                    (most, best) = (different, colours);
+            }
+
+            return best;
+
+            double gapBefore(int n) => notes[n].time - notes[n - 1].time;
+
+            static HitType other(HitType type) => type == HitType.Centre ? HitType.Rim : HitType.Centre;
+        }
+    }
+}

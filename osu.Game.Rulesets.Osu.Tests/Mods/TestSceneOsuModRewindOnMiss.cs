@@ -313,6 +313,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             OsuSpinnerJudgementResult? spinnerResult = null;
             ScheduledDelegate? spinning = null;
             float angle = 0;
+            bool stopped = false;
 
             CreateModTest(new ModTestData
             {
@@ -322,9 +323,9 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                 {
                     HitObjects = new List<HitObject>
                     {
+                        // Only spun twice at first, so missed.
                         new Spinner { StartTime = 1000, EndTime = 4000, Position = new Vector2(256, 192) },
-                        // Never pressed, so missed: the rewind would land inside the spinner, so it goes back to its start.
-                        new HitCircle { StartTime = 4300, Position = new Vector2(450, 300) },
+                        new HitCircle { StartTime = 6000, Position = new Vector2(450, 300) },
                     },
                 },
                 // The steps below run before this is checked.
@@ -340,13 +341,18 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                     if (Player?.GameplayClockContainer == null || !Player.IsLoaded)
                         return;
 
+                    spinnerResult ??= Player.DrawableRuleset.Playfield.AllHitObjects.OfType<DrawableSpinner>().FirstOrDefault()?.Result;
+                    stopped |= spinnerResult?.TotalRotation >= 720;
+
+                    if (stopped && Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds == 0)
+                        return;
+
                     angle += 0.5f;
                     InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(new Vector2(256 + 80 * MathF.Cos(angle), 192 + 80 * MathF.Sin(angle))));
-                    spinnerResult ??= Player.DrawableRuleset.Playfield.AllHitObjects.OfType<DrawableSpinner>().FirstOrDefault()?.Result;
                 }, 0, true);
             });
 
-            AddUntilStep("spun twice", () => spinnerResult?.TotalRotation >= 720);
+            AddUntilStep("spun twice", () => stopped);
 
             AddUntilStep("rewound to the spinner, with its spins gone", () =>
                 Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds > 0
@@ -360,6 +366,72 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                 spinning?.Cancel();
                 InputManager.ReleaseKey(Key.Z);
             });
+        }
+
+        /// <summary>
+        /// "make so rewinds cant go before a spinner" (2026-12-24): a note missed after one is played again without it.
+        /// </summary>
+        [Test]
+        public void TestASpinnerThatsDoneStaysDone()
+        {
+            ScheduledDelegate? spinning = null;
+            float angle = 0;
+            var again = new List<string>();
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new OsuModRewindOnMiss(),
+                Autoplay = false,
+                CreateBeatmap = () => new Beatmap
+                {
+                    HitObjects = new List<HitObject>
+                    {
+                        new HitCircle { StartTime = 500, Position = new Vector2(256, 192) },
+                        new Spinner { StartTime = 1000, EndTime = 4000, Position = new Vector2(256, 192) },
+                        // Never pressed, so missed.
+                        new HitCircle { StartTime = 4300, Position = new Vector2(450, 300) },
+                    },
+                },
+                PassCondition = () => true,
+            });
+
+            AddStep("spin it", () => spinning = Scheduler.AddDelayed(() =>
+            {
+                if (Player?.GameplayClockContainer == null || !Player.IsLoaded)
+                    return;
+
+                double time = Player.GameplayClockContainer.CurrentTime;
+                int rewinds = Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds;
+
+                if (time < 700 && rewinds == 0)
+                {
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(new Vector2(256, 192)));
+
+                    if (time >= 500)
+                        InputManager.PressKey(Key.Z);
+                }
+                else if (time < 4100)
+                {
+                    angle += 0.5f;
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(new Vector2(256 + 80 * MathF.Cos(angle), 192 + 80 * MathF.Sin(angle))));
+                }
+
+                if (rewinds > 0 && Player.ScoreProcessor.HitEvents.All(e => e.HitObject is not Spinner))
+                    again.Add($"the spinner at {time:N0}");
+
+                if (rewinds > 0 && Player.DrawableRuleset.Playfield.AllHitObjects.OfType<DrawableSpinner>().Any())
+                    again.Add($"on the screen at {time:N0}");
+            }, 0, true));
+
+            AddUntilStep("rewound a few times", () => Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds, () => Is.GreaterThanOrEqualTo(3));
+
+            AddStep("stop", () =>
+            {
+                spinning?.Cancel();
+                InputManager.ReleaseKey(Key.Z);
+            });
+
+            AddAssert("only ever spun once", () => again.Distinct().Take(5), () => Is.Empty);
         }
 
         [Test]

@@ -81,9 +81,10 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="UsualNotBest">For one chosen for timing, the player's usual share of hits that aren't the best (<see cref="Beatmaps.PracticePart.UsualNotBest"/>).</param>
         /// <param name="NewLayout">Whether its notes are put in new places for the practice map, not where they were played.</param>
         /// <param name="Jumps">If its jumps were made faster, to the speed the player's hand is late at: that, in radii per second (<see cref="Beatmaps.PracticePart.Jumps"/>).</param>
+        /// <param name="Foundation">Whether it's an easy part that others are built on (<see cref="Foundations"/>).</param>
         public record Spot(string Map, double Start, double End, DateTime LastTried, int Tries = 0, int Passed = 0, string? Chosen = null, RandomPlacement? Random = null,
                            DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0, bool NewLayout = false,
-                           double? Jumps = null);
+                           double? Jumps = null, bool Foundation = false, double? Accuracy = null);
 
         /// <param name="Raw">The map as it was made.</param>
         /// <param name="Playable">The map as it's played in the ruleset, without mods.</param>
@@ -1499,6 +1500,298 @@ namespace osu.Game.Rulesets.Mods
         /// The share of the player's misses that the shapes of the notes account for beyond the speed model (<see cref="Catalog"/>): what parts chosen by their shapes are for.
         /// </summary>
         public double ShapesShare() => Catalog().ShapesShare;
+
+        /// <summary>
+        /// Of the maps the player has played, the parts they can do that are easiest to do perfectly and that the most of what they miss is built on (2026-12-24: "to go even farther above
+        /// you need a strong fundation ... if something needs to be learned extreamly well, like a corner stone make it so it needs to be done SS", and "chose the easeast most fundemental
+        /// parts to make SS not some extreamly hard shit that i can barely do normaly without missing").
+        /// </summary>
+        /// <remarks>
+        /// A part is built on another one if notes are reached the same way in both, as fast and as far (<see cref="PatternChain"/>). Every note of a foundation was hit at every first try
+        /// there was at it. How likely an SS is comes from how often the player hit these notes with the best timing before, taken towards how often they do at the map's hit windows as if
+        /// there had been <see cref="usual_tries"/> plays more like that, and from how many misses such notes are expected to have. In the record this was made on, eight notes in a row were all the best 1 time in 13 in osu!, so it can't be any
+        /// easy part: the ones come first that carry the most for each try they take, until more than half of what can be carried is.
+        /// One done perfectly at the first go is learnt, and carries what it does from then on. One that took more comes back on another day. What was started and not finished comes first.
+        /// </remarks>
+        /// <param name="parts">What the player misses, as it's in the map.</param>
+        /// <param name="notes">The lines of <see cref="PracticeLog.NOTES_FILENAME"/> (see <see cref="NotesOf"/>).</param>
+        /// <param name="fits">Whether a part can be in the same map.</param>
+        /// <param name="today">The day it is (<see cref="PracticeHistory.DayOf"/>).</param>
+        /// <returns>The foundations, each with the part it's to come before.</returns>
+        public IReadOnlyList<(Spot foundation, Spot before)> Foundations(IReadOnlyCollection<Spot> parts, IEnumerable<string> notes, Func<Spot, bool>? fits = null, DateTime? today = null)
+        {
+            var result = new List<(Spot foundation, Spot before)>();
+            var goals = parts.Where(p => !p.Timing && !p.Foundation).Select(p => PieceOf(p)).ToList();
+
+            // Without an SS to do they'd only be easy.
+            if (goals.Count == 0 || plays.LastOrDefault(p => p.start["parts"] is JArray || p.start["mod"] != null).start is not JObject last || !needs_foundations.Contains((string?)last["mod"]))
+                return result;
+
+            var missed = goals.SelectMany(g => g.Ways).GroupBy(w => w.Key).ToDictionary(w => w.Key, w => w.Sum(g => g.Value.misses));
+            var day = today ?? PracticeHistory.DayOf(DateTime.UtcNow);
+            var before = foundationsDone();
+
+            easyParts ??= easyPartsOf(notes, Math.Clamp(UsualNotes(goals.Select(g => g.Spot).ToList()), fewest_perfect, 30));
+
+            var candidates = easyParts.Where(e => e.Ways.Any(missed.ContainsKey) && fits?.Invoke(e.Spot) != false).ToList();
+            var carried = new HashSet<int>();
+
+            double carries(EasyPart part) => part.Ways.Where(w => !carried.Contains(w)).Sum(w => missed.GetValueOrDefault(w));
+
+            double all = candidates.SelectMany(c => c.Ways).Distinct().Sum(w => missed.GetValueOrDefault(w));
+
+            // What's done already isn't there again, but it carries the same.
+            foreach (var played in before.Where(b => b.done && (b.atOnce || b.day == day)))
+            {
+                carried.UnionWith(PieceOf(played.spot).Ways.Keys);
+                candidates.RemoveAll(c => isSamePlace(c.Spot, played.spot));
+            }
+
+            while (carried.Sum(w => missed.GetValueOrDefault(w)) <= all / 2)
+            {
+                var best = candidates.Where(c => !parts.Any(p => isSamePlace(p, c.Spot)) && carries(c) > 0)
+                                     .OrderByDescending(c => before.Any(b => b.spot.Map == c.Spot.Map && b.spot.Start == c.Spot.Start && b.spot.End == c.Spot.End))
+                                     .ThenByDescending(c => carries(c) * c.Chance)
+                                     .FirstOrDefault();
+
+                if (best == null)
+                    break;
+
+                // The first one it carries the most of.
+                var first = goals.MaxBy(g => g.Ways.Where(w => best.Ways.Contains(w.Key) && !carried.Contains(w.Key)).Sum(w => w.Value.misses))!;
+
+                result.Add((best.Spot, first.Spot));
+                carried.UnionWith(best.Ways);
+                candidates.RemoveAll(c => isSamePlace(c.Spot, best.Spot));
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The mods that ask for an SS at foundations (<see cref="ModRewind.NeedsFoundations"/>).
+        /// </summary>
+        private static readonly string[] needs_foundations = { "RO", "OS" };
+
+        private static bool isSamePlace(Spot spot, Spot other) => spot.Map == other.Map && spot.Start <= other.End && spot.End >= other.Start;
+
+        /// <param name="Ways">The ways its notes are reached (<see cref="PatternChain.WaysOf"/>).</param>
+        /// <param name="Chance">How likely it's all the best at one try.</param>
+        internal record EasyPart(Spot Spot, IReadOnlySet<int> Ways, double Chance);
+
+        private IReadOnlyList<EasyPart>? easyParts;
+
+        /// <summary>
+        /// How many notes a foundation has at least: with fewer there's hardly anything to do the same way again.
+        /// </summary>
+        private const int fewest_perfect = 5;
+
+        /// <summary>
+        /// The foundations that were played, the latest try of each: whether it was done to the end, and without going back once.
+        /// </summary>
+        private List<(Spot spot, bool done, bool atOnce, DateTime day)> foundationsDone()
+        {
+            var result = new List<(Spot spot, bool done, bool atOnce, DateTime day)>();
+
+            foreach (var (start, lines) in plays.Where(p => p.start["parts"] is JArray))
+            {
+                if (lines.LastOrDefault(l => l.StartsWith("{\"t\":\"end\"", StringComparison.Ordinal)) is not string line || PracticeHistory.Parse(line)?["foundations"] is not JArray played)
+                    continue;
+
+                var day = PracticeHistory.DayOf(((DateTime?)start["at"])?.ToUniversalTime() ?? default);
+
+                foreach (var f in played.OfType<JObject>())
+                {
+                    if ((string?)f["map"] is not string map || (double?)f["start"] is not double from || (double?)f["end"] is not double to)
+                        continue;
+
+                    var spot = new Spot(map, from, to, default);
+                    bool done = (bool?)f["done"] == true;
+
+                    // Once learnt, learnt.
+                    bool learnt = result.Any(r => isSamePlace(r.spot, spot) && r.atOnce);
+                    result.RemoveAll(r => isSamePlace(r.spot, spot));
+                    result.Add((spot, done || learnt, learnt || (done && (int?)f["rewinds"] == 0), day));
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The parts of the maps that were played in which every note was hit at every first try there was, with how likely an SS is.
+        /// </summary>
+        /// <param name="notes">The lines of <see cref="PracticeLog.NOTES_FILENAME"/>.</param>
+        /// <param name="most">How many notes the longest have. The more there are the less likely all of them are the best, so which length is worth it differs from place to place.</param>
+        private IReadOnlyList<EasyPart> easyPartsOf(IEnumerable<string> notes, int most)
+        {
+            var tries = triesById(notes);
+            var result = new List<EasyPart>();
+            var offsets = tries.Values.SelectMany(t => t).Where(t => !t.Missed).Select(t => t.Offset).OfType<double>().TakeLast(offsets_recent).ToArray();
+            var usual = new Dictionary<double, double>();
+
+            foreach (string hash in plays.SelectMany(p => mapsOf(p.start)).Distinct().ToList())
+            {
+                var playedHere = plays.Where(p => mapsOf(p.start).Contains(hash))
+                                      .Select(p => (p.start, played: (string?)p.start["id"] is string id ? tries.GetValueOrDefault(id) : null)).Where(p => p.played != null).ToList();
+
+                if (playedHere.Count == 0 || open(hash) is not Map map || map.Starts.Length < fewest_perfect)
+                    continue;
+
+                double[] starts = map.Starts;
+                var windows = windowsOf(map);
+                int[] hits = new int[starts.Length], best = new int[starts.Length];
+                bool[] missedOnce = new bool[starts.Length];
+
+                foreach (var (start, played) in playedHere)
+                {
+                    var timeHere = timesIn(start, hash, new Dictionary<string, SharedNotes>());
+
+                    foreach (var t in played!)
+                    {
+                        if (timeHere(t.Time) is not double time || noteAt(starts, time) is not (>= 0 and int note))
+                            continue;
+
+                        // In a part for timing, one that isn't the best counts as missed there.
+                        if (t.Missed && t.Offset == null)
+                        {
+                            missedOnce[note] = true;
+                            continue;
+                        }
+
+                        hits[note]++;
+
+                        if (windows[note] is not HitWindows w || t.Offset is not double offset || w.ResultFor(offset) >= HitResult.Great)
+                            best[note]++;
+                    }
+                }
+
+                // Spinners, drum rolls and the like aren't something to do in time. Catch has nothing that is.
+                bool isEasy(int note) => !missedOnce[note] && hits[note] > 0 && (rulesetId == 2 || windows[note] != null);
+
+                // How many notes in a row are, from each one on.
+                int[] easyFrom = new int[starts.Length];
+
+                for (int i = starts.Length - 1; i >= 0; i--)
+                    easyFrom[i] = !isEasy(i) ? 0 : i + 1 < starts.Length && starts[i + 1] - starts[i] <= same_spot * 2 ? easyFrom[i + 1] + 1 : 1;
+
+                if (easyFrom.Max() < fewest_perfect)
+                    continue;
+
+                var ways = PatternChain.WaysOf(map.Playable, rulesetId).ToLookup(w => w.time, w => w.way);
+                double[]? misses = expectedAt(hash, map, ShapeCatalog.Of(map.Playable, rulesetId), false)?.misses;
+
+                for (int first = 0; first < starts.Length; first++)
+                {
+                    var reached = new HashSet<int>();
+                    double allBest = 0, allHits = 0, allMisses = 0;
+
+                    for (int length = 1; length <= Math.Min(most, easyFrom[first]); length++)
+                    {
+                        int note = first + length - 1;
+
+                        allBest += best[note] + usualBest(windows[note]) * usual_tries;
+                        allHits += hits[note] + usual_tries;
+                        allMisses += misses?[note] ?? 0;
+
+                        if (length > 1)
+                            reached.UnionWith(ways[starts[note]]);
+
+                        if (length >= fewest_perfect)
+                            result.Add(new EasyPart(new Spot(hash, starts[first], starts[note], default, Foundation: true), reached.ToHashSet(), Math.Pow(allBest / allHits, length) * Math.Exp(-allMisses)));
+                    }
+                }
+            }
+
+            return result;
+
+            // How often the player's hits are the best with windows as long as these.
+            double usualBest(HitWindows? w)
+            {
+                if (w == null || offsets.Length == 0)
+                    return 1;
+
+                double longest = w.WindowFor(HitResult.Great);
+                return usual.TryGetValue(longest, out double known) ? known : usual[longest] = offsets.Count(o => Math.Abs(o) <= longest) / (double)offsets.Length;
+            }
+        }
+
+        /// <summary>
+        /// How accurate the player usually is and how likely they pass parts, for how accurate they have to be in each (2026-12-24: "it uses different levels of acuracy to cound a miss based on
+        /// something for the sections").
+        /// </summary>
+        /// <param name="notes">The lines of <see cref="PracticeLog.NOTES_FILENAME"/> (see <see cref="NotesOf"/>).</param>
+        public PracticeAccuracy Accuracy(IReadOnlyCollection<string> notes)
+        {
+            var tries = triesById(notes);
+            var latest = tries.Values.SelectMany(t => t).Where(t => t.Offset != null || t.Missed || rulesetId == 2).TakeLast(offsets_recent).ToList();
+
+            // In catch, how far from the middle of the plate they were caught.
+            var offs = rulesetId != 2
+                ? latest.Select(t => t.Offset).OfType<double>().Select(Math.Abs)
+                : notes.Select(PracticeHistory.Parse).SelectMany(l => l?["off"] as JArray ?? new JArray()).OfType<JArray>().Where(o => o.Count > 1).Select(o => (double?)o[1]).OfType<double>().TakeLast(offsets_recent);
+
+            var predictions = new List<(double predicted, bool missed)>();
+
+            foreach (var (start, _) in plays)
+            {
+                if (start["parts"] is not JArray parts || (string?)start["id"] is not string id || !tries.TryGetValue(id, out var played))
+                    continue;
+
+                foreach (var part in parts.OfType<JObject>())
+                {
+                    if ((double?)part["predicted"] is not double predicted || (bool?)part["timing"] == true || (double?)part["at"] is not double at)
+                        continue;
+
+                    double end = at + ((double?)part["end"] ?? 0) - ((double?)part["start"] ?? 0);
+                    var here = played.Where(t => t.Time >= at - 1 && t.Time <= end + 1).ToList();
+
+                    if (here.Any(t => t.Time >= end - 1))
+                        predictions.Add((predicted, here.Any(t => t.Missed && t.Offset == null)));
+                }
+            }
+
+            return new PracticeAccuracy(offs, latest.Count == 0 ? 0 : latest.Count(t => t.Missed && t.Offset == null) / (double)latest.Count, predictions.TakeLast(parts_recent).ToList(), notes_between_misses);
+        }
+
+        /// <summary>
+        /// How many of the latest parts tell how likely the player passes one.
+        /// </summary>
+        private const int parts_recent = 100;
+
+        /// <summary>
+        /// How accurate the player has to be in a part (<see cref="PracticePart.Accuracy"/>), or null if any hit will do. One that needs an SS says so itself.
+        /// </summary>
+        /// <param name="accuracy">How accurate they usually are.</param>
+        /// <param name="spot">The part.</param>
+        /// <param name="playable">Its map, as it will be played.</param>
+        public double? AccuracyIn(PracticeAccuracy accuracy, Spot spot, IBeatmap playable)
+        {
+            if (spot.Foundation)
+                return null;
+
+            var map = new Map(playable, playable);
+            int[] notes = Enumerable.Range(0, map.Starts.Length).Where(i => map.Starts[i] >= spot.Start - 1 && map.Starts[i] <= spot.End + 1).ToArray();
+            double? predicted = spot.Timing ? null : spot.Predicted ?? 1 - (spot.Passed + 1d) / (spot.Tries + 2);
+
+            // The whole plate.
+            if (rulesetId == 2)
+                return accuracy.Level(predicted, notes.Length, 1);
+
+            var all = windowsOf(map);
+            var windows = notes.Select(i => all[i]).OfType<HitWindows>().ToList();
+
+            return windows.Count == 0 ? null : accuracy.Level(predicted, windows.Count, windows.Min(w => windowOf(w, HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect)),
+                windows.Max(w => windowOf(w, HitResult.Perfect, HitResult.Great)));
+
+            static double windowOf(HitWindows windows, params HitResult[] firstOf)
+                => firstOf.Where(windows.IsHitResultAllowed).Select(windows.WindowFor).DefaultIfEmpty(0).First();
+        }
+
+        /// <summary>
+        /// How many of the latest hits tell how well the player's timing is.
+        /// </summary>
+        private const int offsets_recent = 5000;
 
         /// <summary>
         /// Whether a part of a map was played without a miss on the first try.

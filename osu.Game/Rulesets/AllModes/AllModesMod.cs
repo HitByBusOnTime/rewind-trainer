@@ -192,6 +192,9 @@ namespace osu.Game.Rulesets.AllModes
         public override LocalisableString Description => Mod.Description;
         public override Type[] IncompatibleMods => Mod.IncompatibleMods;
 
+        // Only the player's own choice has to be right, and they choose the mod itself.
+        public override Type[] RequiredMods => Array.Empty<Type>();
+
         protected override Mod CreateFor(Ruleset ruleset) => Mod.DeepClone();
 
         public override Mod DeepClone() => new LayoutMod(Mod.DeepClone());
@@ -239,7 +242,7 @@ namespace osu.Game.Rulesets.AllModes
         public static Type[] IncompatibleWith(string acronym)
         {
             _ = All;
-            return incompatible.TryGetValue(acronym, out var types) ? types : Type.EmptyTypes;
+            return incompatible.TryGetValue(acronym, out var types) ? types : Array.Empty<Type>();
         }
 
         public static string ModesWith(string acronym)
@@ -255,7 +258,7 @@ namespace osu.Game.Rulesets.AllModes
         {
             var modes = AllModesRuleset.Modes;
             var modsOf = modes.Select(r => r.CreateAllMods().Where(playable).ToList()).ToList();
-            var own = new Mod[] { new AllModesModNoFail(), new AllModesModRewindOnMiss(), new AllModesModRewindOnNotSS(), new AllModesModRewindOverloadOnMiss(), new AllModesModRewindOverloadOnNotSS() }
+            var own = new Mod[] { new AllModesModNoFail(), new AllModesModRewindOnMiss(), new AllModesModRewindOnNotSS(), new AllModesModRewindOverloadOnMiss(), new AllModesModRewindOverloadOnNotSS(), new AllModesModRewindRandom() }
                 .ToDictionary(m => m.Acronym);
             var wrappers = new Dictionary<string, Mod>();
 
@@ -327,5 +330,14 @@ namespace osu.Game.Rulesets.AllModes
     {
         public override string Name => "Rewind Overload on Not SS";
         public override string Acronym => "OS";
+    }
+
+    public class AllModesModRewindRandom : AllModesMod
+    {
+        public override string Name => ModRewindRandom.NAME;
+        public override string Acronym => ModRewindRandom.ACRONYM;
+        public override IconUsage? Icon => FontAwesome.Solid.Random;
+
+        public override Type[] RequiredMods => new[] { typeof(AllModesModRewindOnMiss), typeof(AllModesModRewindOnNotSS), typeof(AllModesModRewindOverloadOnMiss), typeof(AllModesModRewindOverloadOnNotSS) };
     }
 }

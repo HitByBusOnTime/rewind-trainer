@@ -1,0 +1,135 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace osu.Game.Rulesets.Mods
+{
+    /// <summary>
+    /// How accurate the player has to be in each part of a Practice map: a hit that's further off counts as a miss there (2026-12-24: "it uses different levels of acuracy to cound a miss based
+    /// on something for the sections"). It comes from how far off their hits usually are, and from how likely they get through the part.
+    /// </summary>
+    /// <remarks>
+    /// In the record this was made on, notes that were hit far off were only a little more likely to be missed the next time (osu! 5% against 4%), but they were off again (47 ms against 25). So it's for
+    /// the timing itself, and not worth making a part much harder that isn't passed yet: there only hits count as misses that the player hardly ever makes. What they can pass gets stricter,
+    /// until they pass it half of the time, when a try says and teaches the most.
+    /// </remarks>
+    public class PracticeAccuracy
+    {
+        /// <summary>
+        /// Levels go up in steps of this, so they can be read and remembered.
+        /// </summary>
+        public const double STEP = 0.05;
+
+        /// <summary>
+        /// As likely to be passed as not.
+        /// </summary>
+        private const double half = 0.5;
+
+        /// <summary>
+        /// How far off the latest hits were, the closest first.
+        /// </summary>
+        private readonly double[] offs;
+
+        private readonly int notesBetweenMisses;
+
+        /// <summary>
+        /// How likely one note is missed.
+        /// </summary>
+        private readonly double missed;
+
+        /// <summary>
+        /// Takes the predicted chance of a miss to how often it was one (see <see cref="PassedAt"/>).
+        /// </summary>
+        private readonly double correction;
+
+        /// <param name="offs">How far off the latest hits were, early or late alike, in what <see cref="Level"/> gets its windows in.</param>
+        /// <param name="missed">How likely one note is missed at its first try.</param>
+        /// <param name="predictions">The parts that were played: how likely each was predicted to be missed, and whether it was.</param>
+        /// <param name="notesBetweenMisses">How many notes there are for each miss at the speed the player practises at.</param>
+        public PracticeAccuracy(IEnumerable<double> offs, double missed, IReadOnlyCollection<(double predicted, bool missed)> predictions, int notesBetweenMisses)
+        {
+            this.offs = offs.Order().ToArray();
+            this.missed = Math.Clamp(missed, 0, 1);
+            this.notesBetweenMisses = Math.Max(1, notesBetweenMisses);
+            correction = correctionOf(predictions);
+        }
+
+        /// <summary>
+        /// The power that makes the predicted chances of a miss come true as often as they did, taken towards what was predicted by one part that was missed and one that wasn't.
+        /// </summary>
+        private static double correctionOf(IReadOnlyCollection<(double predicted, bool missed)> predictions)
+        {
+            if (predictions.Count == 0)
+                return 1;
+
+            double share = (predictions.Count(p => p.missed) + 1) / (predictions.Count + 2d);
+            double least = 0.01, most = 10;
+
+            for (int i = 0; i < 40; i++)
+            {
+                double middle = Math.Sqrt(least * most);
+
+                if (predictions.Average(p => Math.Pow(Math.Clamp(p.predicted, 0, 1), middle)) > share)
+                    least = middle;
+                else
+                    most = middle;
+            }
+
+            return Math.Sqrt(least * most);
+        }
+
+        /// <summary>
+        /// How likely a part is passed at its first try when any hit will do.
+        /// </summary>
+        /// <param name="predicted">How likely it's predicted to be missed (<see cref="PracticeSpots.Spot.Predicted"/>), or null for one that isn't there for its misses.</param>
+        /// <param name="notes">How many notes it has.</param>
+        public double PassedAt(double? predicted, int notes) => predicted is double p ? 1 - Math.Pow(Math.Clamp(p, 0, 1), correction) : Math.Pow(1 - missed, notes);
+
+        /// <summary>
+        /// How accurate the player has to be in a part: the share of its hit window that doesn't count, from the outside in. Null if any hit will do.
+        /// </summary>
+        /// <param name="predicted"><inheritdoc cref="PassedAt"/></param>
+        /// <param name="notes">How many notes it has that are hit in time.</param>
+        /// <param name="window">How far off a note there can be hit.</param>
+        /// <param name="best">How far off the best hit there is can be: nothing closer is asked for.</param>
+        public double? Level(double? predicted, int notes, double window, double best = 0)
+        {
+            if (notes == 0 || window <= 0)
+                return null;
+
+            double passed = PassedAt(predicted, notes);
+
+            // As the speed is right when one note in so many is missed, one hit in so many may be too far off, and in a long part no more than one. Fewer if it isn't passed half of the time as it is.
+            double tooFar = Math.Min(1, passed / half) / Math.Max(notesBetweenMisses, notes);
+
+            if (passed * Math.Pow(1 - tooFar, notes) > half)
+                tooFar = 1 - Math.Pow(half / passed, 1d / notes);
+
+            // Not one that far off yet: that can't be told from so few.
+            if (offs.Length * tooFar < 1)
+                return null;
+
+            double within = Math.Max(best, offs[Math.Clamp((int)Math.Ceiling(offs.Length * (1 - tooFar)) - 1, 0, offs.Length - 1)]);
+            // Never stricter than that, which adds up over a long part.
+            double level = Math.Round(Math.Floor((1 - within / window) / STEP + 1e-6) * STEP, 2);
+
+            // One step is only a few milliseconds, which nobody could play by.
+            return level > STEP * 1.5 ? level : null;
+        }
+
+        /// <summary>
+        /// Whether a hit isn't accurate enough.
+        /// </summary>
+        /// <param name="level">How accurate it has to be, or null if any hit will do.</param>
+        /// <param name="off">How far off it was, as a share of how far off it could be.</param>
+        public static bool IsTooFarOff(double? level, double? off) => level is double l && off is double o && o > 1 - l + 1e-6;
+
+        /// <summary>
+        /// The level in words, as it's said where a part with one starts.
+        /// </summary>
+        public static string Describe(double level) => $"Accuracy {level * 100:0}%";
+    }
+}

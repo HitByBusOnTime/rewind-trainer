@@ -404,11 +404,10 @@ namespace osu.Game.Rulesets.Osu.UI
         }
 
         /// <summary>
-        /// How long a circle or a slider is still seen as it goes away, in the song's time: as long as in the classic skin. A click there isn't outside of it, only one too many.
+        /// Also a second one on the same circle and the other button on a slider that's held (2026-12-24: "i press x and z ... and it dosent count as a miss"). At first those were
+        /// fine, as they aren't outside of anything: the player had 19 of them in 640 notes, and nothing told them.
         /// </summary>
-        private const double seen_after = 240;
-
-        public override bool ClickedOutside
+        public override bool ClickedForNothing
         {
             get
             {
@@ -418,17 +417,26 @@ namespace osu.Game.Rulesets.Osu.UI
                 double time = PressAt(0).Time;
                 Vector2 at = PressAt(0).Position;
 
-                foreach (var circle in circlesSeen())
-                {
-                    if ((!circle.Judged || time <= circle.Result.TimeAbsolute + seen_after) && circle.HitArea.ReceivePositionalInputAt(PointerOnScreen(at, 0)))
-                        return false;
-                }
+                // In time on a circle, but one before it still has to be clicked, so the game didn't take it. Whichever of them is missed for that says more.
+                if (circlesSeen().Any(c => Math.Abs(c.HitObject.StartTime - time) <= HitWindowOf(c.HitObject) && isClickedOn(c, at)))
+                    return false;
 
-                // Following a slider, the other button can go down too.
-                return !ruleset.Playfield.HitObjectContainer.AliveObjects.Select(d => d.HitObject).OfType<Slider>()
-                               .Any(s => time >= s.StartTime && time <= s.EndTime + seen_after && Vector2.Distance(at, ballAt(s, time)) <= s.Radius * DrawableSliderBall.FOLLOW_AREA);
+                // A slider can be held on with the other button.
+                return otherButtonDown
+                       || !ruleset.Playfield.HitObjectContainer.AliveObjects.Select(d => d.HitObject).OfType<Slider>()
+                                  .Any(s => time >= s.StartTime && time <= s.EndTime && Vector2.Distance(at, ballAt(s, time)) <= s.Radius * DrawableSliderBall.FOLLOW_AREA);
             }
         }
+
+        /// <summary>
+        /// Whether the other button was down already at the last click.
+        /// </summary>
+        private bool otherButtonDown;
+
+        /// <summary>
+        /// Whether a click was on a circle that can still be hit.
+        /// </summary>
+        private bool isClickedOn(DrawableHitCircle circle, Vector2 at) => !circle.Judged && circle.HitArea.ReceivePositionalInputAt(PointerOnScreen(at, 0));
 
         private IEnumerable<DrawableHitCircle> circlesSeen()
         {
@@ -464,10 +472,16 @@ namespace osu.Game.Rulesets.Osu.UI
         }
 
         /// <summary>
-        /// The circle a click at a time was meant for: the one nearest to it that can be hit then.
+        /// The circle a click at a time was meant for: the one nearest to it that can be hit then. None if it's nearer to when another one was hit, as with both buttons on one circle: then it's one
+        /// click too many there, and says nothing about the next one.
         /// </summary>
-        private DrawableHitCircle? meantFor(double time) => circlesSeen().Where(c => !c.Judged && Math.Abs(c.HitObject.StartTime - time) <= HitWindowOf(c.HitObject))
-                                                                         .MinBy(c => Math.Abs(c.HitObject.StartTime - time));
+        private DrawableHitCircle? meantFor(double time)
+        {
+            var nearest = circlesSeen().Where(c => c.Judged ? c.Result.IsHit : Math.Abs(c.HitObject.StartTime - time) <= HitWindowOf(c.HitObject))
+                                       .MinBy(c => Math.Abs((c.Judged ? c.Result.TimeAbsolute : c.HitObject.StartTime) - time));
+
+            return nearest?.Judged == true ? null : nearest;
+        }
 
         private void missNow()
         {
@@ -485,7 +499,10 @@ namespace osu.Game.Rulesets.Osu.UI
         {
             // Another try at it doesn't count.
             if (!e.Repeat && Counts(e.Action))
+            {
                 missNow();
+                otherButtonDown = ruleset.KeyBindingInputManager.PressedActions.Any(a => a != e.Action && Counts(a));
+            }
 
             return base.OnPressed(e);
         }
@@ -511,6 +528,10 @@ namespace osu.Game.Rulesets.Osu.UI
             // Only the start of a slider that isn't missed by itself.
             if (meantFor(time)?.HitObject is HitCircle circle)
                 return onScreen(circle, at) with { Aim = aimAt(circle, at), PressedAt = time };
+
+            // On one that can't be hit yet.
+            if (circlesSeen().Where(c => c.HitObject.StartTime > time && isClickedOn(c, at)).MinBy(c => c.HitObject.StartTime)?.HitObject is HitCircle later)
+                return markOfClick(later, time, at);
 
             Vector2 place = PointerOnScreen(at, 0);
             return new MissMark(place, 0, place) { NothingThere = true, Reason = "extra click", PressedAt = time };

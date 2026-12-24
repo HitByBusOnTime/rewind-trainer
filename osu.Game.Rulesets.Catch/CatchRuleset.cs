@@ -141,6 +141,7 @@ namespace osu.Game.Rulesets.Catch
                         new CatchModRewindOnNotSS(),
                         new CatchModRewindOverloadOnMiss(),
                         new CatchModRewindOverloadOnNotSS(),
+                        new CatchModRewindRandom(),
                     };
 
                 case ModType.DifficultyIncrease:
@@ -178,6 +179,7 @@ namespace osu.Game.Rulesets.Catch
                         new CatchModNoScope(),
                         new CatchModMovingFast(),
                         new CatchModSynesthesia(),
+                        new ModContinuousPlay(),
                     };
 
                 case ModType.System:

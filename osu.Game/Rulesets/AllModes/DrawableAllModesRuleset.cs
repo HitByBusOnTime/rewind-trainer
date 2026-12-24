@@ -49,6 +49,11 @@ namespace osu.Game.Rulesets.AllModes
         private readonly IReadOnlyList<(double from, int mode)> turns;
 
         /// <summary>
+        /// Which of <see cref="turns"/> have to be done perfectly (<see cref="PracticePart.Foundation"/>): "mania SS part for all the mods for exemple 6 K SS" (2026-12-24).
+        /// </summary>
+        private readonly bool[] needsSS;
+
+        /// <summary>
         /// A map of one mode, played through whole in each mode in turn (see <see cref="AllModesRuleset.SplitIntoModes"/>), not parts of maps in their modes.
         /// </summary>
         private readonly bool laps;
@@ -72,11 +77,16 @@ namespace osu.Game.Rulesets.AllModes
             var modes = new List<DrawableRuleset>();
             var modsOfModes = new List<Mod[]>();
             var parts = new List<(double start, double end, int mode)>();
+            var foundations = new HashSet<double>();
 
             foreach (var (modeRuleset, playable, modeMods) in AllModesRuleset.PlayableModes(beatmap, Mods))
             {
                 int index = modes.Count;
                 parts.AddRange(playable.PracticeParts.Select(p => (p.At, EndOf(p, playable), index)));
+
+                if (modeMods.OfType<ModRewind>().Any(m => m.NeedsFoundations))
+                    foundations.UnionWith(playable.PracticeParts.Where(p => p.Foundation).Select(p => p.At));
+
                 modes.Add(modeRuleset.CreateDrawableRulesetWith(playable, modeMods));
                 playableMaps.Add(playable);
                 modsOfModes.Add(modeMods);
@@ -86,7 +96,11 @@ namespace osu.Game.Rulesets.AllModes
             keys = AllModesRuleset.KeysOf(beatmap);
             names = NamesOf(beatmap);
             laps = beatmap.ModeBeatmaps.Count > 1 && beatmap.ModeBeatmaps.All(m => m.PlaysIn != null);
-            turns = laps ? new[] { (double.NegativeInfinity, 0) } : Turns(parts);
+
+            // Where an SS is needed is said as another mode is, and so is where it no longer is.
+            var signs = laps ? new[] { (from: double.NegativeInfinity, mode: 0) } : Turns(parts.Select(p => (p.start, p.end, p.mode * 2 + (foundations.Contains(p.start) ? 1 : 0))));
+            turns = signs.Select(s => (s.from, s.mode / 2)).ToArray();
+            needsSS = signs.Select(s => s.mode % 2 == 1).ToArray();
             doneBefore = turns.Select(t => parts.Where(p => p.end <= t.from).Select(p => p.end).DefaultIfEmpty(t.from).Max()).ToArray();
             judged = new int[modes.Count];
             expected = playableMaps.Select(m => m.HitObjects.Sum(resultsOf)).ToArray();
@@ -213,6 +227,7 @@ namespace osu.Game.Rulesets.AllModes
         }
 
         private int furthestTurn;
+        private bool startSaid;
 
         /// <summary>
         /// For each turn, where the part before it is over.
@@ -242,6 +257,19 @@ namespace osu.Game.Rulesets.AllModes
                 ScheduleAfterChildren(() => playing.FrameStablePlayback = true);
             }
 
+            // The first part's mode is there to see, but not that only an SS will do. Nothing plays yet, so there's nothing to hold.
+            if (needsSS[0] && !startSaid && clockContainer != null && gameplayClock.IsRunning)
+            {
+                startSaid = true;
+
+                if (turn <= 0)
+                {
+                    var first = playableMaps[turns[0].mode];
+                    var start = first.ControlPointInfo.TimingPointAt(first.HitObjects.Select(h => h.StartTime).DefaultIfEmpty(0).Min());
+                    showModeFor(turns[0].mode, start.BeatLength * start.TimeSignature.Numerator, true, false);
+                }
+            }
+
             if (turn <= furthestTurn)
                 return;
 
@@ -258,24 +286,30 @@ namespace osu.Game.Rulesets.AllModes
             ScheduleAfterChildren(() =>
             {
                 clockContainer.HoldClock();
-                showModeFor(mode, timing.BeatLength * timing.TimeSignature.Numerator);
+                showModeFor(mode, timing.BeatLength * timing.TimeSignature.Numerator, needsSS[turn]);
             });
         }
 
         /// <summary>
         /// The mode's name for a measure, then the held song plays on.
         /// </summary>
-        private void showModeFor(int mode, double measure)
+        /// <param name="mode">Which of <see cref="Modes"/>.</param>
+        /// <param name="measure">How long, in milliseconds.</param>
+        /// <param name="ss">Whether it has to be done perfectly.</param>
+        /// <param name="held">Whether the song is held for it.</param>
+        private void showModeFor(int mode, double measure, bool ss = false, bool held = true)
         {
             Debug.Assert(clockContainer != null);
 
-            modeName.Text = names[mode];
+            modeName.Text = ss ? $"{names[mode]} {FoundationSign.SS}" : names[mode];
             modeName.FadeIn(100);
 
             Scheduler.AddDelayed(() =>
             {
                 modeName.FadeOut(300);
-                clockContainer.ReleaseClock();
+
+                if (held)
+                    clockContainer.ReleaseClock();
             }, measure);
         }
 

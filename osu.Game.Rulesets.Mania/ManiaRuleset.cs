@@ -253,6 +253,7 @@ namespace osu.Game.Rulesets.Mania
                         new ManiaModRewindOnNotSS(),
                         new ManiaModRewindOverloadOnMiss(),
                         new ManiaModRewindOverloadOnNotSS(),
+                        new ManiaModRewindRandom(),
                     };
 
                 case ModType.DifficultyIncrease:
@@ -304,6 +305,7 @@ namespace osu.Game.Rulesets.Mania
                         new ManiaModMuted(),
                         new ModAdaptiveSpeed(),
                         new ManiaModColumnColours(),
+                        new ModContinuousPlay(),
                     };
 
                 case ModType.System:

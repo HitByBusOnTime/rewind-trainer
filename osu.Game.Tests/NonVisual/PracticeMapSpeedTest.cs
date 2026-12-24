@@ -78,6 +78,25 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
+        /// A foundation has to be done perfectly, not fast: nothing else is as easy, so following the player would play it much faster than it is.
+        /// </summary>
+        [Test]
+        public void TestAFoundationIsNoFasterThanItIs()
+        {
+            PracticeMapSpeed with(bool foundation) => new PracticeMapSpeed(objects, 10, parts.Select(p => p.Map == "easy" ? p with { Foundation = foundation } : p).ToArray(),
+                map => map == "hard" ? mapPlayedAt(0.4, 1000) : mapPlayedAt(1.6, 1000.3));
+
+            Assert.That(with(false).SpeedFor(5000), Is.GreaterThan(1.1));
+            Assert.That(with(true).SpeedFor(5000), Is.EqualTo(1));
+            Assert.That(with(true).SpeedFor(1000), Is.EqualTo(with(false).SpeedFor(1000)));
+
+            var speed = with(true);
+            hitAll(speed, 0);
+            speed.MoveTo(2801, _ => true);
+            Assert.That(speed.Speed, Is.EqualTo(1));
+        }
+
+        /// <summary>
         /// What's missed in one part counts for the map it's from, and for no other.
         /// </summary>
         [Test]

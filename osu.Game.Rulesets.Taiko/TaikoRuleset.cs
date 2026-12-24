@@ -162,6 +162,7 @@ namespace osu.Game.Rulesets.Taiko
                         new TaikoModRewindOnNotSS(),
                         new TaikoModRewindOverloadOnMiss(),
                         new TaikoModRewindOverloadOnNotSS(),
+                        new TaikoModRewindRandom(),
                     };
 
                 case ModType.DifficultyIncrease:
@@ -198,7 +199,8 @@ namespace osu.Game.Rulesets.Taiko
                     {
                         new MultiMod(new ModWindUp(), new ModWindDown()),
                         new TaikoModMuted(),
-                        new ModAdaptiveSpeed()
+                        new ModAdaptiveSpeed(),
+                        new ModContinuousPlay(),
                     };
 
                 case ModType.System:

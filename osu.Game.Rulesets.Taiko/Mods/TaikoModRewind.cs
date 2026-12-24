@@ -50,6 +50,8 @@ namespace osu.Game.Rulesets.Taiko.Mods
                 drum.FinishTransforms(true);
         }
 
+        protected override bool IsSpinner(HitObject hitObject) => hitObject is Swell;
+
         protected override int? LaneOf(HitObject hitObject) => hitObject is TaikoHitObject ? 0 : null;
 
         protected override bool IsFor(TaikoAction action, double time, HitObject hitObject, JudgementResult? result)
