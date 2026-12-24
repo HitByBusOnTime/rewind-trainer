@@ -983,6 +983,11 @@ namespace osu.Game.Rulesets.Mods
         private const double way_kept = 4000;
 
         /// <summary>
+        /// When the cursor usually leaves a note for the next one.
+        /// </summary>
+        private readonly HandLeaving leaving = new HandLeaving();
+
+        /// <summary>
         /// The furthest point gone back from in this section. The mark stays until all up to there is played.
         /// </summary>
         private double sectionEnd = double.NegativeInfinity;
@@ -1363,6 +1368,9 @@ namespace osu.Game.Rulesets.Mods
                 notesHit.RemoveAll(n => n.note == result.HitObject);
                 notesHit.Add((result.HitObject, result.TimeOffset));
 
+                if (leftBefore(result.HitObject.StartTime) is var (before, share, _))
+                    leaving.Hit(before.GetEndTime() > before.StartTime, share);
+
                 if (notesHit.Count > 50)
                     notesHit.RemoveRange(0, 25);
             }
@@ -1506,7 +1514,7 @@ namespace osu.Game.Rulesets.Mods
             practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule, mark);
 
             var lead = leadUpTo(markedTime, mark);
-            missedBy = mark is MissMark seen ? (seen, markedTime, lead) : null;
+            missedBy = mark is MissMark seen ? (seen, seen.NoteTime ?? markedTime, lead) : null;
             missMarks.Clear();
 
             if (lead != null)
@@ -1772,7 +1780,7 @@ namespace osu.Game.Rulesets.Mods
                 if (double.IsPositiveInfinity(came) && drawableRuleset.Causes?.Pointer is Vector2 now && isThere(now))
                     came = fromTime;
 
-                mark = shortOfIt with { CursorCame = came - noteTime };
+                mark = whereItLeftLate(shortOfIt with { CursorCame = came - noteTime }, noteTime);
             }
 
             // Anywhere on a slider is the same slider.
@@ -1787,6 +1795,40 @@ namespace osu.Game.Rulesets.Mods
             int times = mistakes.TryGetValue(note, out var last) && last.says == shown.Says && last.wrongBy == shown.WrongBy ? last.times + 1 : 1;
             mistakes[note] = (shown.Says, shown.WrongBy, times);
             return shown with { Times = times };
+        }
+
+        /// <summary>
+        /// When the cursor left the note before one, as a share of the time from its end to that note, and how long that is.
+        /// </summary>
+        private (HitObject before, double share, double gap)? leftBefore(double noteTime)
+        {
+            if (drawableRuleset.Causes?.JumpTo(noteTime) is not var (before, from, area, to, radius))
+                return null;
+
+            double end = before.GetEndTime();
+            double gap = noteTime - end;
+
+            // Not from one song to another.
+            if (gap <= 0 || gap > HandLeaving.LONGEST || drawableRuleset.Beatmap.PracticeParts.PartAt(noteTime)?.At - 1 > before.StartTime)
+                return null;
+
+            // Half as long before its end can only be about these two: the note before it can be where the next one is.
+            return HandLeaving.LeftAt(way, from, area, to, radius, end - gap / 2) is double left ? (before, (left - end) / gap, gap) : null;
+        }
+
+        /// <summary>
+        /// Puts the mark of a cursor that came too late on the note it left too late, if leaving when it usually does would have got it there in time: "the mistake started one circle earlier"
+        /// (2026-12-24, "what causes late hand movement"). Only if that note is played again.
+        /// </summary>
+        private MissMark whereItLeftLate(MissMark mark, double noteTime)
+        {
+            if (mark.CursorCame is not (> 0 and < double.PositiveInfinity) || leftBefore(noteTime) is not var (before, share, gap) || before.StartTime < landing - 1)
+                return mark;
+
+            if (leaving.LateBy(before.GetEndTime() > before.StartTime, share) * gap is not double late || late < mark.CursorCame || drawableRuleset.Causes?.EndOnScreen(before) is not var (at, radius))
+                return mark;
+
+            return mark with { Target = at, Radius = radius, NoteTime = before.GetEndTime(), LeftLate = late, Missed = (mark.Target, mark.Radius) };
         }
 
         private LeadUp? leadUpTo(double noteTime, MissMark? mark)

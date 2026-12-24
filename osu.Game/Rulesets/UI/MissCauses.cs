@@ -141,6 +141,18 @@ namespace osu.Game.Rulesets.UI
             => mark.Target.X < notes.Centre.X - 1 ? (new Vector2(notes.Left, mark.Target.Y), Anchor.CentreRight) : (new Vector2(notes.Right, mark.Target.Y), Anchor.CentreLeft);
 
         /// <summary>
+        /// Where the cursor had to come from to a note, if it had to leave that place to get there. Null in modes without a cursor.
+        /// </summary>
+        /// <param name="noteTime">When the note is that it had to get to.</param>
+        /// <returns>The note before, how far from its end the cursor is still on it, and the note it had to get to with its radius, in the playfield's units.</returns>
+        public virtual (HitObject before, Vector2 from, float area, Vector2 to, float radius)? JumpTo(double noteTime) => null;
+
+        /// <summary>
+        /// Where on the screen the end of a note is, and half its size there. Null in modes without a cursor.
+        /// </summary>
+        public virtual (Vector2 at, float radius)? EndOnScreen(HitObject note) => null;
+
+        /// <summary>
         /// For notes with a place of their own: where on the screen a note is, and half its size there. Null in other modes.
         /// </summary>
         public virtual (Vector2 at, float radius)? CircleOnScreen(HitObject note) => null;
@@ -270,6 +282,17 @@ namespace osu.Game.Rulesets.UI
         public double? CursorCame { get; init; }
 
         /// <summary>
+        /// For a click <see cref="AimMiss.SHORT"/> of its circle: how much later than usual the cursor left the note before, in the song's milliseconds, if it would have been there in time
+        /// otherwise (<see cref="Mods.HandLeaving"/>). The mark is on that note then, as that's where it went wrong, and the one that was missed is <see cref="Missed"/>.
+        /// </summary>
+        public double? LeftLate { get; init; }
+
+        /// <summary>
+        /// The note that was missed, on the screen, if the mark is on another one.
+        /// </summary>
+        public (Vector2 at, float radius)? Missed { get; init; }
+
+        /// <summary>
         /// How many times in a row this note was missed the same way in this play, this one counted. 0 if it wasn't counted.
         /// </summary>
         public int Times { get; init; }
@@ -314,7 +337,7 @@ namespace osu.Game.Rulesets.UI
             : Slider ? "left the slider"
             : Aim?.Kind switch { AimMiss.SHORT => shortBecause, AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null });
 
-        private string shortBecause => CursorCame switch { null => "too short", double.PositiveInfinity => "stopped short", <= 0 => "clicked too soon", _ => "cursor too late" };
+        private string shortBecause => LeftLate != null ? "left too late" : CursorCame switch { null => "too short", double.PositiveInfinity => "stopped short", <= 0 => "clicked too soon", _ => "cursor too late" };
     }
 
     /// <summary>

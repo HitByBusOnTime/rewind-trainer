@@ -97,6 +97,11 @@ namespace osu.Game.Rulesets.Mods
         private readonly CircularContainer? closing;
 
         /// <summary>
+        /// The circle that was missed, if the mark is on the one before, where it went wrong. Only while the rewind waits: in play there's one mark, on the note to leave earlier.
+        /// </summary>
+        private readonly CircularContainer? missed;
+
+        /// <summary>
         /// The part of a spinner or drum roll that was done, over the ring that's all of it.
         /// </summary>
         private readonly CircularProgress? finished;
@@ -230,6 +235,12 @@ namespace osu.Game.Rulesets.Mods
                 closing.Alpha = 0.7f;
             }
 
+            if (mark.Missed != null)
+            {
+                before.Add(missed = createRing(2, mark_colour));
+                missed.Alpha = 0.6f;
+            }
+
             if (mark.Finished is double share)
                 Add(finished = new CircularProgress { Origin = Anchor.Centre, Colour = player_colour, Progress = Math.Clamp(share, 0, 1) });
 
@@ -332,12 +343,41 @@ namespace osu.Game.Rulesets.Mods
             else
                 label.Position = ToLocalSpace(mark.Target) + new Vector2(0, Math.Max((nothingThere ? dot : ring).Height, closing?.Height ?? 0) / 2 + gap);
 
+            // The cursor came to this circle and went on from it, so its way often goes through what's under it.
+            if (missed != null && goesThrough(boundsOf(label)))
+            {
+                var above = label.Position - new Vector2(0, ring.Height + 2 * gap + label.DrawHeight);
+
+                if (above.Y > 4 && !goesThrough(boundsOf(label).Offset(above - label.Position)))
+                    label.Position = above;
+            }
+
             // All of them to be read, also next to the edge.
             if (label.DrawWidth + 8 < DrawWidth && label.DrawHeight + 8 < DrawHeight)
             {
                 Vector2 topLeft = label.Position - label.OriginPosition;
                 label.Position += Vector2.Clamp(topLeft, new Vector2(4), DrawSize - label.DrawSize - new Vector2(4)) - topLeft;
             }
+        }
+
+        /// <summary>
+        /// Whether the way of the cursor that's shown goes through a place.
+        /// </summary>
+        private bool goesThrough(RectangleF place)
+        {
+            for (int i = 1; i < shownWay.Length; i++)
+            {
+                // It can be far between two of its points where it was fast.
+                int steps = 1 + (int)((shownWay[i] - shownWay[i - 1]).Length / 4);
+
+                for (int s = 0; s <= steps; s++)
+                {
+                    if (place.Contains(Vector2.Lerp(shownWay[i - 1], shownWay[i], (float)s / steps)))
+                        return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -453,8 +493,9 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private void place()
         {
-            dot.Alpha = mark.NotPressed ? 0 : 1;
-            line.Alpha = mark.NotPressed || mark.OnIt || nothingThere ? 0 : 0.7f;
+            float shown = missed == null ? 1 : before.Alpha;
+            dot.Alpha = mark.NotPressed ? 0 : shown;
+            line.Alpha = mark.NotPressed || mark.OnIt || nothingThere ? 0 : 0.7f * shown;
 
             Vector2 target = ToLocalSpace(mark.Target);
             Vector2 pressed = ToLocalSpace(mark.Pressed);
@@ -464,6 +505,15 @@ namespace osu.Game.Rulesets.Mods
             ring.Size = new Vector2(radius * 2);
 
             centre.Position = target;
+
+            // The line goes to the one it was for.
+            Vector2 aimedFor = target;
+
+            if (missed != null && mark.Missed is var (missedAt, missedRadius))
+            {
+                missed.Position = aimedFor = ToLocalSpace(missedAt);
+                missed.Size = new Vector2((ToLocalSpace(missedAt + new Vector2(missedRadius, 0)) - aimedFor).Length * 2);
+            }
 
             if (closing != null)
             {
@@ -501,7 +551,7 @@ namespace osu.Game.Rulesets.Mods
             dot.Position = pressed;
 
             // From the edge of the cursor to the middle of what had to be hit.
-            Vector2 between = target - pressed;
+            Vector2 between = aimedFor - pressed;
             line.Position = between.Length > 0 ? pressed + between / between.Length * dot.Width / 2 : pressed;
             line.Width = Math.Max(0, between.Length - dot.Width / 2);
             line.Rotation = MathHelper.RadiansToDegrees(MathF.Atan2(between.Y, between.X));

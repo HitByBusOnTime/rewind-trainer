@@ -149,6 +149,37 @@ namespace osu.Game.Rulesets.Osu.UI
             return (at, (PointerOnScreen(circle.StackedPosition + new Vector2((float)circle.Radius, 0), 0) - at).Length);
         }
 
+        public override (HitObject before, Vector2 from, float area, Vector2 to, float radius)? JumpTo(double noteTime)
+        {
+            var objects = ruleset.Beatmap.HitObjects;
+            starts ??= objects.Select(o => o.StartTime).ToArray();
+
+            int own = Array.BinarySearch(starts, noteTime - 0.5);
+            own = own < 0 ? ~own : own;
+
+            if (own < 1 || own >= objects.Count || Math.Abs(starts[own] - noteTime) > 1)
+                return null;
+
+            OsuHitObject note = objects[own], before = objects[own - 1];
+            float radius = (float)note.Radius;
+
+            // Circles that touch don't have to be left.
+            if (note is Spinner || before is Spinner || Vector2.Distance(before.StackedEndPosition, note.StackedPosition) < 2 * radius)
+                return null;
+
+            // A slider is followed from further away.
+            return (before, before.StackedEndPosition, before is Slider ? radius * DrawableSliderBall.FOLLOW_AREA : radius, note.StackedPosition, radius);
+        }
+
+        public override (Vector2 at, float radius)? EndOnScreen(HitObject note)
+        {
+            if (note is not OsuHitObject circle)
+                return null;
+
+            Vector2 at = PointerOnScreen(circle.StackedEndPosition, 0);
+            return (at, (PointerOnScreen(circle.StackedEndPosition + new Vector2((float)circle.Radius, 0), 0) - at).Length);
+        }
+
         public override (bool over, float most, double fade) AnotherNoteOver(MissMark mark, double noteTime)
         {
             var objects = ruleset.Beatmap.HitObjects;

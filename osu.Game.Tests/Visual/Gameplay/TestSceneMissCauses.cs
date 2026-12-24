@@ -310,6 +310,97 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("shown", () => seenLead?.says, () => Is.EqualTo("stopped short ×3"));
         }
 
+        /// <summary>
+        /// A cursor that came too late as it left the circle before later than it does for hits: the mark is on that one, and says so (2026-12-24, "what causes late hand movement").
+        /// One that left as usual and was slow on the way is still marked on the circle that was missed.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestLeavingTheOneBeforeTooLate(bool sliders)
+        {
+            // After as many as it takes to know when the hand usually leaves, and a few more.
+            const int count = 28, missed = 25;
+            const double usual = 0.35, late = 0.85, arrives = 0.75;
+
+            var objects = Enumerable.Range(0, count).Select(i =>
+            {
+                double start = 1000 + 500 * i;
+                Vector2 at = new Vector2(i % 2 == 0 ? 60 : 420, 40 + 100 * (i / 2 % 4));
+                return sliders && i % 2 == 0
+                    ? (OsuHitObject)new Slider { StartTime = start, Position = at, Path = new SliderPath(PathType.LINEAR, new[] { Vector2.Zero, new Vector2(40, 0) }) }
+                    : new HitCircle { StartTime = start, Position = at };
+            }).ToArray();
+
+            int tried = 0;
+            var clicked = new HashSet<int>();
+            (double noteTime, Vector2 ring, string says)?[] seen = new (double, Vector2, string)?[2];
+
+            AddStep("nothing seen", () =>
+            {
+                tried = 0;
+                clicked.Clear();
+                Array.Clear(seen);
+            });
+
+            play(new OsuRuleset(), new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4, SliderMultiplier = 2 },
+                HitObjects = objects.Cast<HitObject>().ToList(),
+            }, t =>
+            {
+                if (wentBack(t))
+                {
+                    if (clicked.Contains(missed))
+                        tried++;
+
+                    clicked.Clear();
+                }
+
+                slowBefore(t, new[] { objects[missed].StartTime, objects[missed].StartTime + 80 });
+
+                // It's in time for all the others, and for this one from the third try on.
+                (double leave, double arrive) moves(int to) => to != missed || tried > 1 ? (usual, arrives) : (tried == 0 ? late : usual, 1 + 80 / (objects[to].StartTime - objects[to - 1].GetEndTime()));
+
+                Vector2 cursor = objects[0].Position;
+
+                for (int i = 1; i < count; i++)
+                {
+                    double end = objects[i - 1].GetEndTime(), gap = objects[i].StartTime - end;
+                    var (leave, arrive) = moves(i);
+
+                    if (t < end)
+                        break;
+
+                    cursor = Vector2.Lerp(objects[i - 1].EndPosition, objects[i].Position, (float)Math.Clamp(((t - end) / gap - leave) / (arrive - leave), 0, 1));
+
+                    if (t < end + gap * arrive)
+                        break;
+                }
+
+                InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(cursor));
+
+                int now = Array.FindLastIndex(objects, o => o.StartTime <= t);
+                bool held = now >= 0 && objects[now] is Slider slider && t < slider.EndTime + 20;
+
+                if (now >= 0 && t < objects[now].StartTime + 100 && clicked.Add(now))
+                    InputManager.PressKey(Key.Z);
+                else if (!held)
+                    InputManager.ReleaseKey(Key.Z);
+
+                if (tried > 0 && tried <= seen.Length && ((ValueTuple<Vector2[], (Vector2, string)[], string>?)overlayValue("LeadUpShown"))?.Item3 is { Length: > 0 } says
+                    && ((double noteTime, Vector2 dot, Vector2 ring)[]?)overlayValue("MissMarksShown") is { Length: 1 } marks)
+                    seen[tried - 1] = (marks[0].noteTime, Player.DrawableRuleset.Playfield.ToLocalSpace(marks[0].ring), says);
+            }, new Mod[] { new OsuModRewindOnMiss() });
+
+            AddAssert("left too late, then slow on the way", () => linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").Select(l => (string?)l["says"]),
+                () => Is.EqualTo(new[] { "left too late", "cursor too late" }));
+            AddAssert("by how much", () => (double?)rewindLine()["leftLate"] / (objects[missed].StartTime - objects[missed - 1].GetEndTime()), () => Is.EqualTo(late - usual).Within(0.12));
+            AddAssert("on the one before", () => seen[0]?.noteTime, () => Is.EqualTo(objects[missed - 1].GetEndTime()).Within(1));
+            AddAssert("at its end", () => seen[0] is { } first ? Vector2.Distance(first.ring, objects[missed - 1].EndPosition) : double.NaN, () => Is.LessThan(2));
+            AddAssert("and says so", () => seen[0]?.says, () => Is.EqualTo("left too late"));
+            AddAssert("the other on the one missed", () => (seen[1]?.noteTime, seen[1]?.says), () => Is.EqualTo(((double?)objects[missed].StartTime, "cursor too late")));
+        }
+
         private void clickAt(Vector2 position)
         {
             InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(position));
