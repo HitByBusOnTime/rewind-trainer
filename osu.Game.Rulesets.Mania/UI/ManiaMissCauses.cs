@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using osu.Framework.Graphics;
+using osu.Framework.Graphics.Primitives;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.Objects.Drawables;
@@ -35,6 +37,9 @@ namespace osu.Game.Rulesets.Mania.UI
 
         public override Vector2? PressOnScreen(HitObject note, double time)
             => note is ManiaHitObject inColumn && columnAt(inColumn.Column) is Column column ? column.HitObjectContainer.ScreenSpacePositionAtTime(time) : null;
+
+        public override (Vector2 at, Anchor origin)? WordsAt(MissMark mark)
+            => ruleset.Playfield.Stages.Any(s => IsSeen(s, mark)) ? Beside(ruleset.Playfield.Stages.Select(s => s.ScreenSpaceDrawQuad.AABBFloat).Aggregate(RectangleF.Union), mark) : null;
 
         public override MissMark? MarkOfNotPressed(JudgementResult result)
         {

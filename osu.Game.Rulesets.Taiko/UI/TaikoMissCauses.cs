@@ -3,6 +3,7 @@
 
 using System;
 using System.Linq;
+using osu.Framework.Graphics;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Taiko.Objects;
@@ -97,6 +98,12 @@ namespace osu.Game.Rulesets.Taiko.UI
         }
 
         public override Vector2? PressOnScreen(HitObject note, double time) => ((TaikoPlayfield)ruleset.Playfield).HitObjectContainer.ScreenSpacePositionAtTime(time);
+
+        // Under the lane.
+        public override (Vector2 at, Anchor origin)? WordsAt(MissMark mark)
+            => IsSeen(playfield.HitObjectContainer, mark)
+                ? (new Vector2(mark.Target.X, Math.Max(playfield.HitObjectContainer.ScreenSpaceDrawQuad.AABBFloat.Bottom, mark.Target.Y + mark.Radius)), Anchor.TopCentre)
+                : null;
 
         public override MissMark? MarkOfNotPressed(JudgementResult result) => result.HitObject is Hit hit ? markAt(() => hit.StartTime) : null;
 

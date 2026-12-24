@@ -12,6 +12,7 @@ using osu.Framework.Bindables;
 using osu.Framework.Extensions.Color4Extensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Primitives;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Input.Bindings;
@@ -559,7 +560,7 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
-        /// Whether pressing a key with nothing to hit counts as a miss. Needs <see cref="LaneOf(TAction, DrawableRuleset{TObject})"/>.
+        /// Whether pressing a key with nothing to hit counts as a miss. Needs <see cref="LaneOf(TAction, DrawableRuleset{TObject})"/>, or <see cref="MissCauses.ClickedOutside"/> without lanes.
         /// </summary>
         protected virtual bool CountStrayPresses => false;
 
@@ -787,7 +788,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// A press waiting to see whether it hit anything, checked once the input it came with has been handled.
         /// </summary>
-        private (int lane, double time, long frame)? pendingPress;
+        private (int? lane, double time, long frame)? pendingPress;
 
         private long frame;
 
@@ -1351,7 +1352,7 @@ namespace osu.Game.Rulesets.Mods
             }
 
             // Anything judged in the lane of a press means the press was for something.
-            if (pendingPress is { } press && laneOfObject(result.HitObject) == press.lane)
+            if (pendingPress is { lane: int pressed } && laneOfObject(result.HitObject) == pressed)
                 pendingPress = null;
 
             if (phase != Phase.Idle || drawableRuleset.HasReplayLoaded.Value)
@@ -1869,6 +1870,9 @@ namespace osu.Game.Rulesets.Mods
 
         public (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? LeadUpShown => missMark?.LeadUpShown;
 
+        /// <inheritdoc cref="MissMarkDisplay.WordsShown"/>
+        public (RectangleF at, string words)? MissWordsShown => missMark?.WordsShown;
+
         /// <inheritdoc cref="MissMarkDisplay.CirclesShown"/>
         public (Vector2 at, float radius, string text, Vector2 textAt)[] LeadUpCirclesShown => missMark?.CirclesShown ?? Array.Empty<(Vector2, float, string, Vector2)>();
 
@@ -1937,7 +1941,7 @@ namespace osu.Game.Rulesets.Mods
             if (jumping)
                 missMarks.Clear();
             else if (missedBy is { } missed)
-                missMarks.Child = new MissMarkDisplay(missed.mark, missed.noteTime, missed.lead);
+                missMarks.Child = new MissMarkDisplay(missed.mark, missed.noteTime, missed.lead, drawableRuleset.Causes);
 
             missedBy = null;
             way.Clear();
@@ -2020,8 +2024,9 @@ namespace osu.Game.Rulesets.Mods
             }
 
             if ((countStrayPresses || countHeldKeys) && phase == Phase.Idle && !gameplayClock.IsPaused.Value && !drawableRuleset.HasReplayLoaded.Value
-                && laneOfAction(e.Action) is int lane)
+                && (laneOfAction(e.Action) != null || ignoreDuringRewind(e.Action)))
             {
+                int? lane = laneOfAction(e.Action);
                 double time = drawableRuleset.FrameStableClock.CurrentTime;
 
                 if (duringPlay(time))
@@ -2029,8 +2034,8 @@ namespace osu.Game.Rulesets.Mods
                     if (countStrayPresses && !isForSomething(e.Action, time))
                         pendingPress = (lane, time, frame);
 
-                    if (countHeldKeys)
-                        heldKeys[lane] = (time, letGoBy(lane, time));
+                    if (countHeldKeys && lane is int held)
+                        heldKeys[held] = (time, letGoBy(held, time));
                 }
             }
 
@@ -2211,11 +2216,14 @@ namespace osu.Game.Rulesets.Mods
             {
                 pendingPress = null;
 
-                if (phase == Phase.Idle)
+                // Without lanes, what was hit doesn't tell whether it was for something, but where it was does. In time for a note it's a miss of that one.
+                bool stray = press.lane != null || (drawableRuleset.Causes is { ClickedOutside: true } causes && !causes.MissClickedFor());
+
+                if (stray && phase == Phase.Idle)
                 {
-                    var mark = drawableRuleset.MarkOfStrayPress(press.lane, press.time);
-                    rewindFor(press.time, $"stray press in column {press.lane + 1} at {press.time:N0}", practiceLog?.IsNew(press.time) == true, true, cause: MissCauses.WRONG, byRule: true,
-                        mark: mark, lane: press.lane - (mark?.WrongBy ?? 0));
+                    var mark = drawableRuleset.MarkOfStrayPress(press.lane ?? 0, press.time);
+                    rewindFor(press.time, press.lane is int lane ? $"stray press in column {lane + 1} at {press.time:N0}" : $"click on nothing at {press.time:N0}", practiceLog?.IsNew(press.time) == true, true,
+                        cause: MissCauses.WRONG, byRule: true, mark: mark, lane: press.lane - (mark?.WrongBy ?? 0));
                 }
             }
 

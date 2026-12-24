@@ -8,7 +8,9 @@ using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Input;
+using osu.Framework.Input.Events;
 using osu.Framework.Input.StateChanges;
+using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Game.Input;
 using osu.Game.Rulesets.Judgements;
@@ -254,8 +256,8 @@ namespace osu.Game.Rulesets.Osu.UI
             }
 
             // Missed before its time ran out: the next one was clicked, and the game misses all before that. A click nearer to the time of this one was meant for it, and
-            // went to the wrong place (below).
-            if (result.TimeOffset <= hit && now - start > nextStart(start) - now)
+            // went to the wrong place (below), also if the cursor took until now to get there.
+            if (clickedFor?.note != circle && result.TimeOffset <= hit && now - start > nextStart(start) - now)
             {
                 var place = onScreen(circle, cursor);
                 lastMark = (result, place with { Reason = "skipped" });
@@ -304,7 +306,7 @@ namespace osu.Game.Rulesets.Osu.UI
 
             if (elsewhereInTime && !onItInTime)
             {
-                remember(result, new AimMiss(elsewhere, circle.StackedPosition, (float)circle.Radius, comingFrom(circle)), false, elsewhereAt);
+                remember(result, aimAt(circle, elsewhere), false, elsewhereAt);
                 return AIM;
             }
 
@@ -369,6 +371,121 @@ namespace osu.Game.Rulesets.Osu.UI
                     : null,
             };
         }
+
+        /// <summary>
+        /// How long a circle or a slider is still seen as it goes away, in the song's time: as long as in the classic skin. A click there isn't outside of it, only one too many.
+        /// </summary>
+        private const double seen_after = 240;
+
+        public override bool ClickedOutside
+        {
+            get
+            {
+                if (PressCount == 0 || PressAt(0).Used || relax)
+                    return false;
+
+                double time = PressAt(0).Time;
+                Vector2 at = PressAt(0).Position;
+
+                foreach (var circle in circlesSeen())
+                {
+                    if ((!circle.Judged || time <= circle.Result.TimeAbsolute + seen_after) && circle.HitArea.ReceivePositionalInputAt(PointerOnScreen(at, 0)))
+                        return false;
+                }
+
+                // Following a slider, the other button can go down too.
+                return !ruleset.Playfield.HitObjectContainer.AliveObjects.Select(d => d.HitObject).OfType<Slider>()
+                               .Any(s => time >= s.StartTime && time <= s.EndTime + seen_after && Vector2.Distance(at, ballAt(s, time)) <= s.Radius * DrawableSliderBall.FOLLOW_AREA);
+            }
+        }
+
+        private IEnumerable<DrawableHitCircle> circlesSeen()
+        {
+            foreach (var drawable in ruleset.Playfield.HitObjectContainer.AliveObjects)
+            {
+                if (drawable is DrawableHitCircle circle)
+                    yield return circle;
+                else if (drawable is DrawableSlider { HeadCircle: DrawableSliderHead head })
+                    yield return head;
+            }
+        }
+
+        /// <summary>
+        /// The circle that a click next to it was in time for, and when that was. It can't be hit any more, and is missed once it's known what was wrong.
+        /// </summary>
+        private (DrawableHitCircle drawable, HitCircle note, double at)? clickedFor;
+
+        public override bool MissClickedFor()
+        {
+            double time = PressAt(0).Time;
+
+            if (meantFor(time) is not { HitObject: HitCircle note } circle || note is SliderHeadCircle { ClassicSliderBehaviour: true })
+                return false;
+
+            clickedFor = (circle, note, time);
+            Logger.Log($"[click] at {time:N0}, next to the circle at {note.StartTime:N0}: it can't be hit any more");
+
+            // Short of it, the cursor may still get there: whether it does tells if the click or the cursor was too soon or too late.
+            if (aimAt(note, PressAt(0).Position).Kind != AimMiss.SHORT)
+                missNow();
+
+            return true;
+        }
+
+        /// <summary>
+        /// The circle a click at a time was meant for: the one nearest to it that can be hit then.
+        /// </summary>
+        private DrawableHitCircle? meantFor(double time) => circlesSeen().Where(c => !c.Judged && Math.Abs(c.HitObject.StartTime - time) <= HitWindowOf(c.HitObject))
+                                                                         .MinBy(c => Math.Abs(c.HitObject.StartTime - time));
+
+        private void missNow()
+        {
+            if (clickedFor is not var (drawable, note, _))
+                return;
+
+            // Another one can use it by now, and it can have been missed by itself.
+            if (drawable.HitObject == note && !drawable.Judged)
+                drawable.MissForcefully();
+
+            clickedFor = null;
+        }
+
+        public override bool OnPressed(KeyBindingPressEvent<OsuAction> e)
+        {
+            // Another try at it doesn't count.
+            if (!e.Repeat && Counts(e.Action))
+                missNow();
+
+            return base.OnPressed(e);
+        }
+
+        protected override void Update()
+        {
+            base.Update();
+
+            if (clickedFor is not var (_, note, at) || Time.Elapsed == 0)
+                return;
+
+            // Another mistake may have taken the game back before the click.
+            if (Time.Current < at)
+                clickedFor = null;
+            else if (isOn(note, cursor) || Time.Current > note.StartTime + HitWindowOf(note))
+                missNow();
+        }
+
+        public override MissMark? MarkOfStrayPress(int lane, double time)
+        {
+            Vector2 at = PressAt(0).Position;
+
+            // Only the start of a slider that isn't missed by itself.
+            if (meantFor(time)?.HitObject is HitCircle circle)
+                return onScreen(circle, at) with { Aim = aimAt(circle, at), PressedAt = time };
+
+            Vector2 place = PointerOnScreen(at, 0);
+            return new MissMark(place, 0, place) { NothingThere = true, Reason = "extra click", PressedAt = time };
+        }
+
+        private AimMiss aimAt(HitCircle circle, Vector2 clicked) => new AimMiss(clicked, circle.StackedPosition, (float)circle.Radius, comingFrom(circle));
 
         private (JudgementResult result, MissMark mark)? lastMark;
 

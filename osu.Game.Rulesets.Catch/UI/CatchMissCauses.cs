@@ -35,6 +35,18 @@ namespace osu.Game.Rulesets.Catch.UI
         public override Vector2? Pointer => new Vector2(playfield.CatcherArea.Catcher.X, 0);
 
         /// <summary>
+        /// Next to the fruit, away from where the catcher was. Only fruits of the same moment are level with it.
+        /// </summary>
+        public override (Vector2 at, Anchor origin)? WordsAt(MissMark mark)
+        {
+            if (!IsSeen(playfield.HitObjectContainer, mark))
+                return null;
+
+            bool left = mark.Pressed.X > mark.Target.X;
+            return (mark.Target + new Vector2(left ? -mark.Radius : mark.Radius, 0), left ? Anchor.CentreRight : Anchor.CentreLeft);
+        }
+
+        /// <summary>
         /// As high as a fruit is that lands at that time, so the catcher's way goes up between the fruits it was meant for.
         /// </summary>
         public override Vector2 PointerOnScreen(Vector2 pointer, double time)

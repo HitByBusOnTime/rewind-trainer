@@ -107,7 +107,12 @@ namespace osu.Game.Rulesets.Mods
         private readonly bool nothingThere;
 
         /// <summary>
-        /// What led up to it, and what was wrong in words: only while the rewind waits.
+        /// Kept, as where the note is now (<see cref="MissMark.Follow"/>) comes without what was wrong with it.
+        /// </summary>
+        private readonly bool saysSomething;
+
+        /// <summary>
+        /// What led up to it: only while the rewind waits.
         /// </summary>
         private readonly Container before;
 
@@ -117,6 +122,11 @@ namespace osu.Game.Rulesets.Mods
         private readonly Container label;
 
         /// <summary>
+        /// Whether what was wrong could be read when the rewind stopped waiting, as the mark was on the screen.
+        /// </summary>
+        private bool wasSaid;
+
+        /// <summary>
         /// One for each of the notes before: how far from it the press was, and "early" or "late" if it wasn't as good as can be, with the circle that's about
         /// (2026-12-23: "late from what?", "shouldn't it show the circle it came from?").
         /// </summary>
@@ -124,12 +134,16 @@ namespace osu.Game.Rulesets.Mods
 
         private Vector2[] shownWay = Array.Empty<Vector2>();
 
-        public MissMarkDisplay(MissMark mark, double noteTime, LeadUp? lead = null)
+        private readonly MissCauses? causes;
+
+        public MissMarkDisplay(MissMark mark, double noteTime, LeadUp? lead = null, MissCauses? causes = null)
         {
             this.lead = lead;
+            this.causes = causes ?? lead?.Causes;
             this.mark = mark;
             follow = mark.Follow;
             nothingThere = mark.NothingThere;
+            saysSomething = mark.Says != null;
             NoteTime = noteTime;
 
             RelativeSizeAxes = Axes.Both;
@@ -157,14 +171,13 @@ namespace osu.Game.Rulesets.Mods
             foreach (var (signLine, signDot, text, circle, plate) in signs)
                 before.AddRange(new Drawable[] { circle, signLine, signDot, plate, text });
 
-            // Under a circle, beside a note in a lane, where the notes before it are under it.
-            before.Add(label = new Container
+            Add(label = new Container
             {
-                Origin = mark.Follow != null ? Anchor.CentreLeft : Anchor.TopCentre,
+                Origin = Anchor.TopCentre,
                 AutoSizeAxes = Axes.Both,
                 Masking = true,
                 CornerRadius = 4,
-                Alpha = mark.Says == null ? 0 : 1,
+                Alpha = 0,
                 Children = new Drawable[]
                 {
                     new Box { RelativeSizeAxes = Axes.Both, Colour = Color4.Black, Alpha = 0.65f },
@@ -276,6 +289,7 @@ namespace osu.Game.Rulesets.Mods
                 visible = 0;
 
             Alpha = visible * (1 - (float)Interpolation.ApplyEasing(Easing.InOutSine, Hidden));
+            say(visibility > 0, withLeadUp, step);
             before.Alpha = (float)Interpolation.Lerp(before.Alpha, withLeadUp ? 1 : 0, step);
 
             if (before.Alpha > 0.02f)
@@ -283,6 +297,53 @@ namespace osu.Game.Rulesets.Mods
             else if (!withLeadUp)
                 before.Alpha = 0;
         }
+
+        /// <summary>
+        /// What was wrong in words, and only where it's seen what they're about (2026-12-24: "it says the mistake but its off screen"). On a fast map the mark of a note that scrolls is
+        /// often still outside the screen for as long as the rewind waits: then they come in with it, and stay until it's passed.
+        /// </summary>
+        private void say(bool shown, bool waiting, double step)
+        {
+            bool there = !Follows || DrawRectangle.Contains(ToLocalSpace(mark.Target)) && causes?.WordsAt(mark) != null;
+
+            if (waiting)
+                wasSaid = there;
+
+            bool saying = saysSomething && shown && there && (waiting || Follows && !wasSaid);
+            label.Alpha = (float)Interpolation.Lerp(label.Alpha, saying ? 1 : 0, step);
+
+            if (!saying && label.Alpha < 0.02f)
+                label.Alpha = 0;
+
+            if (label.Alpha > 0)
+                placeWords();
+        }
+
+        private void placeWords()
+        {
+            const float gap = 6;
+
+            // Beside what the notes move in, as they can still be there while it's played.
+            if (causes?.WordsAt(mark) is var (at, origin))
+            {
+                label.Origin = origin;
+                label.Position = ToLocalSpace(at) + gap * new Vector2(origin.HasFlag(Anchor.x0) ? 1 : origin.HasFlag(Anchor.x2) ? -1 : 0, origin.HasFlag(Anchor.y0) ? 1 : 0);
+            }
+            else
+                label.Position = ToLocalSpace(mark.Target) + new Vector2(0, Math.Max((nothingThere ? dot : ring).Height, closing?.Height ?? 0) / 2 + gap);
+
+            // All of them to be read, also next to the edge.
+            if (label.DrawWidth + 8 < DrawWidth && label.DrawHeight + 8 < DrawHeight)
+            {
+                Vector2 topLeft = label.Position - label.OriginPosition;
+                label.Position += Vector2.Clamp(topLeft, new Vector2(4), DrawSize - label.DrawSize - new Vector2(4)) - topLeft;
+            }
+        }
+
+        /// <summary>
+        /// The words, and where they are on the screen, while they can be seen. For tests.
+        /// </summary>
+        public (RectangleF at, string words)? WordsShown => Alpha > 0 && label.Alpha > 0 ? (label.ScreenSpaceDrawQuad.AABBFloat, says.Text.ToString()) : null;
 
         /// <summary>
         /// Where the dot and the ring are, on the screen.
@@ -293,7 +354,7 @@ namespace osu.Game.Rulesets.Mods
         /// What of the lead-up shows now: the way on the screen, and the signs on the notes before with what they say. For tests.
         /// </summary>
         public (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? LeadUpShown => Alpha > 0 && before.Alpha > 0
-            ? (shownWay.Select(v => ToScreenSpace(v)).ToArray(), signs.Where(s => s.dot.Alpha > 0).Select(s => (s.dot.ScreenSpaceDrawQuad.Centre, s.text.Text.ToString())).ToArray(), says.Text.ToString())
+            ? (shownWay.Select(v => ToScreenSpace(v)).ToArray(), signs.Where(s => s.dot.Alpha > 0).Select(s => (s.dot.ScreenSpaceDrawQuad.Centre, s.text.Text.ToString())).ToArray(), label.Alpha > 0 ? says.Text.ToString() : string.Empty)
             : null;
 
         /// <summary>
@@ -317,15 +378,6 @@ namespace osu.Game.Rulesets.Mods
 
         private void placeLeadUp()
         {
-            label.Position = ToLocalSpace(mark.Target) + (Follows ? new Vector2((nothingThere ? dot : ring).Width / 2 + 6, 0) : new Vector2(0, Math.Max(ring.Height, closing?.Height ?? 0) / 2 + 6));
-
-            // Always to be seen: a fast map's note is often still outside the screen where it waits after a rewind.
-            if (label.DrawWidth + 8 < DrawWidth && label.DrawHeight + 8 < DrawHeight)
-            {
-                Vector2 topLeft = label.Position - label.OriginPosition;
-                label.Position += Vector2.Clamp(topLeft, new Vector2(4), DrawSize - label.DrawSize - new Vector2(4)) - topLeft;
-            }
-
             if (lead == null)
                 return;
 

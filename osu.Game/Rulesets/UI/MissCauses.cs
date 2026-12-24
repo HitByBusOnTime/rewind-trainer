@@ -3,6 +3,7 @@
 
 using System;
 using osu.Framework.Graphics;
+using osu.Framework.Graphics.Primitives;
 using osu.Framework.Input.Bindings;
 using osu.Framework.Input.Events;
 using osu.Game.Rulesets.Judgements;
@@ -68,7 +69,20 @@ namespace osu.Game.Rulesets.UI
         /// What to show for a press in a lane with nothing to hit there (a rewind by rule, before any note is missed): the note it was likely meant for, in another
         /// lane near its time, or else only where the press was.
         /// </summary>
+        /// <param name="lane">Its lane, 0 in modes without them.</param>
+        /// <param name="time">When it was pressed.</param>
         public virtual MissMark? MarkOfStrayPress(int lane, double time) => null;
+
+        /// <summary>
+        /// For modes where notes are clicked at a place of their own: whether the last click was next to everything there is to click.
+        /// </summary>
+        public virtual bool ClickedOutside => false;
+
+        /// <summary>
+        /// Misses the note that the last click was in time for but went past. That can take a moment, to see what was wrong with it.
+        /// </summary>
+        /// <returns>Whether there is such a note.</returns>
+        public virtual bool MissClickedFor() => false;
 
         /// <summary>
         /// What to show for a key held for too long (a rewind by rule): from what it was pressed for to where it was still down.
@@ -106,6 +120,25 @@ namespace osu.Game.Rulesets.UI
         /// For notes that scroll: where on the screen a note would be hit at a time, in its lane. Null in other modes.
         /// </summary>
         public virtual Vector2? PressOnScreen(HitObject note, double time) => null;
+
+        /// <summary>
+        /// For notes that scroll: where on the screen the words about a mark go, and which side of them is there. They move with it, next to what the notes move in, so they're never
+        /// over a note that's still to be played. Null in other modes, and as long as the mark is where notes aren't seen yet.
+        /// </summary>
+        public virtual (Vector2 at, Anchor origin)? WordsAt(MissMark mark) => null;
+
+        /// <summary>
+        /// Whether a mark is where notes are seen, at least half of it.
+        /// </summary>
+        /// <param name="notes">What the notes move in.</param>
+        /// <param name="mark">The mark.</param>
+        protected static bool IsSeen(Drawable notes, MissMark mark) => notes.ScreenSpaceDrawQuad.AABBFloat.Inflate(new Vector2(mark.Radius)).Contains(mark.Target);
+
+        /// <summary>
+        /// Level with a mark where notes fall, on the side it's nearer to.
+        /// </summary>
+        protected static (Vector2 at, Anchor origin) Beside(RectangleF notes, MissMark mark)
+            => mark.Target.X < notes.Centre.X - 1 ? (new Vector2(notes.Left, mark.Target.Y), Anchor.CentreRight) : (new Vector2(notes.Right, mark.Target.Y), Anchor.CentreLeft);
 
         /// <summary>
         /// For notes with a place of their own: where on the screen a note is, and half its size there. Null in other modes.
@@ -410,7 +443,7 @@ namespace osu.Game.Rulesets.UI
         /// </summary>
         protected virtual bool CanHit(in Press press, HitObject hitObject) => true;
 
-        public bool OnPressed(KeyBindingPressEvent<TAction> e)
+        public virtual bool OnPressed(KeyBindingPressEvent<TAction> e)
         {
             if (!e.Repeat && Counts(e.Action))
             {

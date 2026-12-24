@@ -9,17 +9,20 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Primitives;
 using osu.Framework.Input.Bindings;
 using osu.Framework.Screens;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Input;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Catch;
 using osu.Game.Rulesets.Catch.Mods;
 using osu.Game.Rulesets.Catch.Objects;
 using osu.Game.Rulesets.Mania;
+using osu.Game.Rulesets.Mania.Configuration;
 using osu.Game.Rulesets.Mania.Mods;
 using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.UI;
@@ -33,6 +36,7 @@ using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Taiko;
 using osu.Game.Rulesets.Taiko.Mods;
 using osu.Game.Rulesets.Taiko.Objects;
+using osu.Game.Rulesets.Taiko.UI;
 using osu.Game.Rulesets.UI;
 using osu.Game.Screens.Play;
 using osuTK;
@@ -304,13 +308,13 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("when the cursor came", () => linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").Select(l => (double?)l["cursorCame"] ?? double.NaN).ToArray(),
                 () => Has.Exactly(3).NaN.And.Exactly(2).InRange(-100d, 0d).And.Exactly(1).InRange(60d, 200d));
             AddAssert("shown", () => seenLead?.says, () => Is.EqualTo("stopped short ×3"));
+        }
 
-            void clickAt(Vector2 position)
-            {
-                InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(position));
-                InputManager.PressKey(Key.Z);
-                InputManager.ReleaseKey(Key.Z);
-            }
+        private void clickAt(Vector2 position)
+        {
+            InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(position));
+            InputManager.PressKey(Key.Z);
+            InputManager.ReleaseKey(Key.Z);
         }
 
         [TearDownSteps]
@@ -691,6 +695,7 @@ namespace osu.Game.Tests.Visual.Gameplay
         [TestCase("osu, hit early for SS", "too early")]
         [TestCase("osu, hit late for SS", "too late")]
         [TestCase("osu, relax", "not reached")]
+        [TestCase("osu, nothing there", "extra click")]
         [TestCase("taiko, the other colour", "wrong colour")]
         [TestCase("taiko, no press", "not pressed")]
         [TestCase("taiko, nothing there", "extra press")]
@@ -739,6 +744,13 @@ namespace osu.Game.Tests.Visual.Gameplay
                                                                                            && Vector2.Distance(Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(m.ring), place) < 5);
                     AddUntilStep("not what it was before, when it isn't clicked at all", () => (string?)linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").ElementAtOrDefault(1)?["says"],
                         () => Is.EqualTo("not pressed"));
+                    break;
+
+                case "osu, nothing there":
+                    var nowhere = new Vector2(20, 350);
+                    mistakeSays(new OsuRuleset(), circles, new OsuModRewindOnMiss(), says, (2500, () => tap(place)), (2700, () => tap(next)), (4000, () => tap(nowhere)));
+                    AddAssert("where the click was", () => seenMark is { } m && Vector2.Distance(Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(m.dot), nowhere) < 5);
+                    AddAssert("by the rule", () => (bool?)rewindLine()["rule"], () => Is.True);
                     break;
 
                 case "osu, slider let go of":
@@ -888,6 +900,10 @@ namespace osu.Game.Tests.Visual.Gameplay
                 if (seenLead is { says: { Length: > 0 } now } && !said.Contains(now))
                     said.Add(now);
 
+                // What went wrong can still be outside the screen as long as the game waits. Then it's said as it comes in.
+                if (overlayValue("MissWordsShown") is (RectangleF _, string words) && !said.Contains(words))
+                    said.Add(words);
+
                 slowBefore(t, script.Skip(done).Select(s => s.at));
 
                 while (done < script.Length && t >= script[done].at)
@@ -896,6 +912,211 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("everything was pressed", () => done, () => Is.EqualTo(script.Length));
             AddAssert("in the record", () => (string?)rewindLine()["says"], () => Is.EqualTo(says));
             AddUntilStep("on the screen", () => seenLead?.says == says || said.Contains(says));
+        }
+
+        /// <summary>
+        /// A click next to a circle that was in time for it is a miss (2026-12-24: "for osu make it so if i click outside of a circle it counts as a miss"): another click on the circle, still
+        /// in time, doesn't hit it any more. Short of it, that waits for the cursor to get there, as that tells what was wrong.
+        /// </summary>
+        [TestCase(true, 330, AimMiss.PAST, "too far")]
+        [TestCase(true, 130, AimMiss.SHORT, "cursor too late")]
+        [TestCase(false, 330, null, null)]
+        public void TestAClickNextToACircleIsAMiss(bool counts, float x, string? kind, string? says)
+        {
+            Vector2 first = new Vector2(50, 200), place = new Vector2(230, 200);
+            (double at, Vector2 to)[] firstTry = { (1000, first), (2480, new Vector2(x, 200)), (2560, place), (4500, first) };
+            var toClick = firstTry.ToList();
+            bool besideIt = false;
+
+            play(new OsuRuleset(), new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4 },
+                HitObjects = { new HitCircle { StartTime = 1000, Position = first }, new HitCircle { StartTime = 2500, Position = place }, new HitCircle { StartTime = 4500, Position = first } },
+            }, t =>
+            {
+                if (wentBack(t) && besideIt)
+                    toClick = new (double at, Vector2 to)[] { (1000, first), (2500, place), (4500, first) }.Where(c => c.at >= t).ToList();
+
+                slowBefore(t, toClick.Select(c => c.at));
+
+                while (toClick.Count > 0 && t >= toClick[0].at)
+                {
+                    clickAt(toClick[0].to);
+                    besideIt |= toClick[0].to.X == x;
+                    toClick.RemoveAt(0);
+                }
+            }, new Mod[] { new OsuModRewindOnMiss { RewindOnStrayPresses = { Value = counts } } }, "end");
+
+            AddAssert(counts ? "one rewind" : "no rewind", () => linesOf(PracticeLog.FILENAME).Count(l => (string?)l["t"] == "rewind"), () => Is.EqualTo(counts ? 1 : 0));
+
+            if (counts)
+            {
+                AddAssert("a miss of that circle", () => ((double?)rewindLine()["missed"], (string?)rewindLine()["cause"], (bool?)rewindLine()["rule"] == true), () => Is.EqualTo((2500d, MissCauses.AIM, false)));
+                AddAssert("in the right way", () => ((string?)rewindLine()["aimKind"], (string?)rewindLine()["says"]), () => Is.EqualTo((kind, says)));
+            }
+        }
+
+        /// <summary>
+        /// Clicks that hit nothing but aren't outside of what's there: a second one on a circle, one on a circle that can't be hit yet, the other button on a slider that's
+        /// being followed, and those around a spinner.
+        /// </summary>
+        [Test]
+        public void TestClicksOnSomethingAreFine()
+        {
+            Vector2 first = new Vector2(100, 200), second = new Vector2(300, 100), start = new Vector2(100, 300), last = new Vector2(400, 200);
+            var buttons = new HashSet<Key>();
+            int done = 0;
+
+            Vector2 ball(double t) => start + new Vector2((float)Math.Clamp((t - 5000) / 1500, 0, 1) * 300, 0);
+
+            (double at, Action act)[] script =
+            {
+                (1000, () => clickAt(first)), (1080, () => clickAt(first)),
+                (2100, () => clickAt(second)), (3500, () => clickAt(second)),
+                (5000, () => { InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(start)); down(Key.Z); }), (5700, () => { down(Key.X); up(Key.X); }), (6550, () => up(Key.Z)),
+                (7850, () => clickAt(first)), (8150, () => clickAt(second)), (8450, () => clickAt(first)),
+                (10000, () => clickAt(last)),
+            };
+
+            void down(Key key) { buttons.Add(key); InputManager.PressKey(key); }
+            void up(Key key) { buttons.Remove(key); InputManager.ReleaseKey(key); }
+
+            var map = new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4, ApproachRate = 0, SliderMultiplier = 1, SliderTickRate = 1 },
+                HitObjects =
+                {
+                    new HitCircle { StartTime = 1000, Position = first }, new HitCircle { StartTime = 3500, Position = second },
+                    new Slider { StartTime = 5000, Position = start, Path = new SliderPath(PathType.LINEAR, new[] { Vector2.Zero, new Vector2(300, 0) }) },
+                    // Too short to need any turns.
+                    new Spinner { StartTime = 8000, EndTime = 8300 }, new HitCircle { StartTime = 10000, Position = last },
+                },
+            };
+            // 100 a beat: the slider takes 1500 ms.
+            map.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 500 });
+
+            play(new OsuRuleset(), map, t =>
+            {
+                slowBefore(t, script.Skip(done).Select(s => s.at));
+
+                if (buttons.Count > 0)
+                    InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(ball(t)));
+
+                while (done < script.Length && t >= script[done].at)
+                    script[done++].act();
+            }, new Mod[] { new OsuModRewindOnMiss() }, "end");
+
+            AddAssert("everything was clicked", () => done, () => Is.EqualTo(script.Length));
+            AddAssert("no rewind", () => linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").Select(l => l.ToString()), () => Is.Empty);
+        }
+
+        /// <summary>
+        /// What was reported: on a fast map the words were at the top of the screen, over another note, while the mistake was still above it (2026-12-24: "it says the mistake but its off
+        /// screen"). They come in with its mark, level with it or under it, and next to what the notes move in.
+        /// </summary>
+        [TestCase("mania")]
+        [TestCase("taiko")]
+        [TestCase("catch", Description = "\"same for taiko and catch\"")]
+        public void TestTheWordsComeWithTheMark(string mode)
+        {
+            bool taiko = mode == "taiko", catching = mode == "catch";
+            const double pressed = 2500;
+            ScheduledDelegate? watcher = null;
+            bool waitedInSilence = false;
+            var inPlay = new List<string>();
+            var wrong = new List<string>();
+
+            AddStep("notes pass fast", () => ((ManiaRulesetConfigManager)RulesetConfigs.GetConfigFor(new ManiaRuleset())!).SetValue(ManiaRulesetSetting.ScrollSpeed, 40d));
+            AddStep("watch the words", () =>
+            {
+                var playerBefore = Player;
+                watcher = Scheduler.AddDelayed(() => watch(playerBefore), 0, true);
+            });
+
+            void watch(TestPlayer? playerBefore)
+            {
+                if (Player == playerBefore || Player?.IsLoaded != true || overlayValue("MissMarkShown") is not (Vector2 _, Vector2 mark, float radius))
+                    return;
+
+                double time = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+                var words = (((RectangleF at, string)?)overlayValue("MissWordsShown"))?.at;
+                var screen = Player.DrawableRuleset.ScreenSpaceDrawQuad.AABBFloat;
+
+                if (Player.GameplayClockContainer.IsRunning)
+                {
+                    if (words is not { } at || time > pressed)
+                        return;
+
+                    // Where the notes are (in catch the fruit it's about), and how far from being level with the mark or right under it.
+                    var notes = Player.DrawableRuleset.Playfield switch
+                    {
+                        ManiaPlayfield mania => mania.Stages[0].ScreenSpaceDrawQuad.AABBFloat,
+                        TaikoPlayfield lane => lane.HitObjectContainer.ScreenSpaceDrawQuad.AABBFloat,
+                        _ => new RectangleF(mark.X - radius, mark.Y, radius * 2, 1),
+                    };
+                    bool besideThem = taiko ? at.Top >= notes.Bottom - 1 : at.Right <= notes.Left + 1 || at.Left >= notes.Right - 1;
+                    float off = taiko ? at.Centre.X - mark.X : at.Centre.Y - mark.Y;
+                    bool nextToTheEdge = taiko ? mark.X > screen.Right - at.Width : mark.Y < screen.Top + at.Height;
+                    string seen = $"at {time:0}: mark {mark}, words {at}, notes {notes}, screen {screen}";
+
+                    if (!screen.Contains(mark) || !besideThem || Math.Abs(off) > 1 && !nextToTheEdge)
+                        wrong.Add(seen);
+                    else if (!nextToTheEdge)
+                        inPlay.Add(seen);
+                }
+                else if (!screen.Contains(mark))
+                    waitedInSilence |= words == null;
+            }
+
+            var times = new[] { 1000d, 1300, 1600, 1900, 2200, 5000 };
+            var toPress = catching ? new List<double>() : times[..5].Append(pressed).ToList();
+            bool extraDone = false;
+
+            void hit()
+            {
+                var key = taiko ? new TaikoRuleset().GetDefaultKeyBindings().First(b => b.GetAction<TaikoAction>() == TaikoAction.LeftCentre)
+                    : new ManiaRuleset().GetDefaultKeyBindings(((ManiaPlayfield)Player.DrawableRuleset.Playfield).TotalColumns).First(b => b.GetAction<ManiaAction>() == ManiaAction.Key2);
+                InputManager.PressKey((Key)key.KeyCombination.Keys.First());
+                InputManager.ReleaseKey((Key)key.KeyCombination.Keys.First());
+            }
+
+            var map = new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4, ApproachRate = 10 },
+                // In catch one far from the catcher, which stays where it is.
+                HitObjects = catching ? times.Append(pressed).Order().Select(t => (HitObject)new Fruit { StartTime = t, X = t == pressed ? 60 : 256 }).ToList()
+                    : times.Select(t => taiko ? new Hit { StartTime = t } : (HitObject)new Note { StartTime = t, Column = 1 }).ToList(),
+            };
+            map.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 150 });
+
+            play(taiko ? new TaikoRuleset() : catching ? new CatchRuleset() : new ManiaRuleset(), map, t =>
+            {
+                if (catching)
+                    return;
+
+                // The notes again after the rewind, but not the extra press.
+                if (wentBack(t))
+                    toPress = times[..5].Where(note => note >= t).Concat(extraDone ? Array.Empty<double>() : new[] { pressed }).ToList();
+
+                slowBefore(t, toPress);
+
+                while (toPress.Count > 0 && t >= toPress[0])
+                {
+                    extraDone |= toPress[0] == pressed;
+                    toPress.RemoveAt(0);
+                    hit();
+                }
+            }, new Mod[] { taiko ? new TaikoModRewindOnMiss() : catching ? new CatchModRewindOnMiss() : new ManiaModRewindOnMiss() }, "rewind");
+
+            AddAssert("rewound for the mistake", () => (string?)rewindLine()["says"], () => Is.EqualTo(catching ? "too short" : "extra press"));
+            AddUntilStep("nothing is said while its mark is outside", () => waitedInSilence);
+            AddUntilStep("it's said once the mark is there", () => inPlay.Count, () => Is.GreaterThan(3));
+            AddAssert("always with it, and beside the notes", () => wrong, () => Is.Empty);
+            AddStep("stop watching", () =>
+            {
+                watcher?.Cancel();
+                ((ManiaRulesetConfigManager)RulesetConfigs.GetConfigFor(new ManiaRuleset())!).SetValue(ManiaRulesetSetting.ScrollSpeed, 8d);
+            });
         }
 
         /// <summary>
