@@ -677,6 +677,228 @@ namespace osu.Game.Tests.Visual.Gameplay
         }
 
         /// <summary>
+        /// Every kind of mistake says what it was while the game waits after the rewind, and in the record (2026-12-24: "give a visual feedback to all the types of mistakes so every
+        /// mistake has a reason"). Nothing was said for 158 of the player's last 380 rewinds, 89 of them sliders that were let go of.
+        /// </summary>
+        [TestCase("osu, clicked early", "too early")]
+        [TestCase("osu, on it without a click", "not clicked in time")]
+        [TestCase("osu, no click", "not pressed")]
+        [TestCase("osu, the next one clicked", "skipped")]
+        [TestCase("osu, slider let go of", "let go too early")]
+        [TestCase("osu, slider let go of with strict tracking", "let go too early")]
+        [TestCase("osu, slider let go of with the other button down", "let go too early")]
+        [TestCase("osu, spinner", "not spun enough")]
+        [TestCase("osu, hit early for SS", "too early")]
+        [TestCase("osu, hit late for SS", "too late")]
+        [TestCase("osu, relax", "not reached")]
+        [TestCase("taiko, the other colour", "wrong colour")]
+        [TestCase("taiko, no press", "not pressed")]
+        [TestCase("taiko, nothing there", "extra press")]
+        [TestCase("taiko, drum roll", "too few hits")]
+        [TestCase("taiko, hit late for SS", "too late")]
+        [TestCase("mania, no press", "not pressed")]
+        [TestCase("mania, nothing there", "extra press")]
+        [TestCase("mania, long note let go of", "let go too early")]
+        [TestCase("mania, long note held on", "let go too late")]
+        [TestCase("mania, key held", "held too long")]
+        [TestCase("mania, hit early for SS", "too early")]
+        [TestCase("mania, long note let go of late for SS", "let go too late")]
+        public void TestEveryMistakeSaysWhy(string mistake, string says)
+        {
+            var place = new Vector2(150, 150);
+            var next = new Vector2(400, 250);
+            var circles = new HitObject[] { new HitCircle { StartTime = 2500, Position = place }, new HitCircle { StartTime = 2700, Position = next }, new HitCircle { StartTime = 6000, Position = place } };
+            var slider = new HitObject[]
+            {
+                new Slider { StartTime = 2500, Position = place, Path = new SliderPath(PathType.LINEAR, new[] { Vector2.Zero, new Vector2(300, 0) }) }, new HitCircle { StartTime = 6000, Position = place },
+            };
+            var hits = new HitObject[] { new Hit { StartTime = 1000 }, new Hit { StartTime = 2500 }, new Hit { StartTime = 6000 } };
+            var notes = new HitObject[] { new Note { StartTime = 1000, Column = 1 }, new Note { StartTime = 2500, Column = 1 }, new Note { StartTime = 6000, Column = 1 } };
+            var longNote = new HitObject[] { new Note { StartTime = 1000, Column = 1 }, new HoldNote { StartTime = 2500, Duration = 1500, Column = 1 }, new Note { StartTime = 6500, Column = 1 } };
+            const string don = "don", kat = "kat", key = "key";
+
+            switch (mistake)
+            {
+                case "osu, clicked early":
+                    mistakeSays(new OsuRuleset(), circles, new OsuModRewindOnMiss(), says, (2200, () => tap(place)));
+                    AddAssert("early by as much", () => (double?)rewindLine()["offBy"], () => Is.InRange(-300, -200));
+                    break;
+
+                case "osu, on it without a click":
+                    mistakeSays(new OsuRuleset(), circles[..1].Append(circles[2]), new OsuModRewindOnMiss(), says, (2000, () => move(place)));
+                    AddAssert("the cursor is on it", () => seenMark is { } m && Vector2.Distance(m.dot, m.ring) < 5);
+                    break;
+
+                case "osu, no click":
+                    mistakeSays(new OsuRuleset(), circles, new OsuModRewindOnMiss(), says, (2000, () => move(new Vector2(20, 350))));
+                    break;
+
+                case "osu, the next one clicked":
+                    mistakeSays(new OsuRuleset(), circles, new OsuModRewindOnMiss(), says, (2680, () => tap(next)));
+                    AddAssert("from the click to the one skipped", () => seenMark is { } m && Vector2.Distance(Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(m.dot), next) < 5
+                                                                                           && Vector2.Distance(Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(m.ring), place) < 5);
+                    AddUntilStep("not what it was before, when it isn't clicked at all", () => (string?)linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").ElementAtOrDefault(1)?["says"],
+                        () => Is.EqualTo("not pressed"));
+                    break;
+
+                case "osu, slider let go of":
+                    mistakeSays(new OsuRuleset(), slider, new OsuModRewindOnMiss(), says, (2500, () => press(place, Key.Z)), (2600, () => release(Key.Z)));
+                    AddAssert("where the button went up", () => ballOfMark(), () => Is.InRange(place.X, place.X + 100));
+                    break;
+
+                case "osu, slider let go of with strict tracking":
+                    mistakeSays(new OsuRuleset(), slider, new Mod[] { new OsuModRewindOnMiss(), new OsuModStrictTracking() }, says, (2500, () => press(place, Key.Z)), (2600, () => release(Key.Z)));
+                    AddAssert("where the button went up", () => ballOfMark(), () => Is.InRange(place.X, place.X + 100));
+                    AddAssert("timing", () => (string?)rewindLine()["cause"], () => Is.EqualTo(MissCauses.TIMING));
+                    break;
+
+                case "osu, slider let go of with the other button down":
+                    // Pressed somewhere else first: on the slider that would be the button it's followed with.
+                    mistakeSays(new OsuRuleset(), slider, new Mod[] { new OsuModRewindOnMiss(), new OsuModStrictTracking() }, says,
+                        (1500, () => press(next, Key.X)), (2500, () => press(place, Key.Z)), (2600, () => release(Key.Z)));
+                    break;
+
+                case "osu, spinner":
+                    mistakeSays(new OsuRuleset(), new HitObject[] { new Spinner { StartTime = 2000, Duration = 2000 }, circles[2] }, new OsuModRewindOnMiss(), says);
+                    break;
+
+                case "osu, hit early for SS":
+                    mistakeSays(new OsuRuleset(), circles, new OsuModRewindOnNotSS(), says, (2350, () => tap(place)));
+                    break;
+
+                case "osu, hit late for SS":
+                    mistakeSays(new OsuRuleset(), circles[..1].Append(circles[2]), new OsuModRewindOnNotSS(), says, (2620, () => tap(place)));
+                    break;
+
+                case "osu, relax":
+                    mistakeSays(new OsuRuleset(), circles, new Mod[] { new OsuModRewindOnMiss(), new OsuModRelax() }, says, (2000, () => move(new Vector2(20, 350))));
+                    break;
+
+                case "taiko, the other colour":
+                    mistakeSays(new TaikoRuleset(), hits, new TaikoModRewindOnMiss(), says, (1000, () => hit(don)), (2500, () => hit(kat)));
+                    AddUntilStep("not what it was before, when nothing is pressed", () => (string?)linesOf(PracticeLog.FILENAME).Where(l => (string?)l["t"] == "rewind").ElementAtOrDefault(1)?["says"],
+                        () => Is.EqualTo("not pressed"));
+                    break;
+
+                case "taiko, no press":
+                    mistakeSays(new TaikoRuleset(), hits, new TaikoModRewindOnMiss(), says, (1000, () => hit(don)));
+                    break;
+
+                case "taiko, nothing there":
+                    mistakeSays(new TaikoRuleset(), hits, new TaikoModRewindOnMiss(), says, (1000, () => hit(don)), (1700, () => hit(don)));
+                    break;
+
+                case "taiko, drum roll":
+                    mistakeSays(new TaikoRuleset(), new[] { hits[0], new DrumRoll { StartTime = 2000, Duration = 1000 }, hits[2] }, new TaikoModRewindOnMiss(), says, (1000, () => hit(don)));
+                    break;
+
+                case "taiko, hit late for SS":
+                    mistakeSays(new TaikoRuleset(), hits, new TaikoModRewindOnNotSS(), says, (1000, () => hit(don)), (2580, () => hit(don)));
+                    break;
+
+                case "mania, no press":
+                    mistakeSays(new ManiaRuleset(), notes, new ManiaModRewindOnMiss(), says, (1000, () => hit(key)));
+                    break;
+
+                case "mania, nothing there":
+                    mistakeSays(new ManiaRuleset(), notes, new ManiaModRewindOnMiss(), says, (1000, () => hit(key)), (1700, () => hit(key)));
+                    break;
+
+                case "mania, long note let go of":
+                    mistakeSays(new ManiaRuleset(), longNote, new ManiaModRewindOnMiss(), says, (1000, () => hit(key)), (2500, () => InputManager.PressKey(keyOf(key))), (3000, () => InputManager.ReleaseKey(keyOf(key))));
+                    AddAssert("a second before its end", () => (double?)rewindLine()["offBy"], () => Is.InRange(-1010, -900));
+                    break;
+
+                case "mania, long note held on":
+                    mistakeSays(new ManiaRuleset(), longNote, new ManiaModRewindOnMiss { RewindOnHeldKeys = { Value = false } }, says, (1000, () => hit(key)), (2500, () => InputManager.PressKey(keyOf(key))));
+                    break;
+
+                case "mania, key held":
+                    mistakeSays(new ManiaRuleset(), notes, new ManiaModRewindOnMiss { RewindOnHeldKeys = { Value = true } }, says, (1000, () => hit(key)), (2500, () => InputManager.PressKey(keyOf(key))));
+                    AddAssert("on the note it was for", () => (double?)rewindLine()["offBy"], () => Is.InRange(50, 1500));
+                    break;
+
+                case "mania, hit early for SS":
+                    mistakeSays(new ManiaRuleset(), notes, new ManiaModRewindOnNotSS(), says, (1000, () => hit(key)), (2400, () => hit(key)));
+                    break;
+
+                case "mania, long note let go of late for SS":
+                    mistakeSays(new ManiaRuleset(), longNote[1..], new ManiaModRewindOnNotSS { RewindOnHeldKeys = { Value = false } }, says, (2500, () => InputManager.PressKey(keyOf(key))),
+                        (4150, () => InputManager.ReleaseKey(keyOf(key))));
+                    break;
+
+                default:
+                    throw new ArgumentException(mistake);
+            }
+
+            AddStep("let go of everything", () =>
+            {
+                foreach (var held in new[] { Key.Z, Key.X, keyOf(key) })
+                    InputManager.ReleaseKey(held);
+            });
+
+            void move(Vector2 to) => InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(to));
+
+            void press(Vector2 at, Key button)
+            {
+                move(at);
+                InputManager.PressKey(button);
+            }
+
+            void release(Key button) => InputManager.ReleaseKey(button);
+
+            void tap(Vector2 at)
+            {
+                press(at, Key.Z);
+                release(Key.Z);
+            }
+
+            void hit(string what)
+            {
+                InputManager.PressKey(keyOf(what));
+                InputManager.ReleaseKey(keyOf(what));
+            }
+
+            Key keyOf(string what)
+            {
+                if (what != key)
+                    return (Key)new TaikoRuleset().GetDefaultKeyBindings().First(b => b.GetAction<TaikoAction>() == (what == don ? TaikoAction.LeftCentre : TaikoAction.LeftRim)).KeyCombination.Keys.First();
+
+                int columns = (Player.DrawableRuleset.Playfield as ManiaPlayfield)?.TotalColumns ?? 4;
+                return (Key)new ManiaRuleset().GetDefaultKeyBindings(columns).First(b => b.GetAction<ManiaAction>() == ManiaAction.Key2).KeyCombination.Keys.First();
+            }
+
+            // Not where the cursor was: it was on it.
+            float ballOfMark() => seenMark!.Value.dot != seenMark!.Value.ring ? float.NaN : Player.DrawableRuleset.Playfield.ScreenSpaceToGamefield(seenMark!.Value.ring).X;
+        }
+
+        private void mistakeSays(Ruleset ruleset, IEnumerable<HitObject> objects, Mod mod, string says, params (double at, Action act)[] script) => mistakeSays(ruleset, objects, new[] { mod }, says, script);
+
+        /// <summary>
+        /// Plays once as scripted, for the first rewind to say why it was. The song goes slowly just before each press.
+        /// </summary>
+        private void mistakeSays(Ruleset ruleset, IEnumerable<HitObject> objects, Mod[] mods, string says, params (double at, Action act)[] script)
+        {
+            int done = 0;
+            var said = new List<string>();
+
+            AddStep("watch for the mark", () => watchMark = true);
+            play(ruleset, new Beatmap { Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4 }, HitObjects = objects.ToList() }, t =>
+            {
+                if (seenLead is { says: { Length: > 0 } now } && !said.Contains(now))
+                    said.Add(now);
+
+                slowBefore(t, script.Skip(done).Select(s => s.at));
+
+                while (done < script.Length && t >= script[done].at)
+                    script[done++].act();
+            }, mods, "rewind");
+            AddAssert("everything was pressed", () => done, () => Is.EqualTo(script.Length));
+            AddAssert("in the record", () => (string?)rewindLine()["says"], () => Is.EqualTo(says));
+            AddUntilStep("on the screen", () => seenLead?.says == says || said.Contains(says));
+        }
+
+        /// <summary>
         /// The same in taiko, where the notes come from the right.
         /// </summary>
         [Test]

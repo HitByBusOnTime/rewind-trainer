@@ -1289,8 +1289,7 @@ namespace osu.Game.Rulesets.Mods
             // Told now, from the presses up to this moment (see MissCauses). Only misses have one in the record of first tries.
             // A hit that isn't the best in a part for timing (MissesTheBest) is missed for its timing.
             string? cause = result.IsHit ? ModRewind.MissesTheBest(drawableRuleset.Beatmap, result) ? "timing" : null : drawableRuleset.CauseOf(result);
-            MissMark? mark = cause is MissCauses.AIM or MissCauses.WRONG or MissCauses.TIMING ? drawableRuleset.MarkOf(result)
-                : cause == MissCauses.NONE ? drawableRuleset.Causes?.MarkOfNotPressed(result) : null;
+            MissMark? mark = markOf(result, cause);
 
             if (!mapIsOver && !drawableRuleset.HasReplayLoaded.Value && storage != null)
             {
@@ -1357,9 +1356,21 @@ namespace osu.Game.Rulesets.Mods
                 lane = laneOfObject(broken.Press.HitObject);
             }
 
-            rewindFor(result.HitObject.StartTime, $"{result.Type} on {describe(result.HitObject)}, judged at {result.TimeAbsolute:N0} ({result.TimeOffset:+0;-0;0} ms)", firstTry, isSlip?.Invoke(result) == true,
-                beginnings.Contains(result.HitObject), cause ?? drawableRuleset.CauseOf(result), rule != null, mark, lane);
+            // A hit that isn't good enough for the mod.
+            cause ??= drawableRuleset.CauseOf(result);
+            mark ??= markOf(result, cause);
+
+            string what = $"{result.Type} on {describe(result.HitObject)}, judged at {result.TimeAbsolute:N0} ({result.TimeOffset:+0;-0;0} ms)";
+
+            // Every mistake has a reason to show, so this says which one was forgotten.
+            if (mark?.Says == null)
+                Logger.Log($"[mark] nothing to say about {what}: {cause}");
+
+            rewindFor(result.HitObject.StartTime, what, firstTry, isSlip?.Invoke(result) == true, beginnings.Contains(result.HitObject), cause, rule != null, mark, lane);
         }
+
+        private MissMark? markOf(JudgementResult result, string? cause)
+            => cause == null ? null : drawableRuleset.MarkOf(result) ?? (cause == MissCauses.NONE ? drawableRuleset.Causes?.MarkOfNotPressed(result) : null);
 
         /// <summary>
         /// Keeps the score at what it's worth for how fast the map was played. This comes before the result itself is counted, so the score ends up right with the last note too.
@@ -2182,7 +2193,7 @@ namespace osu.Game.Rulesets.Mods
                     {
                         heldKeys.Remove(lane);
                         rewindFor(held.pressed, $"key in column {lane + 1} pressed at {held.pressed:N0} still down past {held.letGoBy:N0}", practiceLog?.IsNew(held.pressed) == true, true,
-                            cause: MissCauses.TIMING, byRule: true);
+                            cause: MissCauses.TIMING, byRule: true, mark: drawableRuleset.Causes?.MarkOfHeldKey(lane, held.pressed, now), lane: lane);
                         break;
                     }
                 }

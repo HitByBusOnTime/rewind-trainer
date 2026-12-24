@@ -26,7 +26,7 @@ namespace osu.Game.Rulesets.Osu.UI
     /// <summary>
     /// Rewind Trainer: why circles, sliders and spinners are missed in osu! (see <see cref="MissCauses"/>).
     /// A circle clicked with the cursor on it but outside its hit window is timing; clicked in time with the cursor elsewhere is aim; not clicked at all is none.
-    /// A slider broken by leaving it is aim, by letting go timing; a spinner not spun out is spin.
+    /// A slider broken by leaving it is aim, by letting go timing; a spinner not spun out is spin. A circle missed because the next one was clicked first is none.
     /// </summary>
     public partial class OsuMissCauses : MissCauses<OsuAction>
     {
@@ -202,11 +202,18 @@ namespace osu.Game.Rulesets.Osu.UI
                 return null;
 
             var (target, radius) = CircleOnScreen(circle)!.Value;
-            return new MissMark(target, radius, target) { NotPressed = true };
+
+            // Relax clicks by itself as soon as the cursor is there.
+            return new MissMark(target, radius, target) { NotPressed = true, Reason = relax ? "not reached" : null };
         }
+
+        private bool relax => ruleset.Mods.Any(m => m is ModRelax);
 
         public override string? CauseOf(JudgementResult result)
         {
+            // The same note has the same result again after a rewind.
+            lastMark = null;
+
             switch (result.HitObject)
             {
                 case Spinner:
@@ -216,11 +223,13 @@ namespace osu.Game.Rulesets.Osu.UI
                 case SliderEndCircle:
                 case SliderTick:
                 case Slider:
-                    if (result.IsHit || !anyHeld())
+                    if (result.IsHit)
                         return TIMING;
 
-                    rememberSliderLeft(result);
-                    return AIM;
+                    // It can also be let go of with the other button still down from before, which doesn't count for this slider.
+                    bool letGo = !relax && (!anyHeld() || isFollowing(result.HitObject));
+                    rememberSlider(result, letGo);
+                    return letGo ? TIMING : AIM;
 
                 case HitCircle circle:
                     return result.IsHit ? TIMING : causeAt(circle, result);
@@ -235,15 +244,28 @@ namespace osu.Game.Rulesets.Osu.UI
             double start = circle.StartTime;
             double hit = HitWindowOf(circle);
 
+            double now = Time.Current;
+
             // Clicked on it too early: the game takes that click and misses it there and then.
             if (result.TimeOffset < -hit)
+            {
+                rememberClick(circle, result, now, cursor);
                 return TIMING;
+            }
 
-            double now = Time.Current;
+            // Missed before its time ran out: the next one was clicked, and the game misses all before that. A click nearer to the time of this one was meant for it, and
+            // went to the wrong place (below).
+            if (result.TimeOffset <= hit && now - start > nextStart(start) - now)
+            {
+                var place = onScreen(circle, cursor);
+                lastMark = (result, place with { Reason = "skipped" });
+                return NONE;
+            }
+
             double earliest = start - MissWindowOf(circle);
             bool onItInTime = false, elsewhereInTime = false, onItOutOfTime = false;
-            Vector2 elsewhere = default;
-            double elsewhereAt = 0;
+            Vector2 elsewhere = default, onItAt = default;
+            double elsewhereAt = 0, onItTime = double.NaN;
 
             for (int ago = 0; ago < PressCount; ago++)
             {
@@ -257,6 +279,12 @@ namespace osu.Game.Rulesets.Osu.UI
                     continue;
 
                 bool onIt = isOn(circle, press.Position);
+
+                if (onIt && (double.IsNaN(onItTime) || Math.Abs(press.Time - start) < Math.Abs(onItTime - start)))
+                {
+                    onItTime = press.Time;
+                    onItAt = press.Position;
+                }
 
                 if (Math.Abs(press.Time - start) <= hit)
                 {
@@ -280,19 +308,93 @@ namespace osu.Game.Rulesets.Osu.UI
                 return AIM;
             }
 
+            // The game didn't take that click: the circle before this one still had to be clicked.
             if (onItInTime || onItOutOfTime)
+            {
+                rememberClick(circle, result, onItTime, onItAt);
                 return TIMING;
+            }
 
             // The cursor is on it as its time to be hit runs out: the click comes too late.
-            if (isOn(circle, PositionOf(ruleset.KeyBindingInputManager.CurrentState.Mouse.Position)))
+            if (!relax && isOn(circle, cursor))
+            {
+                lastMark = (result, onScreen(circle, cursor) with { Reason = "not clicked in time", OnIt = true });
                 return TIMING;
+            }
 
             return NONE;
         }
 
+        private Vector2 cursor => PositionOf(ruleset.KeyBindingInputManager.CurrentState.Mouse.Position);
+
+        /// <summary>
+        /// When the first object after a time is, or never.
+        /// </summary>
+        private double nextStart(double time)
+        {
+            starts ??= ruleset.Beatmap.HitObjects.Select(o => o.StartTime).ToArray();
+
+            int next = Array.BinarySearch(starts, time + 1);
+            next = next < 0 ? ~next : next;
+            return next < starts.Length ? starts[next] : double.PositiveInfinity;
+        }
+
+        /// <summary>
+        /// A circle, and where the cursor was.
+        /// </summary>
+        private MissMark onScreen(HitCircle circle, Vector2 at)
+        {
+            var (target, radius) = CircleOnScreen(circle)!.Value;
+            return new MissMark(target, radius, PointerOnScreen(at, 0));
+        }
+
+        private void rememberClick(HitCircle circle, JudgementResult result, double time, Vector2 at) => lastMark = (result, markOfClick(circle, time, at));
+
+        /// <summary>
+        /// A click on a circle that came too early or too late. Too early shows how big the closing ring still was, as that's what tells the time in osu!.
+        /// </summary>
+        private MissMark markOfClick(HitCircle circle, double time, Vector2 at)
+        {
+            var mark = onScreen(circle, at);
+            double early = circle.StartTime - time;
+
+            return mark with
+            {
+                OffBy = -early,
+                OnIt = true,
+                PressedAt = time,
+                // It closes from four times the size of the circle.
+                ClosingRadius = early > 0 && !ruleset.Mods.Any(m => m is IHidesApproachCircles or IRequiresApproachCircles)
+                    ? mark.Radius * (1 + 3 * (float)Math.Min(1, early / circle.TimePreempt))
+                    : null,
+            };
+        }
+
         private (JudgementResult result, MissMark mark)? lastMark;
 
-        public override MissMark? MarkOf(JudgementResult result) => lastMark is { } last && last.result == result ? last.mark : null;
+        public override MissMark? MarkOf(JudgementResult result)
+        {
+            if (result.HitObject is Spinner && result is OsuSpinnerJudgementResult spinner)
+            {
+                Vector2 middle = PointerOnScreen(OsuPlayfield.BASE_SIZE / 2, 0);
+                float size = (PointerOnScreen(OsuPlayfield.BASE_SIZE / 2 + new Vector2(spinner_mark_radius, 0), 0) - middle).Length;
+
+                return new MissMark(middle, size, middle)
+                {
+                    NotPressed = true,
+                    Reason = "not spun enough",
+                    Finished = spinner.Spinner.SpinsRequired > 0 ? spinner.TotalRotation / 360 / spinner.Spinner.SpinsRequired : 1,
+                };
+            }
+
+            // Where only the best hits are good enough. Before the last miss's: after a rewind it can be the same result that's a hit now.
+            if (result.IsHit)
+                return result.HitObject is HitCircle circle && IsPressedFor(circle) ? markOfClick(circle, result.TimeAbsolute, (result as OsuHitCircleJudgementResult)?.CursorPositionAtHit ?? cursor) : null;
+
+            return lastMark is { } last && last.result == result ? last.mark : null;
+        }
+
+        private const float spinner_mark_radius = 80;
 
         private void remember(JudgementResult result, AimMiss miss, bool slider, double? pressedAt = null)
         {
@@ -304,14 +406,28 @@ namespace osu.Game.Rulesets.Osu.UI
         }
 
         /// <summary>
-        /// A slider let go of by leaving it with a button held: where the ball was and where the cursor was, the way being the ball's (behind it is short, ahead past).
+        /// Whether the cursor is where a slider is followed from. With strict tracking it's missed the moment that stops, else the cursor may have left it and come back
+        /// near it, but on the ball it would be followed again.
         /// </summary>
-        private void rememberSliderLeft(JudgementResult result)
+        private bool isFollowing(HitObject partOfSlider) => sliderOf(partOfSlider) is Slider slider
+                                                            && Vector2.Distance(cursor, ballAt(slider, Math.Clamp(Time.Current, slider.StartTime, slider.EndTime)))
+                                                            <= (float)slider.Radius * (ruleset.Mods.Any(m => m is OsuModStrictTracking) ? DrawableSliderBall.FOLLOW_AREA : 1);
+
+        /// <summary>
+        /// A slider left with a button held: where the ball was and where the cursor was, the way being the ball's (behind it is short, ahead past).
+        /// One that was let go of (2026-12-24: 89 of the player's last 304 rewinds in osu!, and nothing was shown for them): where it was when the button went up.
+        /// </summary>
+        private void rememberSlider(JudgementResult result, bool letGo)
         {
             if (sliderOf(result.HitObject) is not Slider slider)
                 return;
 
             double time = Math.Clamp(Time.Current, slider.StartTime, slider.EndTime);
+
+            // The game may only notice at the slider's next tick.
+            if (letGo && !anyHeld() && LastRelease is var (released, _) && released >= slider.StartTime && released <= time)
+                time = released;
+
             Vector2 ball = ballAt(slider, time);
             float follow = (float)slider.Radius * DrawableSliderBall.FOLLOW_AREA;
 
@@ -329,8 +445,7 @@ namespace osu.Game.Rulesets.Osu.UI
                 }
             }
 
-            Vector2 cursor = PositionOf(ruleset.KeyBindingInputManager.CurrentState.Mouse.Position);
-            remember(result, new AimMiss(cursor, ball, follow, ball - way * follow * 2), true);
+            remember(result, new AimMiss(letGo ? ball : cursor, ball, follow, ball - way * follow * 2), true);
 
             // The ring alone, as big as the follow circle, said nothing about what happened (2026-12-21). It's the ball now, on the whole slider from its start: a piece of the
             // way with a ring in the middle of it didn't look like a slider (2026-12-22: "why its not the circle where the slider begins").
@@ -340,7 +455,15 @@ namespace osu.Game.Rulesets.Osu.UI
                 float circle = (toScreen(ball + new Vector2((float)slider.Radius, 0)) - toScreen(ball)).Length;
                 var path = Enumerable.Range(0, 49).Select(i => toScreen(slider.StackedPosition + slider.Path.PositionAt(i / 48.0))).ToArray();
 
-                lastMark = (result, last.mark with { Radius = circle, FollowRadius = last.mark.Radius, BallPath = path });
+                lastMark = (result, last.mark with
+                {
+                    Radius = circle,
+                    FollowRadius = letGo ? null : last.mark.Radius,
+                    HeldPath = letGo ? Enumerable.Range(0, 49).Select(i => toScreen(ballAt(slider, slider.StartTime + (time - slider.StartTime) * i / 48))).ToArray() : null,
+                    BallPath = path,
+                    Aim = letGo ? null : last.mark.Aim,
+                    Reason = letGo ? "let go too early" : null,
+                });
             }
         }
 

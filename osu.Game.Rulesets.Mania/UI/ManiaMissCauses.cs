@@ -56,6 +56,9 @@ namespace osu.Game.Rulesets.Mania.UI
 
         public override string? CauseOf(JudgementResult result)
         {
+            // The same note has the same result again after a rewind.
+            lastMark = null;
+
             if (result.IsHit)
                 return TIMING;
 
@@ -66,23 +69,35 @@ namespace osu.Game.Rulesets.Mania.UI
                 case HoldNote:
                     // Only on a miss: the end of a long note that was started was let go of at the wrong time. One that never started went wrong at its start.
                     var hold = result.HitObject as HoldNote ?? ruleset.Beatmap.HitObjects.OfType<HoldNote>().FirstOrDefault(h => h.Tail == result.HitObject || h.Body == result.HitObject);
-                    return hold == null || wasStarted(hold) ? TIMING : causeAt(hold.Head, null);
+
+                    if (hold == null || wasStarted(hold))
+                    {
+                        if (hold != null && letGoMark(hold.Column, hold.EndTime, Time.Current) is { } letGo)
+                            lastMark = (result, letGo);
+
+                        return TIMING;
+                    }
+
+                    return causeAt(hold.Head, result, false);
 
                 case Note note:
-                    return causeAt(note, result);
+                    return causeAt(note, result, true);
 
                 default:
                     return null;
             }
         }
 
-        private string causeAt(Note note, JudgementResult? result)
+        /// <param name="note">The note.</param>
+        /// <param name="result">What was missed.</param>
+        /// <param name="isItsOwn">Whether that's the note's own result, and not one of the long note it starts.</param>
+        private string causeAt(Note note, JudgementResult result, bool isItsOwn)
         {
             double start = note.StartTime;
             double hit = HitWindowOf(note);
 
             // Pressed in its column too early: the game takes that press and misses it there and then.
-            if (result != null && result.TimeOffset < -hit)
+            if (isItsOwn && result.TimeOffset < -hit)
                 return TIMING;
 
             double now = Time.Current;
@@ -123,10 +138,10 @@ namespace osu.Game.Rulesets.Mania.UI
                 }
             }
 
-            if (!own && other && result != null)
+            if (!own && other)
                 rememberWrong(result, note.Column, columnOf(wrong), note.StartTime);
 
-            if (own && result != null && timingMark(note, ownAt) is { } mark)
+            if (own && timingMark(note, ownAt) is { } mark)
                 lastMark = (result, mark);
 
             return own ? TIMING : other ? WRONG : NONE;
@@ -138,7 +153,7 @@ namespace osu.Game.Rulesets.Mania.UI
         {
             // Hits count in a part for timing, and in a chord that was split. Before the last miss's: after a rewind it can be the same result that's a hit now.
             if (result.IsHit)
-                return result.HitObject is Note hit ? timingMark(hit, result.TimeAbsolute) : null;
+                return result.HitObject is TailNote end ? letGoMark(end.Column, end.StartTime, result.TimeAbsolute) : result.HitObject is Note hit ? timingMark(hit, result.TimeAbsolute) : null;
 
             if (lastMark is { } last && last.result == result)
                 return last.mark;
@@ -156,6 +171,27 @@ namespace osu.Game.Rulesets.Mania.UI
         private MissMark? timingMark(Note note, double pressed) => columnAt(note.Column) is Column column
             ? TimingMark(column.HitObjectContainer, column.ScreenSpaceDrawQuad.Width / 2, note.StartTime, pressed)
             : null;
+
+        /// <summary>
+        /// A long note let go of at the wrong time: the ring is on its end, the dot where it was let go of.
+        /// </summary>
+        private MissMark? letGoMark(int lane, double end, double letGo) => columnAt(lane) is Column column
+            ? TimingMark(column.HitObjectContainer, column.ScreenSpaceDrawQuad.Width / 2, end, letGo) with { NoteTime = end, Reason = letGo < end ? "let go too early" : "let go too late" }
+            : null;
+
+        /// <summary>
+        /// The ring is on what the key was pressed for, or on the end of a long note, and the dot where it was still down.
+        /// </summary>
+        public override MissMark? MarkOfHeldKey(int lane, double pressed, double until)
+        {
+            if (columnAt(lane) is not Column column)
+                return null;
+
+            var notes = ruleset.Beatmap.HitObjects.Where(o => o.Column == lane && Math.Abs(o.StartTime - pressed) <= MissWindowOf(o is HoldNote hold ? hold.Head : o)).ToArray();
+            double from = notes.MinBy(o => Math.Abs(o.StartTime - pressed)) is ManiaHitObject note ? (note as HoldNote)?.EndTime ?? note.StartTime : pressed;
+
+            return TimingMark(column.HitObjectContainer, column.ScreenSpaceDrawQuad.Width / 2, from, until) with { NoteTime = from, Reason = "held too long" };
+        }
 
         public override MissMark? MarkOfStrayPress(int lane, double time)
         {
@@ -179,7 +215,19 @@ namespace osu.Game.Rulesets.Mania.UI
                 }
             }
 
-            return meant == null ? null : markOf(meant.Column, lane, meant.StartTime);
+            if (meant != null)
+                return markOf(meant.Column, lane, meant.StartTime);
+
+            if (columnAt(lane) is not Column pressed)
+                return null;
+
+            MissMark at()
+            {
+                Vector2 place = pressed.HitObjectContainer.ScreenSpacePositionAtTime(time);
+                return new MissMark(place, pressed.ScreenSpaceDrawQuad.Width / 2, place);
+            }
+
+            return at() with { Follow = at, NothingThere = true, Reason = "extra press" };
         }
 
         /// <summary>

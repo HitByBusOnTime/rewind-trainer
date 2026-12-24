@@ -58,15 +58,25 @@ namespace osu.Game.Rulesets.UI
         public abstract string? CauseOf(JudgementResult result);
 
         /// <summary>
-        /// What to show for a miss whose cause is <see cref="AIM"/> or <see cref="WRONG"/>: asked like <see cref="CauseOf"/>, right after it. Null for other misses or modes.
+        /// What to show for a miss, or for a hit that rewinds although it was hit: asked like <see cref="CauseOf"/>, right after it. Every one says what was wrong
+        /// (2026-12-24: "give a visual feedback to all the types of mistakes so every mistake has a reason"). Null if there's nothing to say, and for a note
+        /// nothing was pressed for (<see cref="MarkOfNotPressed"/>).
         /// </summary>
         public virtual MissMark? MarkOf(JudgementResult result) => null;
 
         /// <summary>
         /// What to show for a press in a lane with nothing to hit there (a rewind by rule, before any note is missed): the note it was likely meant for, in another
-        /// lane near its time. Null if there's none.
+        /// lane near its time, or else only where the press was.
         /// </summary>
         public virtual MissMark? MarkOfStrayPress(int lane, double time) => null;
+
+        /// <summary>
+        /// What to show for a key held for too long (a rewind by rule): from what it was pressed for to where it was still down.
+        /// </summary>
+        /// <param name="lane">Its lane.</param>
+        /// <param name="pressed">When it was pressed.</param>
+        /// <param name="until">When it was still down.</param>
+        public virtual MissMark? MarkOfHeldKey(int lane, double pressed, double until) => null;
 
         /// <summary>
         /// What to show for a note nothing was pressed for (<see cref="NONE"/>): only the ring on it.
@@ -232,14 +242,44 @@ namespace osu.Game.Rulesets.UI
         public int Times { get; init; }
 
         /// <summary>
-        /// What was wrong, in a word or two.
+        /// For a slider that was let go of: the way of its ball while it was held, on the screen.
         /// </summary>
-        public string? Says => NotPressed ? "not pressed"
+        public System.Collections.Generic.IReadOnlyList<Vector2>? HeldPath { get; init; }
+
+        /// <summary>
+        /// The cursor was on it, so how far it was from the middle has nothing to do with the mistake.
+        /// </summary>
+        public bool OnIt { get; init; }
+
+        /// <summary>
+        /// There was nothing to hit, so there's only the press.
+        /// </summary>
+        public bool NothingThere { get; init; }
+
+        /// <summary>
+        /// For what has to be finished (a spinner, a drum roll): how much of it was, from 0 to 1.
+        /// </summary>
+        public double? Finished { get; init; }
+
+        /// <summary>
+        /// For a click that came too early in osu!: how big the closing ring still was then, on the screen.
+        /// </summary>
+        public float? ClosingRadius { get; init; }
+
+        /// <summary>
+        /// What was wrong, where the rest of the mark doesn't tell.
+        /// </summary>
+        public string? Reason { get; init; }
+
+        /// <summary>
+        /// What was wrong, in a few words.
+        /// </summary>
+        public string? Says => Reason ?? (NotPressed ? "not pressed"
             : WrongBy != null ? "wrong key"
             : Together ? "pressed together"
             : OffBy != null ? OffBy < 0 ? "too early" : "too late"
             : Slider ? "left the slider"
-            : Aim?.Kind switch { AimMiss.SHORT => shortBecause, AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null };
+            : Aim?.Kind switch { AimMiss.SHORT => shortBecause, AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null });
 
         private string shortBecause => CursorCame switch { null => "too short", double.PositiveInfinity => "stopped short", <= 0 => "clicked too soon", _ => "cursor too late" };
     }
@@ -383,8 +423,15 @@ namespace osu.Game.Rulesets.UI
             return false;
         }
 
+        /// <summary>
+        /// The last time an action was let go of, and which.
+        /// </summary>
+        protected (double time, TAction action)? LastRelease { get; private set; }
+
         public void OnReleased(KeyBindingReleaseEvent<TAction> e)
         {
+            if (Counts(e.Action))
+                LastRelease = (Time.Current, e.Action);
         }
 
         protected override void Update()

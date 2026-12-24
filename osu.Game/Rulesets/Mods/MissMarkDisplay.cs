@@ -10,6 +10,7 @@ using osu.Framework.Graphics.Lines;
 using osu.Framework.Graphics.Primitives;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
+using osu.Framework.Graphics.UserInterface;
 using osu.Framework.Utils;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Sprites;
@@ -86,6 +87,26 @@ namespace osu.Game.Rulesets.Mods
         private readonly CircularContainer? sliderStart, followCircle;
 
         /// <summary>
+        /// How far a slider was held that was let go of.
+        /// </summary>
+        private readonly SmoothPath? held;
+
+        /// <summary>
+        /// How big the closing ring still was at a click that came too early.
+        /// </summary>
+        private readonly CircularContainer? closing;
+
+        /// <summary>
+        /// The part of a spinner or drum roll that was done, over the ring that's all of it.
+        /// </summary>
+        private readonly CircularProgress? finished;
+
+        /// <summary>
+        /// Whether there was nothing to hit, so there's no ring.
+        /// </summary>
+        private readonly bool nothingThere;
+
+        /// <summary>
         /// What led up to it, and what was wrong in words: only while the rewind waits.
         /// </summary>
         private readonly Container before;
@@ -108,6 +129,7 @@ namespace osu.Game.Rulesets.Mods
             this.lead = lead;
             this.mark = mark;
             follow = mark.Follow;
+            nothingThere = mark.NothingThere;
             NoteTime = noteTime;
 
             RelativeSizeAxes = Axes.Both;
@@ -163,6 +185,10 @@ namespace osu.Game.Rulesets.Mods
                 Add(slider = new OutlinePath { Colour = mark_colour, Alpha = 0.6f });
                 Add(sliderStart = createRing(2, mark_colour));
                 Add(followCircle = createRing(1.5f, mark_colour));
+
+                if (mark.HeldPath is { Count: > 1 })
+                    Add(held = new SmoothPath { PathRadius = 2, Colour = player_colour, Alpha = 0.7f });
+
                 sliderStart.Alpha = 0.6f;
                 followCircle.Alpha = 0.45f;
             }
@@ -180,6 +206,19 @@ namespace osu.Game.Rulesets.Mods
                 centre = new Circle { Origin = Anchor.Centre, Colour = mark_colour, Size = new Vector2(5) },
                 dot = createRing(2, player_colour),
             });
+
+            if (nothingThere)
+                ring.Alpha = centre.Alpha = 0;
+
+            if (mark.ClosingRadius != null)
+            {
+                // Only while nothing has to be played: next to the real one it could be taken for it.
+                before.Add(closing = createRing(2, player_colour));
+                closing.Alpha = 0.7f;
+            }
+
+            if (mark.Finished is double share)
+                Add(finished = new CircularProgress { Origin = Anchor.Centre, Colour = player_colour, Progress = Math.Clamp(share, 0, 1) });
 
             dot.Size = new Vector2(14);
             dot.Add(new Circle { Anchor = Anchor.Centre, Origin = Anchor.Centre, Colour = player_colour, Size = new Vector2(4) });
@@ -278,7 +317,14 @@ namespace osu.Game.Rulesets.Mods
 
         private void placeLeadUp()
         {
-            label.Position = ToLocalSpace(mark.Target) + (Follows ? new Vector2(ring.Width / 2 + 6, 0) : new Vector2(0, ring.Height / 2 + 6));
+            label.Position = ToLocalSpace(mark.Target) + (Follows ? new Vector2((nothingThere ? dot : ring).Width / 2 + 6, 0) : new Vector2(0, Math.Max(ring.Height, closing?.Height ?? 0) / 2 + 6));
+
+            // Always to be seen: a fast map's note is often still outside the screen where it waits after a rewind.
+            if (label.DrawWidth + 8 < DrawWidth && label.DrawHeight + 8 < DrawHeight)
+            {
+                Vector2 topLeft = label.Position - label.OriginPosition;
+                label.Position += Vector2.Clamp(topLeft, new Vector2(4), DrawSize - label.DrawSize - new Vector2(4)) - topLeft;
+            }
 
             if (lead == null)
                 return;
@@ -356,7 +402,7 @@ namespace osu.Game.Rulesets.Mods
         private void place()
         {
             dot.Alpha = mark.NotPressed ? 0 : 1;
-            line.Alpha = mark.NotPressed ? 0 : 0.7f;
+            line.Alpha = mark.NotPressed || mark.OnIt || nothingThere ? 0 : 0.7f;
 
             Vector2 target = ToLocalSpace(mark.Target);
             Vector2 pressed = ToLocalSpace(mark.Pressed);
@@ -366,6 +412,20 @@ namespace osu.Game.Rulesets.Mods
             ring.Size = new Vector2(radius * 2);
 
             centre.Position = target;
+
+            if (closing != null)
+            {
+                closing.Position = target;
+                closing.Size = new Vector2(radius * 2 * (mark.ClosingRadius ?? mark.Radius) / Math.Max(mark.Radius, 1e-3f));
+            }
+
+            if (finished != null)
+            {
+                const float thickness = 5;
+                finished.Position = target;
+                finished.Size = new Vector2(radius * 2 + thickness);
+                finished.InnerRadius = thickness * 2 / finished.Width;
+            }
 
             if (slider != null && slider.Vertices.Count == 0)
             {
@@ -377,6 +437,13 @@ namespace osu.Game.Rulesets.Mods
                 sliderStart.Size = new Vector2(radius * 2);
                 followCircle!.Position = target;
                 followCircle.Size = new Vector2((ToLocalSpace(mark.Target + new Vector2(mark.FollowRadius ?? 0, 0)) - target).Length * 2);
+
+                if (held != null)
+                {
+                    var heldWay = mark.HeldPath!.Select(p => ToLocalSpace(p)).ToList();
+                    held.Vertices = heldWay;
+                    held.Position = heldWay[0] - held.PositionInBoundingBox(heldWay[0]);
+                }
             }
 
             dot.Position = pressed;

@@ -1269,7 +1269,8 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("slow in the first part", () => speedAt(1000), () => Is.InRange(0.3, 0.75));
             AddAssert("also after the misses", () => lines.Where(l => (string?)l["t"] == "rewind").Select(l => (double)l["speed"]!).ToList(), () => Has.Count.GreaterThanOrEqualTo(2).And.All.LessThan(0.75));
             AddAssert("fast in the second one", () => speedAt(3800), () => Is.InRange(1.05, 1.6));
-            AddAssert("from its start on", () => lines.Where(l => (string?)l["t"] == "speed" && (double)l["at"]! > 2500).Select(l => (double)l["at"]!).First(), () => Is.InRange(2500, 2900));
+            // Right after the last note of the first part, which is hit up to 20 ms before its time.
+            AddAssert("from its start on", () => lines.Where(l => (string?)l["t"] == "speed" && (double)l["speed"]! > 0.75).Select(l => (double)l["at"]!).First(), () => Is.InRange(2480, 2900));
             AddAssert("slow again in the third", () => speedAt(6600), () => Is.InRange(0.3, 0.75));
 
             double speedAt(double time) => lines.Where(l => (string?)l["t"] == "speed" && (double)l["at"]! <= time + 1).Select(l => (double)l["speed"]!).Last();
