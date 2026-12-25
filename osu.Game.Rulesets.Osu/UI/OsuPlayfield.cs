@@ -178,6 +178,14 @@ namespace osu.Game.Rulesets.Osu.UI
 
         protected override void OnPlayAgainFrom(double start, double time) => FollowPoints.PlayAgainFrom(start, time);
 
+        public override void ShowNotes(float alpha)
+        {
+            base.ShowNotes(alpha);
+
+            FollowPoints.AlwaysPresent = alpha < 1;
+            FollowPoints.Alpha = alpha;
+        }
+
         protected override HitObjectLifetimeEntry CreateLifetimeEntry(HitObject hitObject) => new OsuHitObjectLifetimeEntry(hitObject);
 
         protected override void OnHitObjectAdded(HitObject hitObject)

@@ -574,6 +574,21 @@ namespace osu.Game.Rulesets.UI
         }
 
         /// <summary>
+        /// Rewind Trainer: how much the notes show, all of them together. Everything else about them goes on as usual when they can't be seen.
+        /// </summary>
+        public virtual void ShowNotes(float alpha)
+        {
+            foreach (var nested in nestedPlayfields)
+                nested.ShowNotes(alpha);
+
+            if (!hitObjectContainerLazy.IsValueCreated)
+                return;
+
+            HitObjectContainer.AlwaysPresent = alpha < 1;
+            HitObjectContainer.Alpha = alpha;
+        }
+
+        /// <summary>
         /// Rewind Trainer: called when a rewind goes back to a time, for anything shown that belongs to objects which stay done.
         /// </summary>
         /// <param name="start">Objects from here on are played again.</param>

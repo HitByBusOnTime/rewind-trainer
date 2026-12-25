@@ -1071,6 +1071,63 @@ namespace osu.Game.Rulesets.Mods
         private (MissMark mark, double noteTime, LeadUp? lead)? missedBy;
 
         /// <summary>
+        /// The mark of the mistake it went back for, until it shows.
+        /// </summary>
+        private (MissMark mark, double noteTime, LeadUp? lead)? markToShow;
+
+        /// <summary>
+        /// Whether notes go somewhere else once it has gone back. Nothing shows where they were by then: it would draw the eye, and the hand, to where nothing will be
+        /// (2026-12-25: "it shows for a second the old starting position after a rewind and the old position of the mistakes markers").
+        /// </summary>
+        private bool notesMove => MoveNotes != null;
+
+        /// <summary>
+        /// How long the notes take to go out of sight and to show up again somewhere else.
+        /// </summary>
+        private const double notes_fade = 150;
+
+        private float notesShown = 1;
+
+        private void showNotes(float alpha)
+        {
+            if (notesShown == alpha)
+                return;
+
+            notesShown = alpha;
+            drawableRuleset.Playfield.ShowNotes(alpha);
+        }
+
+        private void fadeNotes()
+        {
+            float change = (float)(Math.Abs(Time.Elapsed) / notes_fade);
+            showNotes(notesMove && phase == Phase.Rewinding ? Math.Max(0, notesShown - change) : Math.Min(1, notesShown + change));
+        }
+
+        /// <summary>
+        /// Shows where it starts again and what went wrong.
+        /// </summary>
+        private void showStartAndMark()
+        {
+            if (marksTheFirst)
+                marker.FadeTo(1, 100).ScaleTo(jumping ? 1 : 3).ScaleTo(1, animationLength, Easing.OutQuint);
+
+            if (markToShow is { } shown)
+                missMarks.Add(new MissMarkDisplay(shown.mark, shown.noteTime, shown.lead, drawableRuleset.Causes));
+
+            markToShow = null;
+        }
+
+        /// <summary>
+        /// Whether it's on the way back now. For tests, as the next one.
+        /// </summary>
+        public bool GoingBack => phase == Phase.Rewinding;
+
+        /// <summary>
+        /// Where on the screen the ring around the first note to play is, if it shows.
+        /// </summary>
+        public Vector2? StartRingShown => marker.Alpha > 0 ? ToScreenSpace(marker.Position) : null;
+
+        /// <summary>
         /// Where the last rewind landed: what's played since then is one try.
         /// </summary>
         private double passFrom = double.NegativeInfinity;
@@ -1910,14 +1967,11 @@ namespace osu.Game.Rulesets.Mods
         private void moveMark(NotesMoved moved)
         {
             // Where they only have other colours it's still in its place.
-            if (missMark is not { } shown || drawableRuleset.Causes is not MissCauses causes || (moved.Way == null && moved.Lane == null))
+            if (markToShow is not { } shown || drawableRuleset.Causes is not MissCauses causes || (moved.Way == null && moved.Lane == null))
                 return;
 
-            var now = causes.Moved(shown.Given, moved);
-
-            // A new one, so it shows up there with the notes and doesn't slide over the ones that are to be played.
-            missMarks.Clear();
-            missMarks.Add(new MissMarkDisplay(now, shown.NoteTime, shown.Lead?.Moved(moved, now), causes));
+            var now = causes.Moved(shown.mark, moved);
+            markToShow = (now, shown.noteTime, shown.lead?.Moved(moved, now));
         }
 
         private readonly List<((double time, int? lane) note, (string? says, int? wrongBy, int times) last)> movedMistakes = new List<((double time, int? lane) note, (string? says, int? wrongBy, int times) last)>();
@@ -2192,18 +2246,22 @@ namespace osu.Game.Rulesets.Mods
             if (jumping)
                 currentHold = Math.Max(currentHold, least_hold_after_jump);
 
-            if (marksTheFirst)
-                marker.FadeTo(1, 100).ScaleTo(jumping ? 1 : 3).ScaleTo(1, animationLength, Easing.OutQuint);
-
             // After a pass without a mistake there's nothing to show: the last one was from the rewind before, and it looked as if it had been made again
             // (2026-12-24: "sometimes after a rewind it shows visual indicators of a rewind before the rewind", "just show for the last rewind but still keep the 3x"). How many times in a row
             // it was the same mistake is still counted (see toldMore).
             missMarks.Clear();
-
-            if (!jumping && missedBy is { } missed)
-                missMarks.Add(new MissMarkDisplay(missed.mark, missed.noteTime, missed.lead, drawableRuleset.Causes));
-
+            markToShow = jumping ? null : missedBy;
             missedBy = null;
+
+            if (notesMove)
+            {
+                // The ring of the last rewind may still be on its way out.
+                marker.ClearTransforms();
+                marker.Alpha = 0;
+            }
+            else
+                showStartAndMark();
+
             passFrom = landing;
             way.Clear();
             notesHit.RemoveAll(n => n.note.StartTime >= landing);
@@ -2220,7 +2278,14 @@ namespace osu.Game.Rulesets.Mods
             corrections = 0;
 
             forgetLaterInput();
-            moveNotes();
+
+            if (notesMove)
+            {
+                showNotes(0);
+                moveNotes();
+                showStartAndMark();
+            }
+
             settled();
 
             // Anything that changes the speed a lot happens here, with the music stopped. During play it only goes up or down a hair at a time.
@@ -2459,10 +2524,12 @@ namespace osu.Game.Rulesets.Mods
             base.Update();
             glide();
             rememberWay();
+            fadeNotes();
             showMissMark();
             pressForHeldKeys();
 
-            if (marker.Alpha > 0 && firstObject != null && placeOf(firstObject) is { } place)
+            // Also before it shows, or its first frame would be where the last one was.
+            if (firstObject != null && placeOf(firstObject) is { } place)
             {
                 // Just outside its edge, where the approach circle ends too.
                 marker.Position = ToLocalSpace(place.centre);

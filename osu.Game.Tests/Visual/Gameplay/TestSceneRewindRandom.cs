@@ -68,6 +68,25 @@ namespace osu.Game.Tests.Visual.Gameplay
         /// </summary>
         private readonly Dictionary<(int rewind, string when), (float along, float side, float off, string? says)> marks = new Dictionary<(int rewind, string when), (float along, float side, float off, string? says)>();
 
+        /// <summary>
+        /// What was seen on the way back, before the notes moved.
+        /// </summary>
+        private readonly HashSet<string> seenGoingBack = new HashSet<string>();
+
+        /// <summary>
+        /// How much the notes still showed when they moved, for each rewind, and how far the ring around the first one ever was from any note.
+        /// </summary>
+        private readonly List<float> notesShownWhenMoved = new List<float>();
+
+        private float? notesShownGoingBack;
+        private float ringOff;
+        private readonly HashSet<int> ringShown = new HashSet<int>();
+
+        /// <summary>
+        /// Where it really was missed, as in <see cref="marks"/>.
+        /// </summary>
+        private readonly Dictionary<int, (float along, float side)> missedAt = new Dictionary<int, (float along, float side)>();
+
         private double last, furthest;
         private bool back;
 
@@ -121,11 +140,22 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("notes not reached yet stay", () => layouts.SelectMany(l => l.Skip(missed + 1).Zip(layouts[0].Skip(missed + 1))).All(p => same(p.First, p.Second)));
             AddAssert("and those before the rewind", () => layouts.SelectMany(l => l.Take(2).Zip(layouts[0].Take(2))).All(p => same(p.First, p.Second)));
 
-            AddAssert("every mistake is shown while it goes back", () => marked.Count, () => Is.EqualTo(3));
+            // "it shows for a second the old starting position after a rewind and the old position of the mistakes markers" (2026-12-25).
+            AddAssert("nothing shows where it was", () => seenGoingBack, () => Is.Empty);
+            AddAssert("nor do the notes", () => notesShownWhenMoved, () => Has.Count.EqualTo(3).And.All.LessThan(0.01f));
+            AddUntilStep("they show again", () => Player.DrawableRuleset.Playfield.HitObjectContainer.Alpha, () => Is.EqualTo(1));
+
+            if (mode == "osu")
+            {
+                AddAssert("the first one has its ring", () => ringShown.Count, () => Is.EqualTo(3));
+                AddAssert("where it is now", () => ringOff, () => Is.LessThan(1));
+            }
+
+            AddAssert("every mistake is shown", () => marked.Count, () => Is.EqualTo(3));
 
             // "make the mistake visual indicators still visible as normal but to change position and visuals so it makes sense with the new orientation of the circles of random rewind",
             // "cause its still the same patern but place elswere" (2026-12-25).
-            foreach (string when in new[] { "going back", "waiting", "playing" })
+            foreach (string when in new[] { "waiting", "playing" })
             {
                 AddAssert($"shown when {when}", () => marks.Keys.Where(k => k.when == when).Select(k => k.rewind).Order(), () => Is.EqualTo(new[] { 1, 2, 3 }));
                 AddAssert("on its note", () => marks.Where(m => m.Key.when == when).Select(m => m.Value.off), () => Is.All.LessThan(1));
@@ -136,8 +166,8 @@ namespace osu.Game.Tests.Visual.Gameplay
                 AddAssert("not in the same column", () => marks.Values.Select(m => Math.Abs(m.side)), () => Is.All.GreaterThan(10));
             else
             {
-                AddAssert("as far along the way to it as it was", () => marks.Select(m => Math.Abs(m.Value.along - marks[(m.Key.rewind, "going back")].along)), () => Is.All.LessThan(1));
-                AddAssert("and to the side", () => marks.Select(m => Math.Abs(Math.Abs(m.Value.side) - Math.Abs(marks[(m.Key.rewind, "going back")].side))), () => Is.All.LessThan(1));
+                AddAssert("as far along the way to it as it was", () => marks.Select(m => Math.Abs(m.Value.along - missedAt.GetValueOrDefault(m.Key.rewind, (marks[(1, "waiting")].along, 0)).along)), () => Is.All.LessThan(1));
+                AddAssert("and to the side", () => marks.Select(m => Math.Abs(Math.Abs(m.Value.side) - Math.Abs(missedAt.GetValueOrDefault(m.Key.rewind, (0, marks[(1, "waiting")].side)).side))), () => Is.All.LessThan(1));
             }
 
             // "still have 3x mistake there or whathever for random rewind because i did the same mistake on the same patern" (2026-12-25).
@@ -194,6 +224,8 @@ namespace osu.Game.Tests.Visual.Gameplay
 
             AddUntilStep("rewound twice", () => layouts.Count, () => Is.EqualTo(3));
             AddAssert("all the same", () => layouts.All(l => l.SequenceEqual(layouts[0])));
+            AddAssert("so the way back shows it all", () => seenGoingBack, () => Is.SupersetOf(new[] { "the mark" }));
+            AddAssert("and the notes", () => notesShownWhenMoved, () => Has.Count.EqualTo(2).And.All.EqualTo(1));
         }
 
         private static Mod randomFor(string mode) => mode switch
@@ -227,6 +259,12 @@ namespace osu.Game.Tests.Visual.Gameplay
                 layouts.Clear();
                 marked.Clear();
                 marks.Clear();
+                seenGoingBack.Clear();
+                notesShownWhenMoved.Clear();
+                notesShownGoingBack = null;
+                ringOff = 0;
+                ringShown.Clear();
+                missedAt.Clear();
                 last = furthest = double.NegativeInfinity;
                 back = false;
 
@@ -264,6 +302,7 @@ namespace osu.Game.Tests.Visual.Gameplay
                         return;
 
                     double now = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+                    look();
 
                     if (Player.GameplayClockContainer?.IsRunning == true)
                         frame(mode, now, misses);
@@ -275,6 +314,34 @@ namespace osu.Game.Tests.Visual.Gameplay
                     }
                 }, 0, true);
             });
+        }
+
+        private void look()
+        {
+            var ring = (Vector2?)ofOverlay("StartRingShown");
+
+            if ((bool)ofOverlay("GoingBack")!)
+            {
+                notesShownGoingBack = Player.DrawableRuleset.Playfield.HitObjectContainer.Alpha;
+
+                if (markShown())
+                    seenGoingBack.Add("the mark");
+                if (ring != null)
+                    seenGoingBack.Add("the ring");
+
+                return;
+            }
+
+            if (notesShownGoingBack is float shown)
+                notesShownWhenMoved.Add(shown);
+
+            notesShownGoingBack = null;
+
+            if (ring is not Vector2 at)
+                return;
+
+            ringShown.Add(notesShownWhenMoved.Count);
+            ringOff = Math.Max(ringOff, notes.OfType<OsuHitObject>().Min(n => (Player.DrawableRuleset.Playfield.ToScreenSpace(n.StackedPosition) - at).Length));
         }
 
         private static HitObject noteFor(string mode, int index, double time)
@@ -352,6 +419,9 @@ namespace osu.Game.Tests.Visual.Gameplay
                     {
                         Vector2 way = Vector2.Normalize(note.StackedPosition - ((OsuHitObject)notes[missed - 1]).StackedEndPosition);
                         at += (way * -1.3f + way.PerpendicularLeft * 0.9f) * (float)note.Radius;
+
+                        Vector2 off = Player.DrawableRuleset.Playfield.ToScreenSpace(at) - Player.DrawableRuleset.Playfield.ToScreenSpace(note.StackedPosition);
+                        missedAt[layouts.Count] = (Vector2.Dot(off, way), Vector2.Dot(off, way.PerpendicularLeft));
                     }
 
                     InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(at));
