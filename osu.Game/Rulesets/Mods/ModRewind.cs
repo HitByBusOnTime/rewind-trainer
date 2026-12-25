@@ -847,6 +847,18 @@ namespace osu.Game.Rulesets.Mods
             => result.IsHit && drawableRuleset.Beatmap.PracticeParts.PartAt(result.HitObject.StartTime) is { Accuracy: double level, Foundation: false } part && part.Contains(result.HitObject.StartTime)
                && PracticeAccuracy.IsTooFarOff(level, drawableRuleset.Causes?.OffBy(result));
 
+        /// <summary>
+        /// What the player's misses come from when the note before was late (null if that isn't followed).
+        /// </summary>
+        private LateLead? lateLead;
+
+        /// <summary>
+        /// Whether a note was late again that made them miss the next one, while its spot is repeated (<see cref="LateLead"/>).
+        /// </summary>
+        private bool lateAgain(JudgementResult result)
+            => result.IsHit && stuckSpots?.Repeating == true && lateLead != null && HitEventExtensions.AffectsUnstableRate(result.HitObject, result.Type)
+               && lateLead.IsLateAgain(result.HitObject.StartTime, result.TimeOffset, speed.Value);
+
         private bool failsFoundation(JudgementResult result) => stuckSpots != null && ModRewind.FailsFoundation(drawableRuleset.Beatmap, result);
 
         /// <summary>
@@ -1046,6 +1058,11 @@ namespace osu.Game.Rulesets.Mods
         private MeasuredMapSpeed? mapSpeed;
 
         /// <summary>
+        /// What was learnt in an earlier play and is come back to for the first time in this one.
+        /// </summary>
+        private readonly List<(string map, double start, double end, double speed, bool slower)> firstReturns = new List<(string map, double start, double end, double speed, bool slower)>();
+
+        /// <summary>
         /// Tells the misses that are down to the rewind before them, and not to the speed.
         /// </summary>
         private readonly FirstNote firstNote;
@@ -1224,7 +1241,7 @@ namespace osu.Game.Rulesets.Mods
             beginnings = topLevelObjects.SelectMany(o => o.NestedHitObjects.Where(n => n.StartTime == o.StartTime).Prepend(o)).ToHashSet();
             // In a part chosen for the player's timing, a hit that isn't the best rewinds as a miss does, and it's never only a slip that plays on (see ModRewind.MissesTheBest).
             // The same in a foundation, and where a hit has to be accurate.
-            this.isSlip = isSlip == null ? null : r => !ModRewind.MissesTheBest(drawableRuleset.Beatmap, r) && !failsFoundation(r) && !notAccurate(r) && isSlip(r);
+            this.isSlip = isSlip == null ? null : r => !ModRewind.MissesTheBest(drawableRuleset.Beatmap, r) && !failsFoundation(r) && !notAccurate(r) && !lateAgain(r) && isSlip(r);
             slips = isSlip == null ? null : new Slips(topLevelObjects.Select(o => o.StartTime));
             firstNote = new FirstNote(topLevelObjects, stuckSpots?.RewindsBeforeSlowing ?? int.MaxValue);
             mapStart = topLevelObjects.Select(o => o.StartTime).DefaultIfEmpty(double.PositiveInfinity).Min();
@@ -1235,8 +1252,8 @@ namespace osu.Game.Rulesets.Mods
             this.speed = speed;
             this.playedSpeed = playedSpeed;
             this.drawableRuleset = drawableRuleset;
-            this.shouldRewind = r => shouldRewind(r) || ModRewind.MissesTheBest(drawableRuleset.Beatmap, r) || failsFoundation(r) || notAccurate(r);
-            isOnlyForSS = r => (failsFoundation(r) || notAccurate(r)) && !shouldRewind(r);
+            this.shouldRewind = r => shouldRewind(r) || ModRewind.MissesTheBest(drawableRuleset.Beatmap, r) || failsFoundation(r) || notAccurate(r) || lateAgain(r);
+            isOnlyForSS = r => (failsFoundation(r) || notAccurate(r) || lateAgain(r)) && !shouldRewind(r);
             this.ignoreDuringRewind = ignoreDuringRewind;
             this.letPressThrough = letPressThrough;
             this.settled = settled;
@@ -1325,6 +1342,12 @@ namespace osu.Game.Rulesets.Mods
                 Logger.Log($"[clean passes] {cleanPasses.Description}");
             }
 
+            if (stuckSpots != null && storage != null)
+            {
+                lateLead = LateLead.Of(PracticeSpots.NotesOf(storage, ruleset));
+                Logger.Log($"[late] {lateLead.Says}");
+            }
+
             if (notesBetweenMisses == null || storage == null)
                 return;
 
@@ -1385,12 +1408,31 @@ namespace osu.Game.Rulesets.Mods
                 {
                     // The parts of a Practice map are there to be practised at the speed of the rest of their maps.
                     NoSlowerAtHardNotes = parts.Count > 0,
+                    Returns = returnsTo(hash, lines, shared),
                 };
 
                 Logger.Log($"[start] a miss in {perMiss} notes, {result.Estimate:P0} by {earlier.Count} earlier plays, {earlier.Count(p => p.OtherMods)} of them with other mods"
                            + (expected == null ? string.Empty : $", {expected.Value:P0} by other maps"));
 
                 return result;
+            }
+
+            // What was learnt in an earlier play and is come back to for the first time: half of it at the speed it was learnt at.
+            IReadOnlyList<(double start, double end, double speed)> returnsTo(string hash, IReadOnlyList<string> lines, IReadOnlyDictionary<string, SharedNotes> shared)
+            {
+                if (stuckSpots == null)
+                    return Array.Empty<(double, double, double)>();
+
+                var here = PracticeHistory.FirstReturns(lines, hash, ruleset, mods, shared)
+                                          .Where(s => parts.Count == 0 || parts.Any(p => p.Map == hash && s.start <= p.End && s.end >= p.Start))
+                                          .Select(s => (map: hash, s.start, s.end, s.speed, slower: PracticeHalves.Has("return", hash, s.start))).ToList();
+
+                firstReturns.AddRange(here);
+
+                if (here.Count > 0)
+                    Logger.Log("[return] learnt in an earlier play: " + string.Join(", ", here.Select(s => $"{s.start:N0}-{s.end:N0} at {s.speed:P0}" + (s.slower ? ", no faster now" : string.Empty))));
+
+                return here.Where(s => s.slower).Select(s => (s.start, s.end, s.speed)).ToList();
             }
 
             // The whole map the parts are from, as the player's speed on it comes from all they've played of it, and how hard a part is depends on the rest.
@@ -1567,6 +1609,7 @@ namespace osu.Game.Rulesets.Mods
                     {
                         practiceLog.Shares(sharedNotes);
                         practiceLog.SlowsDownAt(mapSpeed.SlowsDownAt);
+                        practiceLog.Returns(firstReturns);
                         practiceLog.Demands(mapSpeed.Demands, mapSpeed.Effort, ModUtils.CalculateRateWithMods(drawableRuleset.Mods));
                     }
                 }
@@ -1629,7 +1672,12 @@ namespace osu.Game.Rulesets.Mods
             if (result.IsHit && rule == null)
             {
                 bool onlyNotAccurate = notAccurate(result) && isOnlyForSS(result);
-                mark = mark is MissMark hit ? hit with { NotPerfect = !onlyNotAccurate, NotAccurate = onlyNotAccurate } : null;
+                bool onlyLateAgain = !onlyNotAccurate && !failsFoundation(result) && lateAgain(result) && isOnlyForSS(result);
+
+                // It was hit, and says what for it has to be sooner.
+                mark = mark is not MissMark hit ? null
+                    : onlyLateAgain ? hit with { Reason = "too late for the next one" }
+                    : hit with { NotPerfect = !onlyNotAccurate, NotAccurate = onlyNotAccurate };
             }
 
             string what = $"{result.Type} on {describe(result.HitObject)}, judged at {result.TimeAbsolute:N0} ({result.TimeOffset:+0;-0;0} ms)";
@@ -1639,6 +1687,31 @@ namespace osu.Game.Rulesets.Mods
                 Logger.Log($"[mark] nothing to say about {what}: {cause}");
 
             rewindFor(result.HitObject.StartTime, what, firstTry, isSlip?.Invoke(result) == true, beginnings.Contains(result.HitObject), cause, rule != null, mark, lane, isOnlyForSS(result));
+        }
+
+        /// <summary>
+        /// Sees whether a note was missed because the one before was late.
+        /// </summary>
+        private void followLateLead(double missed)
+        {
+            if (lateLead?.LateFrom == null)
+                return;
+
+            double before = drawableRuleset.Objects.Select(o => o.StartTime).Where(t => t < missed - 1).DefaultIfEmpty(double.NaN).Max();
+            // Only if it was played this time.
+            var hits = notesHit.Where(n => Math.Abs(n.note.StartTime - before) < 1 && n.note.StartTime >= landing - 1).Select(n => n.offBy).ToArray();
+
+            if (lateLead.NoteMissed(missed, hits.Length == 0 ? null : (before, hits.Max()), speed.Value, isStrict) && lateLead.Now is var (late, next, strict))
+            {
+                Logger.Log($"[late] {next:N0} missed after a late {late:N0}" + (strict ? ", which may not be late again" : string.Empty));
+                practiceLog?.LateBefore(late, next, strict);
+            }
+
+            bool isStrict(double time)
+            {
+                var part = drawableRuleset.Beatmap.PracticeParts.PartAt(time);
+                return PracticeHalves.Has("late", part?.Map ?? drawableRuleset.Beatmap.BeatmapInfo.MD5Hash, time - (part?.Shift ?? 0));
+            }
         }
 
         private MissMark? markOf(JudgementResult result, string? cause)
@@ -1702,6 +1775,10 @@ namespace osu.Game.Rulesets.Mods
             }
 
             bool onlyFirstNote = firstNote.Missed(noteTime);
+
+            // Not when it's only for something that was hit: that says nothing about what the next one is missed for.
+            if (isBeginning && !byRule && !forSS && !onlyFirstNote)
+                followLateLead(noteTime);
 
             // A spot goes slower than the map and back up to the map's speed, whether that's 80% or 140%.
             // A rule about how keys are pressed is practised again at the same speed: slowing down doesn't help it.
@@ -1818,6 +1895,7 @@ namespace osu.Game.Rulesets.Mods
 
             if (target == null)
             {
+                lateLead?.Done();
                 passed(null);
 
                 if (mapIsOver)

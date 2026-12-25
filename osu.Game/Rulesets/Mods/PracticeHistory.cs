@@ -1032,6 +1032,77 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
+        /// The spots that were learnt in an earlier play, and that no play since got back to: the next one is the first return to them. Each only once, however often it was learnt after that.
+        /// </summary>
+        /// <returns>Where they are, and the speed each was learnt at.</returns>
+        /// <inheritdoc cref="LastPlays"/>
+        public static IReadOnlyList<(double start, double end, double speed)> FirstReturns(IEnumerable<string> lines, string map, string ruleset, IEnumerable<string> mods,
+                                                                                          IReadOnlyDictionary<string, SharedNotes>? shared = null, IReadOnlyList<PracticePart>? parts = null)
+        {
+            var learnt = new List<(double start, double end, double speed)>();
+            var returned = new List<(double start, double end)>();
+
+            foreach (var play in playsOf(lines, map, ruleset, mods, shared, parts).Where(p => p.Mods == ModsAre.Same))
+            {
+                (double start, double end)? spot = null;
+                (double start, double end, double speed)? last = null;
+                var inThisPlay = new List<(double start, double end, double speed)>();
+                double reached = double.NegativeInfinity;
+
+                // Most lines are misses, and only say how far it got when it doesn't have its last line.
+                bool ended = play.Lines.Any(l => l.StartsWith("{\"t\":\"end\"", StringComparison.Ordinal));
+                string[] kinds = ended ? new[] { "section", "clean", "left", "end" } : new[] { "section", "clean", "left", "rewind", "slip" };
+
+                foreach (var line in play.Lines.Where(l => kinds.Any(k => l.StartsWith($"{{\"t\":\"{k}\"", StringComparison.Ordinal))).Select(Parse).OfType<JObject>())
+                {
+                    switch ((string?)line["t"])
+                    {
+                        case "section":
+                            add();
+                            spot = (double?)line["start"] is double from && (double?)line["end"] is double to ? spotIn(play, from, to) : null;
+                            break;
+
+                        case "clean" when line["next"] == null || line["next"]!.Type == JTokenType.Null:
+                            last = spot is var (start, end) && (double?)line["speed"] is double speed ? (start, end, speed) : null;
+                            spot = null;
+                            break;
+
+                        // Not learnt: only enough for then.
+                        case "left":
+                            last = null;
+                            break;
+
+                        case "rewind" or "slip":
+                            reached = Math.Max(reached, (double?)line["missed"] ?? reached);
+                            break;
+
+                        case "end":
+                            reached = Math.Max(reached, (double?)line["reached"] ?? reached);
+                            break;
+                    }
+                }
+
+                add();
+                returned.AddRange(learnt.Where(s => wasPlayed(play, s.start, s.end, reached)).Select(s => (s.start, s.end)));
+                learnt.RemoveAll(s => wasPlayed(play, s.start, s.end, reached));
+                learnt.AddRange(inThisPlay.Where(s => !returned.Any(r => r.start < s.end && r.end > s.start) && !learnt.Any(r => r.start < s.end && r.end > s.start)));
+
+                void add()
+                {
+                    if (last is var (start, end, speed))
+                    {
+                        inThisPlay.RemoveAll(s => s.start < end && s.end > start);
+                        inThisPlay.Add((start, end, speed));
+                    }
+
+                    last = null;
+                }
+            }
+
+            return learnt;
+        }
+
+        /// <summary>
         /// The part of a spot that this map has too, or null if there's none. All of it if this map was played.
         /// </summary>
         private static (double start, double end)? spotIn(SharedNotes? part, double start, double end) => part == null ? (start, end) : part.Within(start, end);

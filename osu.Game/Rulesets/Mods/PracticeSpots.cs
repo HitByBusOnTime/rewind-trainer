@@ -13,6 +13,7 @@ using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Game.Beatmaps;
 using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.Scoring;
 
 namespace osu.Game.Rulesets.Mods
@@ -82,9 +83,10 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="NewLayout">Whether its notes are put in new places for the practice map, not where they were played.</param>
         /// <param name="Jumps">If its jumps were made faster, to the speed the player's hand is late at: that, in radii per second (<see cref="Beatmaps.PracticePart.Jumps"/>).</param>
         /// <param name="Foundation">Whether it's an easy part that others are built on (<see cref="Foundations"/>).</param>
+        /// <param name="Sliders">Whether it's chosen for sliders with the next note right after them (<see cref="SliderPart"/>).</param>
         public record Spot(string Map, double Start, double End, DateTime LastTried, int Tries = 0, int Passed = 0, string? Chosen = null, RandomPlacement? Random = null,
                            DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0, bool NewLayout = false,
-                           double? Jumps = null, bool Foundation = false, double? Accuracy = null);
+                           double? Jumps = null, bool Foundation = false, double? Accuracy = null, bool Sliders = false);
 
         /// <param name="Raw">The map as it was made.</param>
         /// <param name="Playable">The map as it's played in the ruleset, without mods.</param>
@@ -1449,6 +1451,58 @@ namespace osu.Game.Rulesets.Mods
 
                 return parts;
             }
+        }
+
+        /// <summary>
+        /// How the player holds sliders, to know whether they need practice at the ones with the next note right after them.
+        /// </summary>
+        /// <param name="notes">The lines of <see cref="PracticeLog.NOTES_FILENAME"/> (see <see cref="NotesOf"/>).</param>
+        public HurriedSliders Sliders(IEnumerable<string> notes) => HurriedSliders.Of(plays, notes);
+
+        /// <summary>
+        /// The part of a map where the player is likely to let go of the most sliders for the next note, about as hard as what they play. Not where they held all of them when they came back to it.
+        /// </summary>
+        /// <param name="hash">The hash of the map.</param>
+        /// <param name="notes">How many notes it should have.</param>
+        /// <param name="sliders">How the player holds them.</param>
+        /// <param name="fits">Whether a part can be used.</param>
+        /// <returns>The part, and how many the player is expected to let go of. Null if there are none like that.</returns>
+        public (Spot spot, double letGo)? SliderPart(string hash, int notes, HurriedSliders sliders, Func<Spot, bool>? fits = null)
+        {
+            if (UsualEffort is not double usualEffort || open(hash) is not Map map || map.Starts.Length < notes)
+                return null;
+
+            double[] starts = map.Starts;
+            var ends = map.Playable.HitObjects.Where(o => o is IHasPath).GroupBy(o => o.StartTime).ToDictionary(g => g.Key, g => g.Max(o => o.GetEndTime()));
+            double[] chances = starts.Select((t, i) => i + 1 < starts.Length && ends.TryGetValue(t, out double end) ? sliders.ChanceAt(hash, t, starts[i + 1] - end) : 0).ToArray();
+
+            if (chances.All(c => c == 0))
+                return null;
+
+            var shapes = ShapeCatalog.Of(map.Playable, rulesetId);
+
+            if (expectedAt(hash, map, shapes, false) is not var (efforts, _))
+                return null;
+
+            (Spot spot, double letGo)? best = null;
+
+            for (int first = 0; first + notes <= starts.Length; first++)
+            {
+                var range = Enumerable.Range(first, notes);
+                double letGo = range.Sum(i => chances[i]);
+
+                if (letGo <= (best?.letGo ?? 0) || range.Skip(1).Any(i => starts[i] - starts[i - 1] > same_spot * 2) || Math.Abs(range.Average(i => efforts[i]) - usualEffort) > as_hard)
+                    continue;
+
+                double at = starts[range.MaxBy(i => chances[i])];
+                string chosen = shapes.TryGetValue(at, out int[]? shape) ? ShapeCatalog.CodeOf(rulesetId, shape).ToString(CultureInfo.InvariantCulture) : string.Empty;
+                var spot = new Spot(hash, starts[first], starts[first + notes - 1], default, Chosen: chosen, Sliders: true);
+
+                if (!sliders.HeldOnReturn(hash, spot.Start, spot.End) && fits?.Invoke(spot) != false)
+                    best = (spot, letGo);
+            }
+
+            return best;
         }
 
         private readonly Dictionary<(string hash, bool placed), (double[] efforts, double[] misses)?> expected = new Dictionary<(string hash, bool placed), (double[] efforts, double[] misses)?>();

@@ -17,6 +17,8 @@ using osu.Game.Beatmaps;
 using osu.Game.Database;
 using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects.Types;
+using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Scoring;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Tests.Beatmaps.IO;
@@ -168,6 +170,71 @@ namespace osu.Game.Tests.Database
             }, () => Is.GreaterThan(0));
             AddAssert("not where a part for misses is", () => inOsu.PracticeParts.Where(p => p.Timing).Any(t => inOsu.PracticeParts.Where(isForMisses).Any(m => overlap(t, m))), () => Is.False);
             AddAssert("also in the map of every mode", () => osuOfEveryMode.PracticeParts.Where(p => !p.Foundation).Select(p => p.Timing).Order(), () => Is.EqualTo(new[] { false, false, true }));
+        }
+
+        /// <summary>
+        /// Four maps that aren't there any more, played on two days, in which one in three sliders with the next note right after them was let go of too early, or none.
+        /// </summary>
+        private void playSliders(bool letGo) => AddStep(letGo ? "let go of sliders too early" : "hold every slider", () =>
+        {
+            var log = new StringBuilder();
+            var notesLines = new StringBuilder();
+
+            // As hard as the map there is, so that one fits.
+            var playable = beatmaps.GetWorkingBeatmap(source).GetPlayableBeatmap(source.Ruleset);
+            double? effort = new MeasuredMapSpeed(playable.HitObjects, 30, effortOf: new OsuModRewindOverloadOnMiss().MeasureEffort).Effort;
+
+            for (int play = 0; play < (letGo ? 8 : 60); play++)
+            {
+                string id = Guid.NewGuid().ToString("N")[..12];
+
+                log.AppendLine(JsonConvert.SerializeObject(new
+                {
+                    t = "play", v = 26, id, at = DateTimeOffset.UtcNow.AddDays(++playedDays - 1000), ruleset = "osu", mod = "RO", mods = new object[] { new { acronym = "RO" } },
+                    map = $"gone{play % 4}", title = "gone [hard]", stars = source.StarRating, start = 1000, end = 37000, speedsUp = true
+                }));
+
+                log.AppendLine(JsonConvert.SerializeObject(new { t = "demands", id, effort }));
+
+                for (int i = 0; i < 60 && letGo; i += 9)
+                    log.AppendLine(JsonConvert.SerializeObject(new { t = "rewind", id, missed = 1000 + i * 600 + 40, speed = 1, first = true, cause = "timing" }));
+
+                log.AppendLine(JsonConvert.SerializeObject(new { t = "end", id, reached = 37000, finished = true }));
+                notesLines.AppendLine(JsonConvert.SerializeObject(new
+                {
+                    t = "notes", id, ruleset = "osu", objects = Enumerable.Range(0, 60).Select(i => new[] { 1000 + i * 600, 1000 + i * 600 + (i % 3 == 0 ? 450 : 200) }),
+                    tries = Enumerable.Range(0, 60).Select(i => new object?[] { 1000 + i * 600, 0, 0, 1 })
+                }));
+            }
+
+            append(LocalStorage, PracticeLog.FILENAME, log);
+            append(LocalStorage, PracticeLog.NOTES_FILENAME, notesLines);
+        });
+
+        /// <summary>
+        /// Parts for sliders are only there for a player who needs them, and gone again after (2026-12-26: "make the sliders thing apear when its visible its needed not all the time").
+        /// </summary>
+        [Test]
+        public void TestSliderPartsOnlyWhenNeeded()
+        {
+            start();
+            play();
+            play();
+            update();
+            AddAssert("a map, with none", () => inOsu.PracticeParts.Count > 0 && !inOsu.PracticeParts.Any(p => p.Sliders));
+
+            playSliders(true);
+            update();
+            AddAssert("one now", () => inOsu.PracticeParts.Count(p => p.Sliders), () => Is.GreaterThan(0));
+            AddAssert("with sliders in it", () => inOsu.PracticeParts.Where(p => p.Sliders).All(p =>
+                beatmaps.GetWorkingBeatmap(source).Beatmap.HitObjects.Count(o => o is IHasPath && o.StartTime >= p.Start && o.StartTime <= p.End) >= 3));
+            AddAssert("not where a part for misses is", () => inOsu.PracticeParts.Where(p => p.Sliders).Any(t => inOsu.PracticeParts.Where(p => isForMisses(p) && !p.Sliders).Any(m => overlap(t, m))),
+                () => Is.False);
+            AddAssert("also in the map of every mode", () => osuOfEveryMode.PracticeParts.Any(p => p.Sliders));
+
+            playSliders(false);
+            update();
+            AddAssert("gone", () => inOsu.PracticeParts.Any(p => p.Sliders) || osuOfEveryMode.PracticeParts.Any(p => p.Sliders), () => Is.False);
         }
 
         private static bool isForMisses(PracticePart part) => !part.Timing && !part.Foundation;

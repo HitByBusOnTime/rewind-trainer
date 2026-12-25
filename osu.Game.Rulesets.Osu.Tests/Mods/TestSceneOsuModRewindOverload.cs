@@ -326,6 +326,69 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             });
         }
 
+        /// <summary>
+        /// Writes what was recorded of earlier plays in which the note after a late one was missed 1 time in 3, and 1 time in 30 otherwise (<see cref="LateLead"/>).
+        /// </summary>
+        private void writeMissesAfterLateNotes()
+        {
+            using (var stream = LocalStorage.GetStream(PracticeLog.NOTES_FILENAME, FileAccess.Write, FileMode.Create))
+            using (var writer = new StreamWriter(stream))
+            {
+                for (int play = 0; play < 10; play++)
+                {
+                    var tries = Enumerable.Range(0, 200).Select(i => i % 30 == 16 || (i % 30 is 1 or 11 or 21 && play % 3 == 0)
+                        ? new object?[] { 1000 + i * 200, null, 1, 1 }
+                        : new object?[] { 1000 + i * 200, i % 10 == 0 ? 60 : -20, 0, 1 });
+
+                    writer.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(new { t = "notes", id = $"p{play}", ruleset = "osu", tries }));
+                }
+            }
+        }
+
+        /// <summary>
+        /// A circle clicked late, and the next one missed for it: while that spot is repeated, the late one has to be in time too, and the rewind says why (2026-12-25, <see cref="LateLead"/>).
+        /// At the other half of the places it's only recorded.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestALateCircleThatAMissComesFromHasToBeInTime(bool strict)
+        {
+            const double before = 2000;
+
+            AddStep("one circle late and the next one missed", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                writeMissesAfterLateNotes();
+                late = (4, 75);
+                leftOut = (2200, 2);
+                hitting = true;
+                PracticeHalves.InTests = strict;
+            });
+
+            createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 2 }, MeasureSlowSpeed = { Value = false }, SpeedUpEasyParts = { Value = false } },
+                Enumerable.Range(0, 16).Select(i => 1200d + i * 200).ToArray());
+
+            AddUntilStep("missed twice", () => mod.Rewinds, () => Is.GreaterThanOrEqualTo(2));
+            AddAssert("known where it comes from", () => lines("chain").Select(l => ((double)l["late"]!, (double)l["missed"]!, (bool)l["strict"]!)).First(), () => Is.EqualTo((before, 2200d, strict)));
+
+            if (strict)
+            {
+                AddUntilStep("goes back for the late one", () => lines("rewind").Any(l => Math.Abs((double)l["missed"]! - before) < 1 && (string?)l["says"] == "too late for the next one"));
+                AddStep("in time from now on", () => late = (-1, 0));
+            }
+
+            AddUntilStep("played to the end", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddAssert("for nothing else", () => lines("rewind").All(l => (double)l["missed"]! == 2200 || (strict && Math.Abs((double)l["missed"]! - before) < 1)));
+            AddAssert("no longer than its spot", () => lines("clean").Any());
+            AddStep("as always again", () =>
+            {
+                PracticeHalves.InTests = null;
+                LocalStorage.Delete(PracticeLog.NOTES_FILENAME);
+            });
+
+            IEnumerable<JObject> lines(string type) => (readRecord() ?? new List<JObject>()).Where(l => (string?)l["t"] == type);
+        }
+
         private Vector2? missMarkShownAt()
         {
             var overlay = Player.ChildrenOfType<CompositeDrawable>().FirstOrDefault(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal));

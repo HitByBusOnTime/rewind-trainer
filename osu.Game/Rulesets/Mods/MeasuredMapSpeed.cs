@@ -371,7 +371,49 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         public IEnumerable<double> PlannedShares => starts.Select((_, i) => parts.SpeedAt(i));
 
-        private double wantedHere => Math.Clamp(exactSpeed * shareAt(next), StuckSpots.SLOWEST_SPEED, highest);
+        private double wantedHere => Math.Min(returnsAt(next), Math.Clamp(exactSpeed * shareAt(next), StuckSpots.SLOWEST_SPEED, highest));
+
+        /// <summary>
+        /// Where the map isn't faster than a spot was learnt at, the first time the player comes back to it (<see cref="PracticeHistory.FirstReturns"/>).
+        /// </summary>
+        /// <remarks>
+        /// In the record this was made on, spots learnt in a play were passed at the first try in the next one 52% of the time at up to 5% more than the speed they were learnt at, and 27% at
+        /// more than that. That's only easier. Whether anything more of it is left on a later day, at the map's own speed, isn't known, so it's only so at half of them and only once
+        /// (2026-12-26: "make the player measurably better when they return, including at speeds they couldn't previously handle").
+        /// </remarks>
+        public IReadOnlyList<(double start, double end, double speed)> Returns
+        {
+            get => returns;
+            init
+            {
+                returns = value;
+                speedHere = Math.Min(speedHere, wantedHere);
+            }
+        }
+
+        private readonly IReadOnlyList<(double start, double end, double speed)> returns = Array.Empty<(double start, double end, double speed)>();
+
+        /// <summary>
+        /// The fastest a note may be for the spots the player comes back to: at the speed those were learnt at, and getting there bit by bit before.
+        /// </summary>
+        private double returnsAt(int note)
+        {
+            double most = double.PositiveInfinity;
+
+            foreach (var (start, end, speed) in returns)
+            {
+                int first = noteAt(NoteNear(start));
+
+                // What comes back later in the play has been returned to.
+                if (furthest >= end - 1 || note >= starts.Length || starts[note] > end)
+                    continue;
+
+                double each = first > note ? mostChange(note, speed) : 0;
+                most = Math.Min(most, speed * Math.Pow(1 + each, Math.Max(0, first - note)));
+            }
+
+            return playable(most);
+        }
 
         /// <summary>
         /// Whether hard notes play at the map's speed too, without slowing down for them (<see cref="PartDifficulty.SpeedAt"/>, <see cref="HardPlaces"/>).

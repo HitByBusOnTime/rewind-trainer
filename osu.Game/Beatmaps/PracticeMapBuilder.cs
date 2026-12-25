@@ -110,7 +110,7 @@ namespace osu.Game.Beatmaps
 
                 var part = new PracticePart(source.Spot.Map, here[0].StartTime, here.Max(o => o.StartTime), here[0].StartTime + shift, settingsOf(playable, result.Difficulty, ruleset), source.Spot.Chosen, source.Spot.Random,
                     source.CountIn != null && beats < measure ? beats : null, source.Spot.Predicted, source.Spot.Timing, source.Spot.UsualNotBest, source.Spot.Jumps, source.Spot.Foundation,
-                    source.Spot.Accuracy);
+                    source.Spot.Accuracy, source.Spot.Sliders);
                 parts.Add(part);
 
                 // The time in the song is the one in the map without what the player set for it.

@@ -176,7 +176,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 25,
+                v = 26,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -194,7 +194,7 @@ namespace osu.Game.Rulesets.Mods
                 // How many notes there should be between misses.
                 between = notesBetweenMisses,
                 // Where each part of a map made of other maps comes from, so what happens counts there too.
-                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
+                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, sliders = p.Sliders ? true : (bool?)null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
             });
         }
 
@@ -419,6 +419,25 @@ namespace osu.Game.Rulesets.Mods
 
             writeAt(missed, new { t = ended ? "backSlip" : "slip", id, real = round(seconds), from = round(from), missed = round(missed), speed, first, tried = firstTries, repeating, cause, rule = rule ? true : (bool?)null }, first);
         }
+
+        /// <summary>
+        /// The spots learnt in an earlier play that this is the first return to, so it can be told later what was left of them (<see cref="PracticeHistory.FirstReturns"/>).
+        /// </summary>
+        /// <param name="places">The map each is in, where it is there, the speed it was learnt at, and whether it's no faster than that now. The rest are what those are compared with.</param>
+        public void Returns(IReadOnlyCollection<(string map, double start, double end, double speed, bool slower)> places)
+        {
+            if (places.Count > 0)
+                write(new { t = "returns", id, places = places.Select(p => new { map = p.map, start = round(p.start), end = round(p.end), speed = Math.Round(p.speed, 4), p.slower }) });
+        }
+
+        /// <summary>
+        /// A note was missed after one that was late (<see cref="LateLead"/>).
+        /// </summary>
+        /// <param name="late">The late one.</param>
+        /// <param name="missed">The one missed.</param>
+        /// <param name="strict">Whether it may not be late again while its spot is repeated. The rest are what those are compared with.</param>
+        public void LateBefore(double late, double missed, bool strict)
+            => writeAt(late, new { t = "chain", id, real = round(seconds), late = round(late), missed = round(missed), strict }, false);
 
         /// <summary>
         /// The map plays faster or slower from here, outside of a spot being repeated.
