@@ -56,9 +56,12 @@ namespace osu.Game.Rulesets.Catch.Mods
                 return null;
 
             var next = objects.FirstOrDefault(o => o.StartTime > to && SamePart(beatmap, o.StartTime, to));
-            var before = again.Select(o => (x: o.EffectiveX, mirrored: mirrored.Contains(o))).ToArray();
 
-            var places = Find(again.Select(asInTheMap).ToArray(), before.Select(b => b.x).ToArray(), next == null ? null : (asInTheMap(next), next.EffectiveX),
+            // With the ones next to them, as the way to the first and from the last is another one too.
+            var near = new[] { objects.LastOrDefault(o => o.StartTime < again[0].StartTime) }.Concat(again).Append(objects.FirstOrDefault(o => o.StartTime > again[^1].StartTime)).OfType<CatchHitObject>().ToArray();
+            var before = near.Select(o => (place: placeOf(o), mirrored: mirrored.Contains(o))).ToArray();
+
+            var places = Find(again.Select(asInTheMap).ToArray(), again.Select(o => o.EffectiveX).ToArray(), next == null ? null : (asInTheMap(next), next.EffectiveX),
                 Catcher.CalculateCatchWidth(beatmap.Difficulty), random);
 
             for (int i = 0; i < again.Length; i++)
@@ -67,7 +70,14 @@ namespace osu.Game.Rulesets.Catch.Mods
             // What needs a hyperdash is something else now.
             CatchBeatmapProcessor.InitialiseHyperDash(beatmap);
 
-            return new NotesMoved(again[0]);
+            return new NotesMoved(again[0], Way: new MovedWay(near.Select((o, i) =>
+            {
+                bool turned = before[i].mirrored != mirrored.Contains(o);
+                return new MovedWay.Note(o, before[i].place, placeOf(o), v => turned ? new Vector2(-v.X, v.Y) : v);
+            }).ToArray()));
+
+            static (Vector2, Vector2) placeOf(CatchHitObject note)
+                => (new Vector2(note.EffectiveX, 0), new Vector2(note.NestedHitObjects.OfType<CatchHitObject>().LastOrDefault()?.EffectiveX ?? note.EffectiveX, 0));
         }
 
         /// <summary>

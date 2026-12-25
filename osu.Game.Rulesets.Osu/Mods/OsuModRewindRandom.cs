@@ -27,6 +27,11 @@ namespace osu.Game.Rulesets.Osu.Mods
         /// </summary>
         private readonly Dictionary<OsuHitObject, (RewindLayout.Note note, PathControlPoint[] points, double length)> inTheMap = new Dictionary<OsuHitObject, (RewindLayout.Note note, PathControlPoint[] points, double length)>();
 
+        /// <summary>
+        /// How each of those is turned now from how the map has it.
+        /// </summary>
+        private readonly Dictionary<OsuHitObject, RewindLayout.Turn> turns = new Dictionary<OsuHitObject, RewindLayout.Turn>();
+
         public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to)
         {
             var objects = beatmap.HitObjects.OfType<OsuHitObject>().OrderBy(o => o.StartTime).ToArray();
@@ -36,6 +41,10 @@ namespace osu.Game.Rulesets.Osu.Mods
                 return null;
 
             bool moved = false;
+
+            // With the ones next to them, as the way to the first and from the last is another one too.
+            var near = objects[Math.Max(0, again[0] - 1)..Math.Min(objects.Length, again[^1] + 2)];
+            var before = near.Select(n => (place: placeOf(n), turn: turnOf(n))).ToArray();
 
             for (int start = again[0]; start <= again[^1];)
             {
@@ -55,7 +64,17 @@ namespace osu.Game.Rulesets.Osu.Mods
                 start = end + 1;
             }
 
-            return moved ? new NotesMoved(objects[again[0]]) : null;
+            return moved
+                ? new NotesMoved(objects[again[0]], Way: new MovedWay(near.Select((n, i) =>
+                {
+                    var (was, now) = (before[i].turn, turnOf(n));
+                    return new MovedWay.Note(n, before[i].place, placeOf(n), v => now.Apply(was.Undo(v)));
+                }).ToArray()))
+                : null;
+
+            (Vector2, Vector2) placeOf(OsuHitObject note) => (note.StackedPosition, note.StackedEndPosition);
+
+            RewindLayout.Turn turnOf(OsuHitObject note) => turns.GetValueOrDefault(note);
 
             bool follows(int index) => index < objects.Length && objects[index] is not Spinner && SamePart(beatmap, objects[index].StartTime, objects[index - 1].StartTime);
         }
@@ -77,6 +96,7 @@ namespace osu.Game.Rulesets.Osu.Mods
                     slider.Path = new SliderPath(points.Select(p => new PathControlPoint(turn.Apply(p.Position), p.Type)).ToArray(), length);
 
                 notes[i].Position = places[i].Start;
+                turns[notes[i]] = turn;
             }
 
             return true;

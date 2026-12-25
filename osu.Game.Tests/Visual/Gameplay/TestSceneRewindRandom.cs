@@ -8,6 +8,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Primitives;
 using osu.Framework.Input.Bindings;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
@@ -61,7 +62,12 @@ namespace osu.Game.Tests.Visual.Gameplay
         /// </summary>
         private readonly HashSet<int> marked = new HashSet<int>();
 
-        private bool markedInPlay;
+        /// <summary>
+        /// The mark of each rewind, before the notes moved, while it waits after that and once it's played again: how far the dot is from the ring along the way to the missed note and to the
+        /// side of it, how far the ring is from that note, and what it says.
+        /// </summary>
+        private readonly Dictionary<(int rewind, string when), (float along, float side, float off, string? says)> marks = new Dictionary<(int rewind, string when), (float along, float side, float off, string? says)>();
+
         private double last, furthest;
         private bool back;
 
@@ -72,14 +78,21 @@ namespace osu.Game.Tests.Visual.Gameplay
         protected override IBeatmap CreateBeatmap(RulesetInfo ruleset) => map ?? base.CreateBeatmap(ruleset);
 
         [TearDownSteps]
-        public void StopPressing() => AddStep("stop pressing", () => presses?.Cancel());
-
-        [TestCase("osu")]
-        [TestCase("mania")]
-        [TestCase("taiko")]
-        [TestCase("catch")]
-        public void TestNotesMoveAfterEveryRewind(string mode)
+        public void StopPressing() => AddStep("stop pressing", () =>
         {
+            presses?.Cancel();
+            early = 0;
+        });
+
+        [TestCase("osu", 0)]
+        [TestCase("mania", 0)]
+        [TestCase("mania", 40)]
+        [TestCase("taiko", 0)]
+        [TestCase("catch", 0)]
+        public void TestNotesMoveAfterEveryRewind(string mode, double pressedEarly)
+        {
+            AddStep("press on time or early", () => early = pressedEarly);
+
             Mod rewind = mode switch
             {
                 "osu" => new OsuModRewindOnMiss(),
@@ -98,13 +111,40 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("notes not reached yet stay", () => layouts.SelectMany(l => l.Skip(missed + 1).Zip(layouts[0].Skip(missed + 1))).All(p => same(p.First, p.Second)));
             AddAssert("and those before the rewind", () => layouts.SelectMany(l => l.Take(2).Zip(layouts[0].Take(2))).All(p => same(p.First, p.Second)));
 
-            // "make it so it dosent show the visual indicators for misses while im playing just when its rewinding cause the thing its not in that place anymore" (2026-12-24).
             AddAssert("every mistake is shown while it goes back", () => marked.Count, () => Is.EqualTo(3));
+
+            // "make the mistake visual indicators still visible as normal but to change position and visuals so it makes sense with the new orientation of the circles of random rewind",
+            // "cause its still the same patern but place elswere" (2026-12-25).
+            foreach (string when in new[] { "going back", "waiting", "playing" })
+            {
+                AddAssert($"shown when {when}", () => marks.Keys.Where(k => k.when == when).Select(k => k.rewind).Order(), () => Is.EqualTo(new[] { 1, 2, 3 }));
+                AddAssert("on its note", () => marks.Where(m => m.Key.when == when).Select(m => m.Value.off), () => Is.All.LessThan(1));
+            }
+
+            // In mania it's the column that has now what was in the one pressed.
+            if (mode == "mania")
+                AddAssert("not in the same column", () => marks.Values.Select(m => Math.Abs(m.side)), () => Is.All.GreaterThan(10));
+            else
+            {
+                AddAssert("as far along the way to it as it was", () => marks.Select(m => Math.Abs(m.Value.along - marks[(m.Key.rewind, "going back")].along)), () => Is.All.LessThan(1));
+                AddAssert("and to the side", () => marks.Select(m => Math.Abs(Math.Abs(m.Value.side) - Math.Abs(marks[(m.Key.rewind, "going back")].side))), () => Is.All.LessThan(1));
+            }
+
+            // "still have 3x mistake there or whathever for random rewind because i did the same mistake on the same patern" (2026-12-25).
+            string mistake = mode switch
+            {
+                "osu" => "stopped short",
+                "mania" => "wrong key",
+                "taiko" => "wrong colour",
+                _ => "too short",
+            };
+
+            AddAssert("says how many times where they are now", () => Enumerable.Range(1, 3).Select(i => marks[(i, "waiting")].says ?? marks[(i, "playing")].says),
+                () => Is.EqualTo(new[] { mistake, $"{mistake} ×2", $"{mistake} ×3" }));
 
             // "make it so it gets data from random rewind mod" (2026-12-24).
             AddUntilStep("the record says where notes moved", () => movedLines().Length, () => Is.EqualTo(3));
             AddAssert("the missed one was among them", () => movedLines().All(l => (double)l["from"]! <= 1000 + 500 * missed && (double)l["to"]! >= 1000 + 500 * missed && (int)l["notes"]! > 1));
-            AddAssert("but not where it's played again", () => markedInPlay, () => Is.False);
         }
 
         /// <summary>
@@ -174,7 +214,7 @@ namespace osu.Game.Tests.Visual.Gameplay
                 done.Clear();
                 layouts.Clear();
                 marked.Clear();
-                markedInPlay = false;
+                marks.Clear();
                 last = furthest = double.NegativeInfinity;
                 back = false;
 
@@ -217,7 +257,10 @@ namespace osu.Game.Tests.Visual.Gameplay
                         frame(mode, now, misses);
                     // It goes back without the song running.
                     else if (now < last - 100 && markShown())
+                    {
                         marked.Add(layouts.Count);
+                        rememberMark(layouts.Count, notes.Select(placeOf).SequenceEqual(layouts[^1]) ? "going back" : "waiting");
+                    }
                 }, 0, true);
             });
         }
@@ -264,7 +307,10 @@ namespace osu.Game.Tests.Visual.Gameplay
                 layouts.Add(notes.Select(placeOf).ToArray());
             }
 
-            markedInPlay |= !back && markShown();
+            // Until its note is there.
+            if (!back && layouts.Count > 1 && t < notes[missed].StartTime - 20 && markShown())
+                rememberMark(layouts.Count - 1, "playing");
+
             last = t;
             furthest = Math.Max(furthest, t);
 
@@ -289,9 +335,12 @@ namespace osu.Game.Tests.Visual.Gameplay
                 case OsuHitObject note:
                     Vector2 at = note.StackedPosition + (note is Slider slider && t > slider.StartTime ? slider.CurvePositionAt(Math.Min(1, (t - slider.StartTime) / slider.Duration)) : Vector2.Zero);
 
-                    // Next to it, on the side it comes from.
+                    // Short of it, and a bit to the side.
                     if (wrong)
-                        at += new Vector2(0, (float)note.Radius * 1.5f) * (at.Y > 192 ? -1 : 1);
+                    {
+                        Vector2 way = Vector2.Normalize(note.StackedPosition - ((OsuHitObject)notes[missed - 1]).StackedEndPosition);
+                        at += (way * -1.3f + way.PerpendicularLeft * 0.9f) * (float)note.Radius;
+                    }
 
                     InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.ToScreenSpace(at));
                     press(next, t, Key.Z);
@@ -307,7 +356,7 @@ namespace osu.Game.Tests.Visual.Gameplay
                     break;
 
                 case CatchHitObject note:
-                    Player.ChildrenOfType<CatcherArea>().Single().SetCatcherPosition(wrong ? note.EffectiveX > 256 ? 0 : 512 : note.EffectiveX);
+                    Player.ChildrenOfType<CatcherArea>().Single().SetCatcherPosition(note.EffectiveX - (wrong ? 100 * Math.Sign(note.EffectiveX - ((CatchHitObject)notes[missed - 1]).EffectiveX) : 0));
 
                     if (t >= note.StartTime + 20)
                         done.Add(note);
@@ -319,12 +368,17 @@ namespace osu.Game.Tests.Visual.Gameplay
         private Key? held;
         private double heldUntil;
 
+        /// <summary>
+        /// How much before their time notes are pressed.
+        /// </summary>
+        private double early;
+
         private void press(HitObject note, double t, Key key)
         {
             if (t >= heldUntil)
                 release();
 
-            if (t < note.StartTime || !done.Add(note))
+            if (t < note.StartTime - early || !done.Add(note))
                 return;
 
             release();
@@ -365,11 +419,37 @@ namespace osu.Game.Tests.Visual.Gameplay
             }
         }
 
-        private bool markShown()
+        private object? ofOverlay(string property)
         {
             var overlay = Player.ChildrenOfType<CompositeDrawable>().First(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal));
+            return overlay.GetType().GetProperty(property)!.GetValue(overlay);
+        }
 
-            return overlay.GetType().GetProperty("MissMarksShown")!.GetValue(overlay) is (double noteTime, Vector2 dot, Vector2 ring)[] { Length: > 0 };
+        private bool markShown() => ofOverlay("MissMarksShown") is (double noteTime, Vector2 dot, Vector2 ring)[] { Length: > 0 };
+
+        private void rememberMark(int rewind, string when)
+        {
+            if (ofOverlay("MissMarkShown") is not (Vector2 dot, Vector2 ring, float _))
+                return;
+
+            var note = notes[missed];
+            var (place, before) = (onScreen(note), onScreen(notes[missed - 1]));
+
+            // In lanes all of it is level with the note.
+            bool lanes = note is ManiaHitObject or CatchHitObject;
+            Vector2 way = note is ManiaHitObject ? -Vector2.UnitY : place == before ? Vector2.UnitX : Vector2.Normalize(place - before);
+            float off = lanes ? Math.Abs(ring.X - place.X) : note is Hit ? 0 : (ring - place).Length;
+
+            string? says = (((RectangleF at, string words)?)ofOverlay("MissWordsShown"))?.words ?? (marks.TryGetValue((rewind, when), out var known) ? known.says : null);
+            marks[(rewind, when)] = (Vector2.Dot(dot - ring, way), Vector2.Dot(dot - ring, way.PerpendicularLeft), off, says);
+
+            Vector2 onScreen(HitObject of) => of switch
+            {
+                OsuHitObject circle => Player.DrawableRuleset.Playfield.ToScreenSpace(circle.StackedEndPosition),
+                ManiaHitObject inColumn => ((ManiaPlayfield)Player.DrawableRuleset.Playfield).Stages[0].Columns[inColumn.Column].ScreenSpaceDrawQuad.Centre,
+                CatchHitObject fruit => new Vector2(Player.ChildrenOfType<CatcherArea>().Single().ToScreenSpace(new Vector2(fruit.EffectiveX, 0)).X, 0),
+                _ => Vector2.Zero,
+            };
         }
     }
 }

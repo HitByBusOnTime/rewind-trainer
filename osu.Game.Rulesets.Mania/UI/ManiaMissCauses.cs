@@ -7,6 +7,7 @@ using System.Linq;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Primitives;
 using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.Objects.Drawables;
 using osu.Game.Rulesets.Objects.Drawables;
@@ -43,7 +44,7 @@ namespace osu.Game.Rulesets.Mania.UI
 
         public override MissMark? MarkOfNotPressed(JudgementResult result)
         {
-            if (result.HitObject is not ManiaHitObject note || columnAt(note.Column) is not Column column)
+            if (result.HitObject is not ManiaHitObject note || columnAt(note.Column) == null)
                 return null;
 
             // A long note that was never started is missed for its start, wherever that's noticed.
@@ -52,12 +53,47 @@ namespace osu.Game.Rulesets.Mania.UI
 
             MissMark at()
             {
-                Vector2 place = column.HitObjectContainer.ScreenSpacePositionAtTime(time);
-                return new MissMark(place, column.ScreenSpaceDrawQuad.Width / 2, place) { NotPressed = true };
+                Vector2 place = placeAt(note.Column, time);
+                return new MissMark(place, radiusIn(note.Column), place) { NotPressed = true, Note = note };
             }
 
             return at() with { Follow = at };
         }
+
+        /// <summary>
+        /// What's about a note is in the column that is in now anyway. A key pressed for nothing, or for a note in another column, is the one that column's notes went to.
+        /// </summary>
+        public override MissMark Moved(MissMark mark, NotesMoved moved)
+        {
+            if (moved.Lane is not { } laneNow || mark.Lane is not int pressed)
+                return mark;
+
+            MissMark? now;
+
+            if (mark.Note is ManiaHitObject note)
+            {
+                int lane = laneNow(note.StartTime, pressed);
+
+                // Only if the note isn't one of those that moved.
+                now = markOf(note, lane == note.Column ? pressed : lane, note.StartTime);
+            }
+            else if (mark.NothingThere)
+                now = mark.PressedAt is double at ? markOfNothing(laneNow(at, pressed), at) : null;
+            else
+                now = mark is { NoteTime: double from, OffBy: double by } ? heldMark(null, laneNow(from, pressed), from, from + by) : null;
+
+            return now is MissMark there ? mark with { Target = there.Target, Pressed = there.Pressed, Follow = there.Follow, WrongBy = there.WrongBy, Lane = there.Lane } : mark;
+        }
+
+        /// <summary>
+        /// Where something at a time is on the screen now, in a column.
+        /// </summary>
+        private Vector2 placeAt(int column, double time) => columnAt(column)!.HitObjectContainer.ScreenSpacePositionAtTime(time);
+
+        /// <summary>
+        /// Half as wide as a note.
+        /// </summary>
+        private float radiusIn(int column) => columnAt(column)!.ScreenSpaceDrawQuad.Width / 2;
 
         public override string? CauseOf(JudgementResult result)
         {
@@ -77,7 +113,7 @@ namespace osu.Game.Rulesets.Mania.UI
 
                     if (hold == null || wasStarted(hold))
                     {
-                        if (hold != null && letGoMark(hold.Column, hold.EndTime, Time.Current) is { } letGo)
+                        if (hold != null && letGoMark(hold, hold.EndTime, Time.Current) is { } letGo)
                             lastMark = (result, letGo);
 
                         return TIMING;
@@ -144,7 +180,7 @@ namespace osu.Game.Rulesets.Mania.UI
             }
 
             if (!own && other)
-                rememberWrong(result, note.Column, columnOf(wrong), note.StartTime);
+                rememberWrong(result, note, columnOf(wrong));
 
             if (own && timingMark(note, ownAt) is { } mark)
                 lastMark = (result, mark);
@@ -158,7 +194,7 @@ namespace osu.Game.Rulesets.Mania.UI
         {
             // Hits count in a part for timing, and in a chord that was split. Before the last miss's: after a rewind it can be the same result that's a hit now.
             if (result.IsHit)
-                return result.HitObject is TailNote end ? letGoMark(end.Column, end.StartTime, result.TimeAbsolute) : result.HitObject is Note hit ? timingMark(hit, result.TimeAbsolute) : null;
+                return result.HitObject is TailNote end ? letGoMark(end, end.StartTime, result.TimeAbsolute) : result.HitObject is Note hit ? timingMark(hit, result.TimeAbsolute) : null;
 
             if (lastMark is { } last && last.result == result)
                 return last.mark;
@@ -173,15 +209,31 @@ namespace osu.Game.Rulesets.Mania.UI
         /// <summary>
         /// A press in the right column that was too early or too late: the ring is on the line, the dot where the note was then (2026-12-21: "can it be added something like that for taiko, mania and catch").
         /// </summary>
-        private MissMark? timingMark(Note note, double pressed) => columnAt(note.Column) is Column column
-            ? TimingMark(column.HitObjectContainer, column.ScreenSpaceDrawQuad.Width / 2, note.StartTime, pressed)
-            : null;
+        private MissMark? timingMark(Note note, double pressed) => timingMark(note, note.Column, note.StartTime, pressed);
+
+        /// <param name="note">The note it's about, whose column it is in, wherever that goes. Null if it's only about a column.</param>
+        /// <param name="lane">The column it is in without a note.</param>
+        /// <param name="time">When it had to be.</param>
+        /// <param name="pressed">When it was.</param>
+        private MissMark? timingMark(ManiaHitObject? note, int lane, double time, double pressed)
+        {
+            if (columnAt(note?.Column ?? lane) == null)
+                return null;
+
+            MissMark at()
+            {
+                int column = note?.Column ?? lane;
+                return new MissMark(placeAt(column, time), radiusIn(column), placeAt(column, pressed)) { OffBy = pressed - time, Note = note };
+            }
+
+            return at() with { Follow = at };
+        }
 
         /// <summary>
         /// A long note let go of at the wrong time: the ring is on its end, the dot where it was let go of.
         /// </summary>
-        private MissMark? letGoMark(int lane, double end, double letGo) => columnAt(lane) is Column column
-            ? TimingMark(column.HitObjectContainer, column.ScreenSpaceDrawQuad.Width / 2, end, letGo) with { NoteTime = end, Reason = letGo < end ? "let go too early" : "let go too late" }
+        private MissMark? letGoMark(ManiaHitObject note, double end, double letGo) => timingMark(note, note.Column, end, letGo) is MissMark mark
+            ? mark with { NoteTime = end, Reason = letGo < end ? "let go too early" : "let go too late" }
             : null;
 
         /// <summary>
@@ -189,14 +241,15 @@ namespace osu.Game.Rulesets.Mania.UI
         /// </summary>
         public override MissMark? MarkOfHeldKey(int lane, double pressed, double until)
         {
-            if (columnAt(lane) is not Column column)
-                return null;
-
             var notes = ruleset.Beatmap.HitObjects.Where(o => o.Column == lane && Math.Abs(o.StartTime - pressed) <= MissWindowOf(o is HoldNote hold ? hold.Head : o)).ToArray();
-            double from = notes.MinBy(o => Math.Abs(o.StartTime - pressed)) is ManiaHitObject note ? (note as HoldNote)?.EndTime ?? note.StartTime : pressed;
+            var note = notes.MinBy(o => Math.Abs(o.StartTime - pressed));
 
-            return TimingMark(column.HitObjectContainer, column.ScreenSpaceDrawQuad.Width / 2, from, until) with { NoteTime = from, Reason = "held too long" };
+            return heldMark(note, lane, note?.GetEndTime() ?? pressed, until);
         }
+
+        private MissMark? heldMark(ManiaHitObject? note, int lane, double from, double until) => timingMark(note, lane, from, until) is MissMark mark
+            ? mark with { NoteTime = from, Reason = "held too long", Lane = note == null ? lane : null }
+            : null;
 
         public override MissMark? MarkOfStrayPress(int lane, double time)
         {
@@ -220,40 +273,44 @@ namespace osu.Game.Rulesets.Mania.UI
                 }
             }
 
-            if (meant != null)
-                return markOf(meant.Column, lane, meant.StartTime);
+            // By its note, not by when it was pressed: that's never the same twice, so the same mistake there wasn't counted (72 wrong keys in the player's record, and not one a second time).
+            return meant == null ? markOfNothing(lane, time)
+                : markOf(meant, lane, meant.StartTime) is MissMark onNote ? onNote with { NoteTime = meant.StartTime }
+                : null;
+        }
 
-            if (columnAt(lane) is not Column pressed)
+        private MissMark? markOfNothing(int lane, double time)
+        {
+            if (columnAt(lane) == null)
                 return null;
 
             MissMark at()
             {
-                Vector2 place = pressed.HitObjectContainer.ScreenSpacePositionAtTime(time);
-                return new MissMark(place, pressed.ScreenSpaceDrawQuad.Width / 2, place);
+                Vector2 place = placeAt(lane, time);
+                return new MissMark(place, radiusIn(lane), place) { Lane = lane };
             }
 
-            return at() with { Follow = at, NothingThere = true, Reason = "extra press" };
+            return at() with { Follow = at, NothingThere = true, Reason = "extra press", PressedAt = time };
         }
 
         /// <summary>
         /// A wrong key: the note's column and the one pressed, both at the judgement line.
         /// </summary>
-        private void rememberWrong(JudgementResult result, int right, int pressed, double time)
+        private void rememberWrong(JudgementResult result, Note note, int pressed)
         {
-            if (markOf(right, pressed, time) is { } mark)
+            if (markOf(note, pressed, note.StartTime) is { } mark)
                 lastMark = (result, mark);
         }
 
         /// <summary>
         /// The ring on the note, wherever it is (it follows it back in a rewind), the dot level with it in the column pressed.
         /// </summary>
-        private MissMark? markOf(int right, int pressed, double time)
+        private MissMark? markOf(ManiaHitObject note, int pressed, double time)
         {
-            if (columnAt(right) is not Column column || columnAt(pressed) is not Column other)
+            if (columnAt(note.Column) == null || columnAt(pressed) == null)
                 return null;
 
-            MissMark at() => new MissMark(column.HitObjectContainer.ScreenSpacePositionAtTime(time), column.ScreenSpaceDrawQuad.Width / 2,
-                other.HitObjectContainer.ScreenSpacePositionAtTime(time)) { WrongBy = pressed - right };
+            MissMark at() => new MissMark(placeAt(note.Column, time), radiusIn(note.Column), placeAt(pressed, time)) { WrongBy = pressed - note.Column, Note = note, Lane = pressed };
 
             return at() with { Follow = at };
         }

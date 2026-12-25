@@ -237,7 +237,30 @@ namespace osu.Game.Rulesets.Osu.UI
             var (target, radius) = CircleOnScreen(circle)!.Value;
 
             // Relax clicks by itself as soon as the cursor is there.
-            return new MissMark(target, radius, target) { NotPressed = true, Reason = relax ? "not reached" : null };
+            return new MissMark(target, radius, target) { NotPressed = true, Reason = relax ? "not reached" : null, Note = circle };
+        }
+
+        public override MissMark Moved(MissMark mark, NotesMoved moved)
+        {
+            // Spinners stay in the middle.
+            if (moved.Way is not MovedWay way || (mark.Note == null && mark.PressedAt == null))
+                return mark;
+
+            // A click for nothing was somewhere on the way from one note to another.
+            Vector2 now(Vector2 onScreen)
+            {
+                Vector2 at = PositionOf(onScreen);
+                return PointerOnScreen(mark.Note is HitObject note ? way.Near(note, at) : way.At(mark.PressedAt!.Value, at), 0);
+            }
+
+            return mark with
+            {
+                Target = now(mark.Target),
+                Pressed = now(mark.Pressed),
+                Missed = mark.Missed is var (missed, radius) ? (now(missed), radius) : null,
+                BallPath = mark.BallPath?.Select(now).ToArray(),
+                HeldPath = mark.HeldPath?.Select(now).ToArray(),
+            };
         }
 
         private bool relax => ruleset.Mods.Any(m => m is ModRelax);
@@ -378,7 +401,7 @@ namespace osu.Game.Rulesets.Osu.UI
         private MissMark onScreen(HitCircle circle, Vector2 at)
         {
             var (target, radius) = CircleOnScreen(circle)!.Value;
-            return new MissMark(target, radius, PointerOnScreen(at, 0));
+            return new MissMark(target, radius, PointerOnScreen(at, 0)) { Note = circle };
         }
 
         private void rememberClick(HitCircle circle, JudgementResult result, double time, Vector2 at) => lastMark = (result, markOfClick(circle, time, at));
@@ -527,11 +550,11 @@ namespace osu.Game.Rulesets.Osu.UI
 
             // Only the start of a slider that isn't missed by itself.
             if (meantFor(time)?.HitObject is HitCircle circle)
-                return onScreen(circle, at) with { Aim = aimAt(circle, at), PressedAt = time };
+                return onScreen(circle, at) with { Aim = aimAt(circle, at), PressedAt = time, NoteTime = circle.StartTime };
 
             // On one that can't be hit yet.
             if (circlesSeen().Where(c => c.HitObject.StartTime > time && isClickedOn(c, at)).MinBy(c => c.HitObject.StartTime)?.HitObject is HitCircle later)
-                return markOfClick(later, time, at);
+                return markOfClick(later, time, at) with { NoteTime = later.StartTime };
 
             Vector2 place = PointerOnScreen(at, 0);
             return new MissMark(place, 0, place) { NothingThere = true, Reason = "extra click", PressedAt = time };
@@ -571,7 +594,7 @@ namespace osu.Game.Rulesets.Osu.UI
             Vector2 target = toScreen(miss.Target);
             float radius = (toScreen(miss.Target + new Vector2(miss.Radius, 0)) - target).Length;
 
-            lastMark = (result, new MissMark(target, radius, toScreen(miss.Clicked)) { Aim = miss, Slider = slider, PressedAt = pressedAt });
+            lastMark = (result, new MissMark(target, radius, toScreen(miss.Clicked)) { Aim = miss, Slider = slider, PressedAt = pressedAt, Note = slider ? sliderOf(result.HitObject) : result.HitObject });
         }
 
         /// <summary>

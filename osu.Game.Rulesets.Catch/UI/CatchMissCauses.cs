@@ -6,6 +6,7 @@ using System.Linq;
 using osu.Framework.Graphics;
 using osu.Game.Rulesets.Catch.Objects;
 using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.UI;
 using osuTK;
 
@@ -90,11 +91,22 @@ namespace osu.Game.Rulesets.Catch.UI
             float radius = (at(fruit.EffectiveX + catcher.CatchWidth / 2) - target).Length;
             Vector2 from = previous(fruit) is PalpableCatchHitObject before ? at(before.EffectiveX) : target;
 
-            var aim = new AimMiss(caughtAt, target, radius, from);
-            float catcherX = catcher.X;
+            return markOf(fruit, new Vector2(catcher.X, 0), radius, new AimMiss(caughtAt, target, radius, from));
+        }
 
-            MissMark now() => new MissMark(PointerOnScreen(new Vector2(fruit.EffectiveX, 0), fruit.StartTime), radius, PointerOnScreen(new Vector2(catcherX, 0), fruit.StartTime)) { Aim = aim };
+        private MissMark markOf(PalpableCatchHitObject fruit, Vector2 catcherAt, float radius, AimMiss aim)
+        {
+            MissMark now() => new MissMark(PointerOnScreen(new Vector2(fruit.EffectiveX, 0), fruit.StartTime), radius, PointerOnScreen(catcherAt, fruit.StartTime)) { Aim = aim, Note = fruit, Pointer = catcherAt };
             return now() with { Follow = now };
+        }
+
+        public override MissMark Moved(MissMark mark, NotesMoved moved)
+        {
+            if (moved.Way is not MovedWay way || mark is not { Note: PalpableCatchHitObject fruit, Pointer: Vector2 catcherAt, Aim: AimMiss aim })
+                return mark;
+
+            var now = markOf(fruit, way.Near(fruit, catcherAt), mark.Radius, aim);
+            return mark with { Target = now.Target, Pressed = now.Pressed, Pointer = now.Pointer, Follow = now.Follow };
         }
 
         private PalpableCatchHitObject? previous(PalpableCatchHitObject fruit)

@@ -736,7 +736,8 @@ namespace osu.Game.Tests.Visual.Gameplay
                     }
                 }
 
-                slowBefore(t, notes.Where(note => double.IsNaN(marked) && note > 1000 && note < 9000 && !pressedFor.Contains(note)).Select(note => note - meh));
+                // Before the others too: one that a slow frame went past is another mistake, with a mark of its own.
+                slowBefore(t, notes.Where(note => !pressedFor.Contains(note)).Select(note => double.IsNaN(marked) && note > 1000 && note < 9000 ? note - meh : note).ToArray());
 
                 foreach (double note in notes)
                 {

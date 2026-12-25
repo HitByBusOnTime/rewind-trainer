@@ -56,6 +56,14 @@ namespace osu.Game.Rulesets.Mods
         public MissMark Mark => mark;
 
         /// <summary>
+        /// The mark as it was given, with what was wrong. Where the note is now (<see cref="MissMark.Follow"/>) comes without that.
+        /// </summary>
+        public readonly MissMark Given;
+
+        /// <inheritdoc cref="LeadUp"/>
+        public LeadUp? Lead => lead;
+
+        /// <summary>
         /// How much of it is hidden, from 0 to 1, as something lies over it that it isn't about.
         /// </summary>
         public float Hidden { get; private set; }
@@ -145,7 +153,7 @@ namespace osu.Game.Rulesets.Mods
         {
             this.lead = lead;
             this.causes = causes ?? lead?.Causes;
-            this.mark = mark;
+            this.mark = Given = mark;
             follow = mark.Follow;
             nothingThere = mark.NothingThere;
             saysSomething = mark.Says != null;
@@ -341,15 +349,18 @@ namespace osu.Game.Rulesets.Mods
                 label.Position = ToLocalSpace(at) + gap * new Vector2(origin.HasFlag(Anchor.x0) ? 1 : origin.HasFlag(Anchor.x2) ? -1 : 0, origin.HasFlag(Anchor.y0) ? 1 : 0);
             }
             else
-                label.Position = ToLocalSpace(mark.Target) + new Vector2(0, Math.Max((nothingThere ? dot : ring).Height, closing?.Height ?? 0) / 2 + gap);
-
-            // The cursor came to this circle and went on from it, so its way often goes through what's under it.
-            if (missed != null && goesThrough(boundsOf(label)))
             {
-                var above = label.Position - new Vector2(0, ring.Height + 2 * gap + label.DrawHeight);
+                float size = Math.Max((nothingThere ? dot : ring).Height, closing?.Height ?? 0);
+                label.Position = ToLocalSpace(mark.Target) + new Vector2(0, size / 2 + gap);
 
-                if (above.Y > 4 && !goesThrough(boundsOf(label).Offset(above - label.Position)))
-                    label.Position = above;
+                // The cursor can come from under the circle, or go on from it there to the one that was missed.
+                if (slider == null && goesThrough(boundsOf(label)))
+                {
+                    var above = label.Position - new Vector2(0, size + 2 * gap + label.DrawHeight);
+
+                    if (above.Y > 4 && !goesThrough(boundsOf(label).Offset(above - label.Position)))
+                        label.Position = above;
+                }
             }
 
             // All of them to be read, also next to the edge.

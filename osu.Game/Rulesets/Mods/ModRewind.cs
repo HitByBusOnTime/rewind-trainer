@@ -1071,7 +1071,7 @@ namespace osu.Game.Rulesets.Mods
         private double passFrom = double.NegativeInfinity;
 
         /// <summary>
-        /// How each note, by its time and lane, was missed the last time in this play, and how many times in a row like that.
+        /// How each note, by its time and lane, was missed the last time in this play, and how many times in a row like that. Without which wrong key it was once the notes went somewhere else.
         /// </summary>
         private readonly Dictionary<(double time, int? lane), (string? says, int? wrongBy, int times)> mistakes = new Dictionary<(double time, int? lane), (string? says, int? wrongBy, int times)>();
 
@@ -1642,12 +1642,13 @@ namespace osu.Game.Rulesets.Mods
             if (lead != null)
                 practiceLog?.LedUpTo(missedTime, speed.Value, cause, lead);
 
-            sectionEnd = Math.Max(sectionEnd, Math.Max(fromTime, noteTime));
+            sectionEnd = Math.Max(sectionEnd, Math.Max(fromTime, Math.Max(noteTime, markedTime)));
 
             if (stuckSpots?.Repeating == true && !wasRepeating)
                 practiceLog?.Stuck(stuckSpots.Spot.start, stuckSpots.Spot.end, stuckSpots.Speed, stuckSpots.HalfCleanSpeed, stuckSpots.FullSpeed, stuckSpots.ForLater);
 
-            rememberTried(noteTime);
+            // A wrong key can come just before the note it was for, and that was tried then. Not any note between them.
+            rememberTried(drawableRuleset.Objects.Any(o => o.StartTime > noteTime + 1 && o.StartTime < markedTime - 1) ? noteTime : Math.Max(noteTime, markedTime));
             prepareLanding();
             tint.Colour = rewind_colour;
             beginRewind();
@@ -1862,16 +1863,20 @@ namespace osu.Game.Rulesets.Mods
             // Notes in lanes are other ones for the game once they've moved.
             partNotes = null;
 
-            // What it says is about where they were, which was there to see while it went back (2026-12-24: "make it so it dosent show the visual indicators for misses while im playing
-            // just when its rewinding cause the thing its not in that place anymore").
-            missMarks.Clear();
+            moveMark(moved);
 
             if (moved.Lane is { } laneNow)
             {
-                foreach (var (note, last) in mistakes.Where(m => m.Key.lane != null && m.Key.time >= landing && m.Key.time <= triedUntil).ToArray())
+                // The same mistake on the same pattern is the same one, wherever that is now (2026-12-25: "still have 3x mistake there or whathever for random rewind because i did the same
+                // mistake on the same patern"). The end of a long note can be after the last note that moved.
+                foreach (var (note, last) in mistakes.Where(m => m.Key.lane != null && m.Key.time >= landing).ToArray())
                 {
+                    int lane = laneNow(note.time, note.lane!.Value);
+
                     mistakes.Remove(note);
-                    movedMistakes.Add(((note.time, laneNow(note.time, note.lane!.Value)), last));
+
+                    // Any wrong key is the same one again, now that they all are for something else.
+                    movedMistakes.Add(((note.time, lane), last with { wrongBy = null }));
                 }
 
                 foreach (var (note, last) in movedMistakes)
@@ -1886,6 +1891,23 @@ namespace osu.Game.Rulesets.Mods
                     waitForNote(action, startingNoteFor(action), waiting.heldBack);
                 }
             }
+        }
+
+        /// <summary>
+        /// Takes the mark of the last mistake to where its notes are now, turned as they are (2026-12-25: "make the mistake visual indicators still visible as normal but to change position and
+        /// visuals so it makes sense with the new orientation", "cause its still the same patern but place elswere"). For a day it only showed until they moved.
+        /// </summary>
+        private void moveMark(NotesMoved moved)
+        {
+            // Where they only have other colours it's still in its place.
+            if (missMark is not { } shown || drawableRuleset.Causes is not MissCauses causes || (moved.Way == null && moved.Lane == null))
+                return;
+
+            var now = causes.Moved(shown.Given, moved);
+
+            // A new one, so it shows up there with the notes and doesn't slide over the ones that are to be played.
+            missMarks.Clear();
+            missMarks.Add(new MissMarkDisplay(now, shown.NoteTime, shown.Lead?.Moved(moved, now), causes));
         }
 
         private readonly List<((double time, int? lane) note, (string? says, int? wrongBy, int times) last)> movedMistakes = new List<((double time, int? lane) note, (string? says, int? wrongBy, int times) last)>();
@@ -1972,7 +1994,7 @@ namespace osu.Game.Rulesets.Mods
                 return null;
             }
 
-            int times = mistakes.TryGetValue(note, out var last) && last.says == shown.Says && last.wrongBy == shown.WrongBy ? last.times + 1 : 1;
+            int times = mistakes.TryGetValue(note, out var last) && last.says == shown.Says && (last.wrongBy == null || last.wrongBy == shown.WrongBy) ? last.times + 1 : 1;
             mistakes[note] = (shown.Says, shown.WrongBy, times);
             return shown with { Times = times };
         }

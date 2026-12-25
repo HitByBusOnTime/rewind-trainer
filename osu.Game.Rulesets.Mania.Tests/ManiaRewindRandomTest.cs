@@ -53,6 +53,39 @@ namespace osu.Game.Rulesets.Mania.Tests
             }
         }
 
+        /// <summary>
+        /// Where a wrong key is shown once the columns have swapped: with the notes that were in it, and never in the column of the note it was for.
+        /// </summary>
+        [Test]
+        public void TestLanesStayApart()
+        {
+            var random = new Random(4);
+
+            for (int i = 0; i < 500; i++)
+            {
+                // Notes that were in other columns than the map has them, the first few in others again. One column has a long note in it that was held already.
+                int[] first = shuffled(), second = shuffled(), columns = shuffled();
+                var notes = Enumerable.Range(0, 12).Select(n => (start: 1000 + 100.0 * n, inMap: random.Next(1, 7))).Select((n, at) => (n.start, n.inMap, was: (at < 5 ? first : second)[n.inMap])).ToArray();
+
+                int[] now = ManiaModRewindRandom.LanesAt(2500, columns, notes, new[] { (0, 2600.0) });
+                Assert.That(now.Order(), Is.EqualTo(Enumerable.Range(0, 7)));
+                Assert.That(now[0], Is.Zero);
+
+                foreach (var note in notes)
+                {
+                    now = ManiaModRewindRandom.LanesAt(note.start, columns, notes, Array.Empty<(int, double)>());
+                    Assert.That(now[note.was], Is.EqualTo(columns[note.inMap]));
+                }
+            }
+
+            int[] shuffled()
+            {
+                int[] others = Enumerable.Range(1, 6).ToArray();
+                random.Shuffle(others);
+                return others.Prepend(0).ToArray();
+            }
+        }
+
         [Test]
         public void TestNowhereToGo()
         {

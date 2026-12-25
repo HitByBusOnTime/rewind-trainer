@@ -7,6 +7,7 @@ using osu.Framework.Graphics.Primitives;
 using osu.Framework.Input.Bindings;
 using osu.Framework.Input.Events;
 using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
 using osuTK;
@@ -96,6 +97,14 @@ namespace osu.Game.Rulesets.UI
         /// What to show for a note nothing was pressed for (<see cref="NONE"/>): only the ring on it.
         /// </summary>
         public virtual MissMark? MarkOfNotPressed(JudgementResult result) => null;
+
+        /// <summary>
+        /// A mark once the notes went somewhere else: the same mistake on the same pattern, where that is now (2026-12-25: "to change position and visuals so it makes sense with the new
+        /// orientation of the circles of random rewind"). By default nothing about it changes, as in taiko, where notes only get other colours.
+        /// </summary>
+        /// <param name="mark">The mark as it was given (<see cref="MarkOf"/> and the others), from before they moved.</param>
+        /// <param name="moved">Where they went.</param>
+        public virtual MissMark Moved(MissMark mark, NotesMoved moved) => mark;
 
         /// <summary>
         /// Where the cursor or the catcher is now, in the playfield's units. Null in modes without one.
@@ -281,6 +290,21 @@ namespace osu.Game.Rulesets.UI
         /// Nothing was pressed, so there's only the ring.
         /// </summary>
         public bool NotPressed { get; init; }
+
+        /// <summary>
+        /// The note that was missed, for where the mark goes if that moves (<see cref="MissCauses.Moved(MissMark, NotesMoved)"/>). Null if there's none, as for a press for nothing.
+        /// </summary>
+        public HitObject? Note { get; init; }
+
+        /// <summary>
+        /// For mania: the column that was pressed, if it isn't the note's.
+        /// </summary>
+        public int? Lane { get; init; }
+
+        /// <summary>
+        /// For catch: where the catcher was, in the playfield's units.
+        /// </summary>
+        public Vector2? Pointer { get; init; }
 
         /// <summary>
         /// When the press was that <see cref="Pressed"/> is about, if it was before the miss itself.

@@ -18,6 +18,7 @@ namespace osu.Game.Rulesets.Mods
     /// <remarks>
     /// Only notes that were tried already move. What comes after them is where the map has it, so the first try at every note stays the map's own, as the record of the player needs it to be.
     /// They're as hard as before: the same distances and the same turns between them, or the same patterns in other columns or colours. Getting through because it became easier teaches nothing.
+    /// As it's the same pattern, the mark of what went wrong goes with it (<see cref="MissCauses.Moved(MissMark, NotesMoved)"/>), and the same mistake is counted on.
     /// </remarks>
     public abstract class ModRewindRandom : Mod, IApplicableMod
     {
@@ -59,5 +60,6 @@ namespace osu.Game.Rulesets.Mods
     /// </summary>
     /// <param name="First">The first note that's played again.</param>
     /// <param name="Lane">In modes with lanes: which one now is what a lane was at a time.</param>
-    public record NotesMoved(HitObject First, Func<double, int, int>? Lane = null);
+    /// <param name="Way">In modes with a cursor or a catcher: where it would have been.</param>
+    public record NotesMoved(HitObject First, Func<double, int, int>? Lane = null, MovedWay? Way = null);
 }

@@ -57,6 +57,7 @@ namespace osu.Game.Rulesets.Mania.Mods
                 return null;
 
             var before = again.Select(o => (o.StartTime, inMap: inTheMap[o], was: o.Column)).ToArray();
+            var held = notes.Where(o => o.StartTime < from && o.GetEndTime() >= from).Select(o => (o.Column, o.GetEndTime())).ToArray();
 
             foreach (var note in again)
             {
@@ -75,19 +76,44 @@ namespace osu.Game.Rulesets.Mania.Mods
                 ruleset.Playfield.Add(note);
             }
 
-            return new NotesMoved(again[0], Lane: (time, lane) =>
-            {
-                // Notes from different rewinds can have had different columns, so it goes by one that was in that lane.
-                foreach (var (start, inMap, was) in before.Reverse())
-                {
-                    if (was == lane && start <= time + 1)
-                        return columns[inMap];
-                }
+            return new NotesMoved(again[0], Lane: (time, lane) => lane >= 0 && lane < columns.Length ? LanesAt(time, columns, before, held)[lane] : lane);
+        }
 
-                // Nothing was: any lane that isn't one of theirs now.
-                var taken = before.Select(b => columns[b.inMap]).ToHashSet();
-                return taken.Contains(lane) && !before.Any(b => b.was == lane) ? Enumerable.Range(0, columns.Length).Where(c => !taken.Contains(c)).DefaultIfEmpty(lane).First() : lane;
-            });
+        /// <summary>
+        /// Which lane now is what each lane was at a time. Never the same one for two of them.
+        /// </summary>
+        /// <param name="time">When, in the song's time.</param>
+        /// <param name="columns">The new column of each one in the map.</param>
+        /// <param name="moved">The notes that moved, in order: when they start, their column in the map and the one they were in.</param>
+        /// <param name="held">Long notes that were held already where it went back to, which stay in their column until they end.</param>
+        public static int[] LanesAt(double time, int[] columns, (double start, int inMap, int was)[] moved, (int column, double end)[] held)
+        {
+            int?[] now = new int?[columns.Length];
+
+            foreach (var (column, end) in held)
+            {
+                if (end >= time - 1)
+                    now[column] = column;
+            }
+
+            // Notes from different rewinds can have had different columns, so it goes by the last one that was in that lane.
+            foreach (var (start, inMap, was) in moved.Reverse())
+            {
+                if (start <= time + 1 && now[was] == null && !now.Contains(columns[inMap]))
+                    now[was] = columns[inMap];
+            }
+
+            // Lanes nothing was in stay what they are if they can.
+            for (int lane = 0; lane < now.Length; lane++)
+            {
+                if (!now.Contains(lane))
+                    now[lane] ??= lane;
+            }
+
+            for (int lane = 0; lane < now.Length; lane++)
+                now[lane] ??= Enumerable.Range(0, now.Length).First(c => !now.Contains(c));
+
+            return now.Select(lane => lane!.Value).ToArray();
         }
 
         /// <summary>

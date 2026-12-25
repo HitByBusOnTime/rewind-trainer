@@ -2,6 +2,8 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System.Collections.Generic;
+using System.Linq;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osuTK;
 
@@ -21,6 +23,20 @@ namespace osu.Game.Rulesets.UI
         /// How many notes before a miss are looked at.
         /// </summary>
         public const int NOTES = 4;
+
+        /// <summary>
+        /// The same on the notes as they are now, after they went somewhere else.
+        /// </summary>
+        /// <param name="moved">Where they went.</param>
+        /// <param name="mark">The mark of the miss it leads up to.</param>
+        public LeadUp Moved(NotesMoved moved, MissMark mark)
+        {
+            if (moved.Way is not MovedWay now)
+                return this;
+
+            (HitObject note, double time)? click = mark is { Note: HitObject note, PressedAt: double pressed } ? (note, pressed) : null;
+            return this with { Way = Way.Select(w => (w.time, now.At(w.time, w.at, click))).ToArray() };
+        }
 
         /// <summary>
         /// Where the cursor or the catcher was at a time, or null if that isn't known.
