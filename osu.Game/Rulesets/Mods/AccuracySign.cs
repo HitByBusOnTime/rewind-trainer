@@ -34,13 +34,19 @@ namespace osu.Game.Rulesets.Mods
 
         private readonly OsuSpriteText text;
 
+        private readonly Func<double, bool> isDoneUntil;
+
         private int said;
 
         [Resolved(CanBeNull = true)]
         private GameplayClockContainer? gameplayClock { get; set; }
 
-        public AccuracySign(IBeatmap beatmap)
+        /// <param name="beatmap">The map.</param>
+        /// <param name="isDoneUntil">See <see cref="ModRewind.IsDoneUntil"/>.</param>
+        public AccuracySign(IBeatmap beatmap, Func<double, bool> isDoneUntil)
         {
+            this.isDoneUntil = isDoneUntil;
+
             // Shown by real time, not by the song's.
             Clock = new FramedClock(new StopwatchClock(true));
             signs = SignsOf(beatmap).ToArray();
@@ -84,6 +90,10 @@ namespace osu.Game.Rulesets.Mods
 
             // Only the first time it gets there, not when a rewind went back over it.
             if (here <= said)
+                return;
+
+            // Not while the part before can still go back.
+            if (!isDoneUntil(signs[here - 1].until))
                 return;
 
             said = here;

@@ -63,6 +63,27 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(spots.Played(end), Is.EqualTo(4500));
         }
 
+        /// <summary>
+        /// "sometimes at the very end when its green on a repeted rewind section i do a mistake and it dosent count" (2026-12-25). In that play it ended at 17,081 with a note at 17,103: a press for
+        /// that one counted or not by a few milliseconds.
+        /// </summary>
+        [TestCase(new double[] { 16407, 16581, 16755, 16929, 17103, 17277 }, 16581, 17016, Description = "half way between two notes")]
+        [TestCase(new double[] { 4900, 5000, 5100, 5200, 5490, 5590, 5690 }, 5000, 5345, Description = "where a pattern ends on the way there")]
+        [TestCase(new double[] { 4900, 5000, 5300, 5400, 5500, 5600, 5700 }, 5000, 5450, Description = "but not right after what was missed")]
+        [TestCase(new double[] { 4900, 5000, 5300, 6400, 6500 }, 5000, 5500, Description = "no longer than before")]
+        [TestCase(new double[] { 4900, 5000, 5000, 5250, 5250, 5503, 5503 }, 5000, 5376.5, Description = "with chords")]
+        [TestCase(new double[] { 4500, 5000, 5500, 6000 }, 5000, 5250, Description = "nor at one that's just as far away as it lasts")]
+        public void TestAPassDoesntEndAtANote(double[] times, double missed, double end)
+        {
+            var spots = create(objects: times.Select(t => (HitObject)new HitCircle { StartTime = t }).ToList());
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(missed);
+
+            Assert.That(spots.Repeating);
+            Assert.That(spots.Spot.end, Is.EqualTo(Math.Min(end, missed + 500)));
+        }
+
         [Test]
         public void TestFewMissesRewindAsUsual()
         {
@@ -813,6 +834,35 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
+        /// "at a section i did so many mistakes that it puled me to a early section where i could barely made it on slow speed at the speed at the section i did before" (2026-12-25).
+        /// </summary>
+        [Test]
+        public void TestAMistakeAfterADoneSpotDoesntGoBackIntoIt()
+        {
+            var spots = create(clean: 1, slow: 0.95);
+
+            for (int i = 0; i < 3; i++)
+                spots.Missed(5000, 0.4, 0.4);
+
+            Assert.That(spots.DoneAt(4600), Is.Null, "not done yet");
+
+            while (spots.Repeating)
+                spots.Played(spots.Spot.end);
+
+            Assert.That(spots.Spot, Is.EqualTo((4500, 5500)));
+            Assert.That(spots.NotIntoDone(4600, 7000, 1), Is.EqualTo(5700), "to the first note after it");
+            Assert.That(spots.NotIntoDone(3600, 7000, 0.5), Is.EqualTo(5850), "nor past it");
+            Assert.That(spots.NotIntoDone(4600, 6000, 1), Is.EqualTo(4700), "to its last one, if there's no other before what was missed");
+            Assert.That(spots.NotIntoDone(5900, 7000, 1), Is.EqualTo(5900), "after it, it's where it was");
+            Assert.That(spots.NotIntoDone(4800, 5000, 1), Is.EqualTo(4500), "missed in it, it starts where every pass did");
+            Assert.That(spots.NotIntoDone(2600, 3000, 1), Is.EqualTo(2600), "before it");
+
+            Assert.That(spots.DoneAt(4700), Is.EqualTo(0.4), "as slow as it was done");
+            Assert.That(spots.DoneAt(5700), Is.Null);
+            Assert.That(spots.DoneAt(3600), Is.Null);
+        }
+
+        /// <summary>
         /// The last notes of one part and the first of the next can be close together, but what was practised before has nothing to do with what comes after.
         /// </summary>
         [Test]
@@ -849,7 +899,7 @@ namespace osu.Game.Tests.NonVisual
 
             spots.Missed(5000);
             Assert.That(spots.Repeating);
-            Assert.That(spots.Spot.end, Is.EqualTo(5300));
+            Assert.That(spots.Spot.end, Is.EqualTo(5150), "half way to it, as between any two notes");
         }
 
         [Test]

@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using osu.Framework.Allocation;
@@ -26,20 +27,25 @@ namespace osu.Game.Rulesets.Mods
         private readonly IBeatmap beatmap;
 
         /// <summary>
-        /// Where each foundation begins that doesn't follow another one: halfway from the end of the part before, so its music isn't cut.
+        /// Where each foundation begins that doesn't follow another one: once the music of the part before is over.
         /// </summary>
         private readonly double[] starts;
 
         private readonly OsuSpriteText text;
+
+        private readonly Func<double, bool> isDoneUntil;
 
         private int said;
 
         [Resolved(CanBeNull = true)]
         private GameplayClockContainer? gameplayClock { get; set; }
 
-        public FoundationSign(IBeatmap beatmap)
+        /// <param name="beatmap">The map.</param>
+        /// <param name="isDoneUntil">See <see cref="ModRewind.IsDoneUntil"/>.</param>
+        public FoundationSign(IBeatmap beatmap, Func<double, bool> isDoneUntil)
         {
             this.beatmap = beatmap;
+            this.isDoneUntil = isDoneUntil;
             starts = StartsOf(beatmap).ToArray();
             RelativeSizeAxes = Axes.Both;
 
@@ -57,7 +63,7 @@ namespace osu.Game.Rulesets.Mods
         }
 
         public static IEnumerable<double> StartsOf(IBeatmap beatmap)
-            => DrawableAllModesRuleset.Turns(beatmap.PracticeParts.Select(p => (p.At, DrawableAllModesRuleset.EndOf(p, beatmap), p.Foundation ? 1 : 0))).Where(t => t.mode == 1).Select(t => t.from);
+            => DrawableAllModesRuleset.Turns(beatmap.PracticeParts.Select(p => (p.At, PracticeMapBuilder.EndOfMusic(beatmap, p), p.Foundation ? 1 : 0))).Where(t => t.mode == 1).Select(t => t.from);
 
         /// <summary>
         /// Whether it's said now.
@@ -76,6 +82,10 @@ namespace osu.Game.Rulesets.Mods
 
             // Only the first time it gets there, not when a rewind went back over it.
             if (here <= said)
+                return;
+
+            // Not while the part before can still go back.
+            if (!isDoneUntil(starts[here - 1]))
                 return;
 
             said = here;

@@ -14,6 +14,7 @@ using osu.Framework.Logging;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Input.Bindings;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Catch;
@@ -27,6 +28,7 @@ using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.UI;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.Osu;
 using osu.Game.Rulesets.Osu.Mods;
@@ -34,6 +36,7 @@ using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Rulesets.Taiko;
 using osu.Game.Rulesets.Taiko.Mods;
 using osu.Game.Rulesets.Taiko.Objects;
+using osu.Game.Rulesets.Taiko.UI;
 using osuTK;
 using osuTK.Input;
 
@@ -91,6 +94,19 @@ namespace osu.Game.Tests.Visual.Gameplay
         private double last, furthest;
         private bool back;
 
+        /// <summary>
+        /// Whether notes scroll twice as fast from the one before the missed one on.
+        /// </summary>
+        private bool getsFaster;
+
+        /// <summary>
+        /// The signs and marks that showed after a rewind, and those with no note where they were.
+        /// </summary>
+        private readonly HashSet<string> signsSeen = new HashSet<string>();
+
+        private int marksSeen;
+        private readonly List<string> onNothing = new List<string>();
+
         protected override Ruleset CreatePlayerRuleset() => playing;
 
         protected override bool HasCustomSteps => true;
@@ -102,6 +118,7 @@ namespace osu.Game.Tests.Visual.Gameplay
         {
             presses?.Cancel();
             early = 0;
+            getsFaster = false;
         });
 
         [TestCase("osu", 0)]
@@ -183,8 +200,32 @@ namespace osu.Game.Tests.Visual.Gameplay
         }
 
         /// <summary>
-        /// At a stuck spot a clean pass is a rewind too, and they move after that as well.
+        /// "on taiko sometimes the late to soon wrong color apears and there its no circle there on a random rewind" (2026-12-25). Three ways that happened: a sign on a note from before where the rewind
+        /// went back to, one that moved at another scroll speed than its note, and the mark of a note that was hit already.
         /// </summary>
+        [TestCase("taiko", false)]
+        [TestCase("taiko", true)]
+        [TestCase("mania", false)]
+        [TestCase("mania", true)]
+        public void TestSignsAreOnNotesThatAreThere(string mode, bool overload)
+        {
+            AddStep("press early, where the notes get faster", () =>
+            {
+                early = mode == "taiko" ? 65 : 45;
+                getsFaster = true;
+                looksAtNothing = 0;
+                lastMarkAlpha = 0;
+            });
+
+            play(mode, new[] { !overload ? rewindFor(mode) : mode == "taiko" ? new TaikoModRewindOverloadOnMiss() : new ManiaModRewindOverloadOnMiss(), randomFor(mode) }, 3);
+
+            AddUntilStep("played past it", () => layouts.Count > 3 && Player.DrawableRuleset.FrameStableClock.CurrentTime > notes[missed].StartTime + 600);
+            AddStep("what was seen", () => Logger.Log($"[signs] {mode} {overload}: {signsSeen.Count} signs, {marksSeen} marks"));
+            AddAssert("saw signs", () => signsSeen.Count, () => Is.GreaterThan(1));
+            AddAssert("saw marks", () => marksSeen, () => Is.GreaterThan(3));
+            AddAssert("each on a note that's there", () => onNothing.Distinct().Take(5), () => Is.Empty);
+        }
+
         /// <summary>
         /// "what if we change it for specific things as well like circles for the random rewind based on something to help improvement", for all game modes (2026-12-25). The second time in a row, the way
         /// into the missed note is another one than the map's, and once that's done it goes back for the map's own.
@@ -314,6 +355,9 @@ namespace osu.Game.Tests.Visual.Gameplay
                 missedAt.Clear();
                 last = furthest = double.NegativeInfinity;
                 back = false;
+                signsSeen.Clear();
+                marksSeen = 0;
+                onNothing.Clear();
 
                 playing = mode switch
                 {
@@ -338,6 +382,9 @@ namespace osu.Game.Tests.Visual.Gameplay
 
                 map.Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = mode == "mania" ? 7 : 4, ApproachRate = 5, SliderMultiplier = 1 };
                 map.BeatmapInfo.Ruleset = playing.RulesetInfo;
+
+                if (getsFaster)
+                    map.ControlPointInfo.Add(1000 + 500 * (missed - 1), new EffectControlPoint { ScrollSpeed = 2 });
 
                 // Half of the places get other ways into the missed note, by what map they're in.
                 map.BeatmapInfo.MD5Hash = Enumerable.Range(0, 100).Select(i => $"map {i}").First(m => ModRewindRandom.GetsOtherWays(m, 1000 + 500 * missed) == otherWays);
@@ -394,12 +441,80 @@ namespace osu.Game.Tests.Visual.Gameplay
 
             notesShownGoingBack = null;
 
+            // Not in the last test's player, which can still be there.
+            if (getsFaster && layouts.Count > 0 && Player.DrawableRuleset.Playfield is ManiaPlayfield or TaikoPlayfield && Player.DrawableRuleset.Playfield.HitObjectContainer.Alpha == 1)
+                lookForNotes();
+
             if (ring is not Vector2 at)
                 return;
 
             ringShown.Add(notesShownWhenMoved.Count);
             ringOff = Math.Max(ringOff, notes.OfType<OsuHitObject>().Min(n => (Player.DrawableRuleset.Playfield.ToScreenSpace(n.StackedPosition) - at).Length));
         }
+
+        /// <summary>
+        /// Whether there's a note that can be seen, and wasn't played yet, at everything that's said about one.
+        /// </summary>
+        private void lookForNotes()
+        {
+            double now = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+            // It takes a frame to go once its note was hit.
+            var there = Player.DrawableRuleset.Playfield.AllHitObjects.Where(d => d.HitObject is not IBarLine && (d.Judged ? now - d.Result.TimeAbsolute < 50 : d.Alpha > 0.5f && d.IsPresent)).ToArray();
+            var lanes = Player.DrawableRuleset.Playfield is ManiaPlayfield mania
+                ? mania.Stages[0].ScreenSpaceDrawQuad.AABBFloat
+                : ((TaikoPlayfield)Player.DrawableRuleset.Playfield).HitObjectContainer.ScreenSpaceDrawQuad.AABBFloat;
+
+            if (ofOverlay("LeadUpShown") is ValueTuple<Vector2[], (Vector2 dot, string text)[], string> lead)
+            {
+                foreach (var (dot, text) in lead.Item2)
+                {
+                    if (lanes.Contains(dot))
+                    {
+                        signsSeen.Add($"{layouts.Count} {text}");
+                        check(dot, $"\"{text}\"");
+                    }
+                }
+            }
+
+            if (ofOverlay("MissMarkShown") is (Vector2 _, Vector2 ring, float _) && lanes.Contains(ring) && markFullyShown())
+            {
+                marksSeen++;
+
+                // It fades out then. It's only wrong if it stays.
+                float alpha = markAlpha();
+                looksAtNothing = nearestTo(ring) > 120 && alpha >= lastMarkAlpha ? looksAtNothing + 1 : 0;
+                lastMarkAlpha = alpha;
+
+                if (looksAtNothing >= 3)
+                    check(ring, "the mark");
+            }
+
+            float nearestTo(Vector2 place) => there.Select(d => distance(d, place)).DefaultIfEmpty(float.PositiveInfinity).Min();
+
+            void check(Vector2 place, string what)
+            {
+                float off = nearestTo(place);
+
+                // As far as it can be from its note when that's hit late, at this speed.
+                if (off > 120)
+                    onNothing.Add($"{what} at {now:0}, {(Player.GameplayClockContainer.IsRunning ? "playing" : "waiting")}, {off:0} from a note, {place}, notes {string.Join(" ", there.Select(d => $"{d.HitObject.StartTime:0}{(d.Judged ? "j" : "")}@{d.ScreenSpaceDrawQuad.AABBFloat.Centre.X:0},{d.ScreenSpaceDrawQuad.AABBFloat.Bottom:0}"))}");
+            }
+
+            float distance(DrawableHitObject d, Vector2 place)
+            {
+                var quad = d.ScreenSpaceDrawQuad.AABBFloat;
+                // A long one has a sign where it's let go of, too.
+                float along = Math.Min(Math.Abs(quad.Bottom - place.Y), d.HitObject is HoldNote ? Math.Abs(quad.Top - place.Y) : float.PositiveInfinity);
+                return d.HitObject is ManiaHitObject ? along + Math.Max(0, Math.Abs(quad.Centre.X - place.X) - quad.Width / 2) : Math.Abs(quad.Centre.X - place.X);
+            }
+        }
+
+        private int looksAtNothing;
+        private float lastMarkAlpha;
+
+        private float markAlpha() => Player.ChildrenOfType<Container>().FirstOrDefault(d => d.GetType().Name == "MissMarkDisplay")?.Alpha ?? 0;
+
+        private bool markFullyShown() => markAlpha() > 0.95f;
 
         private static HitObject noteFor(string mode, int index, double time)
         {

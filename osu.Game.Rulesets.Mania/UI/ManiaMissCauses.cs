@@ -37,10 +37,13 @@ namespace osu.Game.Rulesets.Mania.UI
         protected override bool CanHit(in Press press, HitObject hitObject) => columnOf(press.Action) == (hitObject as ManiaHitObject)?.Column;
 
         public override Vector2? PressOnScreen(HitObject note, double time)
-            => note is ManiaHitObject inColumn && columnAt(inColumn.Column) is Column column ? column.HitObjectContainer.ScreenSpacePositionAtTime(time) : null;
+            => note is ManiaHitObject inColumn && columnAt(inColumn.Column) is Column column ? column.HitObjectContainer.ScreenSpacePositionAtTime(time, note.StartTime) : null;
 
         public override (Vector2 at, Anchor origin)? WordsAt(MissMark mark)
             => ruleset.Playfield.Stages.Any(s => IsSeen(s, mark)) ? Beside(ruleset.Playfield.Stages.Select(s => s.ScreenSpaceDrawQuad.AABBFloat).Aggregate(RectangleF.Union), mark) : null;
+
+        // In its own column, on the other side of the press than the note.
+        public override (Vector2 at, Anchor origin)? WordAtPress(Vector2 note, Vector2 press) => (press, press.Y > note.Y ? Anchor.TopCentre : Anchor.BottomCentre);
 
         public override MissMark? MarkOfNotPressed(JudgementResult result)
         {

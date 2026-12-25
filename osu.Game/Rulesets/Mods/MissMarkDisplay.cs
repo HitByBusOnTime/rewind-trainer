@@ -145,6 +145,12 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private readonly (Box line, Circle dot, OsuSpriteText text, CircularContainer circle, Box plate)[] signs;
 
+        /// <summary>
+        /// For each of <see cref="signs"/>, how visible it is, and whether all of it was on the screen when the rewind stopped waiting. On a fast map the notes are often still outside
+        /// it then (2026-12-25: "the early late things disapear but are outside of what i can see").
+        /// </summary>
+        private readonly (float shown, bool wasSeen)[] signStates;
+
         private Vector2[] shownWay = Array.Empty<Vector2>();
 
         private readonly MissCauses? causes;
@@ -181,8 +187,10 @@ namespace osu.Game.Rulesets.Mods
                 createRing(2, mark_colour),
                 new Box { Colour = Color4.Black, Alpha = 0 })).ToArray();
 
+            signStates = new (float, bool)[signs.Length];
+
             foreach (var (signLine, signDot, text, circle, plate) in signs)
-                before.AddRange(new Drawable[] { circle, signLine, signDot, plate, text });
+                AddRange(new Drawable[] { circle, signLine, signDot, plate, text });
 
             Add(label = new Container
             {
@@ -299,7 +307,12 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// Takes it closer to how visible it should be.
         /// </summary>
-        public void Show(float visibility, bool withLeadUp, double elapsed)
+        /// <param name="visibility">How visible that is.</param>
+        /// <param name="withLeadUp">Whether the rewind waits, so there's time for what led up to it.</param>
+        /// <param name="elapsed">How long it was since the last time, in real milliseconds.</param>
+        /// <param name="now">The song's time.</param>
+        /// <param name="isPlayed">Whether a note was hit or missed already.</param>
+        public void Show(float visibility, bool withLeadUp, double elapsed, double now, Func<Objects.HitObject, bool> isPlayed)
         {
             double step = Math.Clamp(Math.Abs(elapsed) / fade, 0, 1);
             visible = (float)Interpolation.Lerp(visible, visibility, step);
@@ -312,9 +325,11 @@ namespace osu.Game.Rulesets.Mods
             before.Alpha = (float)Interpolation.Lerp(before.Alpha, withLeadUp ? 1 : 0, step);
 
             if (before.Alpha > 0.02f)
-                placeLeadUp();
+                placeWay();
             else if (!withLeadUp)
                 before.Alpha = 0;
+
+            placeSigns(withLeadUp, now, step, isPlayed);
         }
 
         /// <summary>
@@ -404,8 +419,8 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// What of the lead-up shows now: the way on the screen, and the signs on the notes before with what they say. For tests.
         /// </summary>
-        public (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? LeadUpShown => Alpha > 0 && before.Alpha > 0
-            ? (shownWay.Select(v => ToScreenSpace(v)).ToArray(), signs.Where(s => s.dot.Alpha > 0).Select(s => (s.dot.ScreenSpaceDrawQuad.Centre, s.text.Text.ToString())).ToArray(), label.Alpha > 0 ? says.Text.ToString() : string.Empty)
+        public (Vector2[] way, (Vector2 dot, string text)[] signs, string says)? LeadUpShown => Alpha > 0 && (before.Alpha > 0 || signStates.Any(s => s.shown > 0))
+            ? (before.Alpha > 0 ? shownWay.Select(v => ToScreenSpace(v)).ToArray() : Array.Empty<Vector2>(), signs.Where(s => s.dot.Alpha > 0).Select(s => (s.dot.ScreenSpaceDrawQuad.Centre, s.text.Text.ToString())).ToArray(), label.Alpha > 0 ? says.Text.ToString() : string.Empty)
             : null;
 
         /// <summary>
@@ -427,7 +442,7 @@ namespace osu.Game.Rulesets.Mods
             return best == Scoring.HitResult.None || Math.Abs(offBy) <= windows.WindowFor(best);
         }
 
-        private void placeLeadUp()
+        private void placeWay()
         {
             if (lead == null)
                 return;
@@ -444,6 +459,15 @@ namespace osu.Game.Rulesets.Mods
                     shownWay = vertices;
                 }
             }
+        }
+
+        /// <summary>
+        /// The signs on the notes before: all of them while the rewind waits, and then the words that couldn't be seen whole come in with their notes, until those are passed.
+        /// </summary>
+        private void placeSigns(bool waiting, double now, double step, Func<Objects.HitObject, bool> isPlayed)
+        {
+            if (lead == null)
+                return;
 
             for (int i = 0; i < signs.Length; i++)
             {
@@ -456,20 +480,43 @@ namespace osu.Game.Rulesets.Mods
                     : note.StartTime >= lead.ShownFrom - 1 && lead.WayAt(note.StartTime + offBy) is Vector2 at ? lead.Causes.PointerOnScreen(at, note.StartTime + offBy)
                     : null;
 
-                signLine.Alpha = onNote != null ? 0.6f : 0;
-                signDot.Alpha = text.Alpha = pressed != null ? 1 : 0;
+                var (shown, wasSeen) = signStates[i];
+
+                if (waiting)
+                    wasSeen = onNote == null || pressed == null || (isSeen(onNote.Value) && isSeen(pressed.Value));
+
+                bool comesIn = !wasSeen && text.Text.ToString().Length > 0 && now <= note.StartTime && onNote != null && pressed != null && (isSeen(onNote.Value) || isSeen(pressed.Value));
+
+                shown = (float)Interpolation.Lerp(shown, waiting || comesIn ? 1 : 0, step);
+
+                // Once it's hit there's nothing there any more that it would be about.
+                if (!waiting && ((!comesIn && shown < 0.02f) || isPlayed(note)))
+                    shown = 0;
+
+                signStates[i] = (shown, wasSeen);
+
+                signLine.Alpha = onNote != null ? 0.6f * shown : 0;
+                signDot.Alpha = text.Alpha = pressed != null ? shown : 0;
                 circle.Alpha = plate.Alpha = 0;
 
-                if (pressed == null)
+                if (pressed == null || shown == 0)
                     continue;
 
                 signDot.Position = ToLocalSpace(pressed.Value);
+                text.Origin = Anchor.CentreLeft;
                 text.Position = signDot.Position + new Vector2(8, 0);
+
+                // Where notes scroll it isn't over those in other lanes.
+                if (onNote != null && lead.Causes.WordAtPress(onNote.Value, pressed.Value) is var (at2, origin))
+                {
+                    text.Origin = origin;
+                    text.Position = ToLocalSpace(at2) + new Vector2(0, origin.HasFlag(Anchor.y0) ? 6 : -6);
+                }
 
                 // Only where something is said about it: the others were fine.
                 if (text.Text.ToString().Length > 0 && lead.Causes.CircleOnScreen(note) is var (middle, radius))
                 {
-                    circle.Alpha = 0.6f;
+                    circle.Alpha = 0.6f * shown;
                     circle.Position = ToLocalSpace(middle);
                     circle.Size = new Vector2((ToLocalSpace(middle + new Vector2(radius, 0)) - circle.Position).Length * 2);
 
@@ -482,7 +529,7 @@ namespace osu.Game.Rulesets.Mods
 
                     // The way of the cursor can go through it.
                     var bounds = boundsOf(text).Inflate(new Vector2(4, 0));
-                    plate.Alpha = 0.65f;
+                    plate.Alpha = 0.65f * shown;
                     plate.Position = bounds.TopLeft;
                     plate.Size = bounds.Size;
                 }
@@ -496,6 +543,11 @@ namespace osu.Game.Rulesets.Mods
                 }
             }
         }
+
+        /// <summary>
+        /// Whether somewhere on the screen is where notes that scroll are seen.
+        /// </summary>
+        private bool isSeen(Vector2 place) => DrawRectangle.Contains(ToLocalSpace(place)) && causes?.WordsAt(new MissMark(place, 0, place)) != null;
 
         private static RectangleF boundsOf(Drawable word) => new RectangleF(word.Position - word.OriginPosition, word.DrawSize);
 

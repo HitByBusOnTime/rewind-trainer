@@ -1228,6 +1228,87 @@ namespace osu.Game.Tests.Visual.Gameplay
         }
 
         /// <summary>
+        /// On a fast map the notes before the missed one are still outside the screen while the rewind waits, and what's said about them was gone once it played (2026-12-25: "the early late things
+        /// disapear but are outside of what i can see", "same problem for taiko"). It comes in with its note, and goes when that's played.
+        /// </summary>
+        [TestCase("mania")]
+        [TestCase("taiko")]
+        public void TestLateComesInWithItsNote(string mode)
+        {
+            bool taiko = mode == "taiko";
+            const double last_hit = 2200, late = 70;
+            var notes = new[] { 1000d, 1300, 1600, 1900, last_hit, 2500, 5000 };
+            var toPress = new List<double>();
+            var cameIn = new List<float>();
+            bool wasOutside = false, stayed = false;
+            ScheduledDelegate? watcher = null;
+
+            AddStep("notes pass fast", () => ((ManiaRulesetConfigManager)RulesetConfigs.GetConfigFor(new ManiaRuleset())!).SetValue(ManiaRulesetSetting.ScrollSpeed, 40d));
+            AddStep("watch what's said", () =>
+            {
+                toPress = notes[..5].ToList();
+                var playerBefore = Player;
+                watcher = Scheduler.AddDelayed(() => watch(playerBefore), 0, true);
+            });
+
+            void watch(TestPlayer? playerBefore)
+            {
+                if (Player == playerBefore || Player?.IsLoaded != true || Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds != 1)
+                    return;
+
+                var lanes = Player.DrawableRuleset.Playfield is ManiaPlayfield mania
+                    ? mania.Stages[0].ScreenSpaceDrawQuad.AABBFloat
+                    : ((TaikoPlayfield)Player.DrawableRuleset.Playfield).HitObjectContainer.ScreenSpaceDrawQuad.AABBFloat;
+                var said = (((Vector2[] way, (Vector2 dot, string text)[] signs, string says)?)overlayValue("LeadUpShown"))?.signs.Where(s => s.text == "late").ToArray() ?? Array.Empty<(Vector2 dot, string text)>();
+                double time = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+
+                if (!Player.GameplayClockContainer.IsRunning)
+                    wasOutside |= said.Length > 0 && said.Any(s => !lanes.Contains(s.dot));
+                // Those before it have been played by then.
+                else if (time < last_hit && time > last_hit - 220)
+                    cameIn.AddRange(said.TakeLast(1).Where(s => lanes.Contains(s.dot)).Select(s => taiko ? s.dot.X : s.dot.Y));
+                else if (time > last_hit + 200 && time < 2500)
+                    stayed |= said.Length > 0;
+            }
+
+            var map = new Beatmap
+            {
+                Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = 4 },
+                HitObjects = notes.Select(t => taiko ? new Hit { StartTime = t } : (HitObject)new Note { StartTime = t, Column = 1 }).ToList(),
+            };
+            map.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 150 });
+
+            play(taiko ? new TaikoRuleset() : new ManiaRuleset(), map, t =>
+            {
+                if (wentBack(t))
+                    toPress = notes[..5].Where(note => note >= t).ToList();
+
+                // Slowly while it comes in as well.
+                slowBefore(t, toPress.Select(note => note + late).Concat(new[] { last_hit - 100, last_hit }));
+
+                while (toPress.Count > 0 && t >= toPress[0] + late)
+                {
+                    toPress.RemoveAt(0);
+                    var key = taiko ? new TaikoRuleset().GetDefaultKeyBindings().First(b => b.GetAction<TaikoAction>() == TaikoAction.LeftCentre)
+                        : new ManiaRuleset().GetDefaultKeyBindings(((ManiaPlayfield)Player.DrawableRuleset.Playfield).TotalColumns).First(b => b.GetAction<ManiaAction>() == ManiaAction.Key2);
+                    InputManager.PressKey((Key)key.KeyCombination.Keys.First());
+                    InputManager.ReleaseKey((Key)key.KeyCombination.Keys.First());
+                }
+            }, new Mod[] { taiko ? new TaikoModRewindOnMiss() : new ManiaModRewindOnMiss() }, "rewind");
+
+            AddUntilStep("it was outside while the rewind waited", () => wasOutside);
+            AddUntilStep("it came in with its note", () => cameIn.Count, () => Is.GreaterThan(3));
+            AddAssert("moving with it", () => cameIn.Max() - cameIn.Min(), () => Is.GreaterThan(20));
+            AddUntilStep("missed again", () => Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds, () => Is.GreaterThan(1));
+            AddAssert("it was gone once that was played", () => stayed, () => Is.False);
+            AddStep("stop watching", () =>
+            {
+                watcher?.Cancel();
+                ((ManiaRulesetConfigManager)RulesetConfigs.GetConfigFor(new ManiaRuleset())!).SetValue(ManiaRulesetSetting.ScrollSpeed, 8d);
+            });
+        }
+
+        /// <summary>
         /// The same in taiko, where the notes come from the right.
         /// </summary>
         [Test]

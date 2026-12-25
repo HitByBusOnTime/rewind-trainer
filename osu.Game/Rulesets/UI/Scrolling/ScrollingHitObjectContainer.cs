@@ -112,9 +112,11 @@ namespace osu.Game.Rulesets.UI.Scrolling
         /// Given a time, return the screen space position within this <see cref="HitObjectContainer"/>.
         /// In the non-scrolling axis, the center of this <see cref="HitObjectContainer"/> is returned.
         /// </summary>
-        public Vector2 ScreenSpacePositionAtTime(double time)
+        /// <param name="time">The time.</param>
+        /// <param name="originTime">Rewind Trainer: when the object starts that it's about, if that's another time. It moves at the scroll speed there, which can be another one a moment before.</param>
+        public Vector2 ScreenSpacePositionAtTime(double time, double? originTime = null)
         {
-            float localPosition = PositionAtTime(time, Time.Current);
+            float localPosition = PositionAtTime(time, Time.Current, originTime);
             localPosition += axisInverted ? scrollLength : 0;
             return scrollingAxis == Direction.Horizontal
                 ? ToScreenSpace(new Vector2(localPosition, DrawHeight / 2))

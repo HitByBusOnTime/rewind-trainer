@@ -77,6 +77,11 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         private (double circle, int untilRewinds) leftOut;
 
         /// <summary>
+        /// Another one.
+        /// </summary>
+        private (double circle, int untilRewinds) alsoLeftOut;
+
+        /// <summary>
         /// A circle to click so early that it's a miss until there have been this many rewinds.
         /// </summary>
         private (double circle, int untilRewinds) tooEarly;
@@ -117,7 +122,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             approach = IBeatmapDifficultyInfo.DEFAULT_DIFFICULTY;
             parts = Array.Empty<PracticePart>();
             beat = null;
-            leftOut = default;
+            leftOut = alsoLeftOut = default;
             late = (-1, 0);
             tooEarly = default;
             offTarget = (-1, Vector2.Zero, 0);
@@ -214,7 +219,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                 {
                     double circle = circles[i];
 
-                    if (missing || (circle == stuck_at && !hitting) || (circle == leftOut.circle && rewinds < leftOut.untilRewinds))
+                    if (missing || (circle == stuck_at && !hitting) || (circle == leftOut.circle && rewinds < leftOut.untilRewinds) || (circle == alsoLeftOut.circle && rewinds < alsoLeftOut.untilRewinds))
                         continue;
 
                     double from = circle == tooEarly.circle && rewinds < tooEarly.untilRewinds ? circle - 250 : i == late.index ? circle + late.by : circle - 20;
@@ -397,6 +402,34 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             // The first of the four can still have been the spot itself.
             AddAssert("at the same speed", () => Enumerable.Range(rewinds + 1, 4).Select(r => speedAfterRewinds[r]).Distinct().Count(), () => Is.EqualTo(1));
             AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value && Player.DrawableRuleset.FrameStableClock.CurrentTime > 5900);
+        }
+
+        /// <summary>
+        /// Missing only the first note after a rewind goes back to the same place. It went further back each time, into parts that were done long before (2026-12-25: "i did so many mistakes that it puled
+        /// me to a early section").
+        /// </summary>
+        [Test]
+        public void TestFirstNoteAfterARewindGoesBackToTheSamePlace()
+        {
+            AddStep("miss one", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                RunUpChoice.AlwaysInTests = 2;
+                leftOut = (3000, 1);
+                hitting = true;
+            });
+
+            createPlay(new OsuModRewindOverloadOnMiss { SpeedUpEasyParts = { Value = false } }, Enumerable.Range(0, 12).Select(i => 1000 + i * 400d).ToArray());
+
+            AddUntilStep("rewound", () => mod.Rewinds, () => Is.EqualTo(1));
+            AddStep("miss the first one after it twice", () => leftOut = (firstAfter(rewinds()[0]), 3));
+            AddUntilStep("played to the end", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddAssert("went back for both", () => rewinds().Length, () => Is.EqualTo(3));
+            AddAssert("to the same place", () => rewinds().Select(l => (double)l["to"]!).Distinct().Count(), () => Is.EqualTo(1));
+            AddAssert("which isn't at the start of the map", () => firstAfter(rewinds()[0]), () => Is.GreaterThan(1500));
+
+            JObject[] rewinds() => readRecord().Where(l => (string?)l["t"] == "rewind").ToArray();
+            double firstAfter(JObject rewind) => Enumerable.Range(0, 12).Select(i => 1000 + i * 400d).First(t => t >= (double)rewind["to"]!);
         }
 
         /// <summary>
@@ -1153,6 +1186,31 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("only as long as its music plays", () => repeats().Max(), () => Is.InRange(2750, 2880));
 
             double[] repeats() => readRecord().Where(l => (string?)l["t"] == "clean" && l["to"]?.Type == JTokenType.Float).Select(l => (double)l["from"]!).ToArray();
+        }
+
+        /// <summary>
+        /// "sometimes at the very end when its green on a repeted rewind section i do a mistake and it dosent count" (2026-12-25): the last note of the spot wasn't clicked, but could still have been when
+        /// the pass was over, so that was a clean one.
+        /// </summary>
+        [Test]
+        public void TestMissingTheLastNoteOfASpotCounts()
+        {
+            AddStep("miss one twice, then the last one of its spot", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                leftOut = (1600, 2);
+                alsoLeftOut = (2000, 3);
+            });
+
+            // It ends at 2100, and a click for the one at 2000 counts until 2150.
+            createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 2 }, MeasureSlowSpeed = { Value = false }, SpeedUpEasyParts = { Value = false } }, 1000, 1200, 1400, 1600, 1800, 2000, 2400, 2800, 3200, 3600);
+
+            AddUntilStep("played to the end", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddAssert("the third time for the last one", () => lines("rewind").Select(l => (double)l["missed"]!), () => Is.EqualTo(new[] { 1600d, 1600, 2000 }));
+            AddAssert("while it was repeated", () => (double)lines("section").Single()["end"]!, () => Is.EqualTo(2100));
+            AddAssert("no clean pass before that", () => (double)lines("clean").First()["real"]!, () => Is.GreaterThan((double)lines("rewind").Last()["real"]!));
+
+            IEnumerable<JObject> lines(string type) => readRecord().Where(l => (string?)l["t"] == type);
         }
 
         /// <summary>

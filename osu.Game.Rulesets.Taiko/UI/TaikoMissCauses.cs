@@ -97,13 +97,16 @@ namespace osu.Game.Rulesets.Taiko.UI
             return at() with { Follow = at, NothingThere = true, Reason = "extra press" };
         }
 
-        public override Vector2? PressOnScreen(HitObject note, double time) => ((TaikoPlayfield)ruleset.Playfield).HitObjectContainer.ScreenSpacePositionAtTime(time);
+        public override Vector2? PressOnScreen(HitObject note, double time) => ((TaikoPlayfield)ruleset.Playfield).HitObjectContainer.ScreenSpacePositionAtTime(time, note.StartTime);
 
         // Under the lane.
         public override (Vector2 at, Anchor origin)? WordsAt(MissMark mark)
             => IsSeen(playfield.HitObjectContainer, mark)
                 ? (new Vector2(mark.Target.X, Math.Max(playfield.HitObjectContainer.ScreenSpaceDrawQuad.AABBFloat.Bottom, mark.Target.Y + mark.Radius)), Anchor.TopCentre)
                 : null;
+
+        // Over the lane, as what was wrong with the one that was missed is under it.
+        public override (Vector2 at, Anchor origin)? WordAtPress(Vector2 note, Vector2 press) => (new Vector2(press.X, playfield.HitObjectContainer.ScreenSpaceDrawQuad.AABBFloat.Top), Anchor.BottomCentre);
 
         public override MissMark? MarkOfNotPressed(JudgementResult result) => result.HitObject is Hit hit ? markAt(() => hit.StartTime) : null;
 

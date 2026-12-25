@@ -137,6 +137,13 @@ namespace osu.Game.Rulesets.UI
         public virtual (Vector2 at, Anchor origin)? WordsAt(MissMark mark) => null;
 
         /// <summary>
+        /// For notes that scroll: where on the screen "early" or "late" goes for a note that was hit, and which side of the word is there. Null in other modes: it's next to the press.
+        /// </summary>
+        /// <param name="note">Where the note is.</param>
+        /// <param name="press">Where the note would have been hit when it was pressed.</param>
+        public virtual (Vector2 at, Anchor origin)? WordAtPress(Vector2 note, Vector2 press) => null;
+
+        /// <summary>
         /// Whether a mark is where notes are seen, at least half of it.
         /// </summary>
         /// <param name="notes">What the notes move in.</param>
@@ -179,7 +186,7 @@ namespace osu.Game.Rulesets.UI
         {
             // On the note, wherever it is: after a rewind it's further back, where that part is played again (2026-12-21: "whould it make more sence to apear on the
             // section you made that mistake"). The press is where its time is: before the note if early.
-            MissMark at() => new MissMark(container.ScreenSpacePositionAtTime(noteTime), radius, container.ScreenSpacePositionAtTime(pressed)) { OffBy = pressed - noteTime };
+            MissMark at() => new MissMark(container.ScreenSpacePositionAtTime(noteTime), radius, container.ScreenSpacePositionAtTime(pressed, noteTime)) { OffBy = pressed - noteTime };
             return at() with { Follow = at };
         }
 

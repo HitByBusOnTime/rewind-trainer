@@ -145,7 +145,7 @@ namespace osu.Game.Tests.Visual.Gameplay
                 () => Does.Match("^[3-9]"));
             AddAssert("catch, then only taiko", () => seen.Select(m => drawable.Modes[m].Ruleset.ShortName), () => Is.EqualTo(new[] { "fruits", "taiko" }));
             AddAssert("its music never started again before taiko's turn", () => earliestAfterRewind, () => Is.GreaterThanOrEqualTo(drawable.TurnList[^1].from));
-            AddAssert("the first part was over before the next mode's turn", () => partsOver.Select(p => (p.mode, inTurn: p.time < drawable.TurnList[^1].from)),
+            AddAssert("the first part was over before the next mode's turn", () => partsOver.Select(p => (p.mode, rightAtIt: Math.Abs(p.time - drawable.TurnList[^1].from) < 100)),
                 () => Is.EqualTo(new[] { ("Catch", true) }));
             AddAssert("no spot is left for after the map", () => modeRewinds.Select(m => m.ComesBack.Value), () => Is.All.EqualTo(ModRewind.ComingBack.Nothing));
             AddAssert("each mode has a record of its own", () =>
@@ -156,6 +156,88 @@ namespace osu.Game.Tests.Visual.Gameplay
                             .Select(l => $"{l["ruleset"]} {((string)l["map"]!).Split('-').Last()} {l["mod"]}").Order();
             }, () => Is.EqualTo(new[] { "fruits fruits RO", "taiko taiko RO" }));
         }
+
+        /// <summary>
+        /// What was reported (2026-12-25): "it goes to another gamemode and then rewinds ... when it rewinds at the end i see the 4K mania or taiko or whathever", and "a sound from another song then the
+        /// one im curently in it plays a bit then the curents paterns song apears". The next mode took over halfway between the notes: before a repeated spot at the end of a part was over, and
+        /// after the next song had started.
+        /// </summary>
+        [Test]
+        public void TestTheNextModeWaitsForAStuckSpotAtTheEnd()
+        {
+            osu.Framework.Threading.ScheduledDelegate? play = null;
+            double takenOverAt = 0;
+
+            AddStep("catch, then taiko, then catch", () =>
+            {
+                startPaused = false;
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                takenOverAt = 0;
+                ownMap = ruleset =>
+                {
+                    RulesetInfo catchRuleset = PracticeMapBuilderTest.RulesetFor(2).RulesetInfo, taikoRuleset = PracticeMapBuilderTest.RulesetFor(1).RulesetInfo;
+
+                    return PracticeMapBuilder.BuildAllModes(new[]
+                    {
+                        (source(catchRuleset, 600, 2000, t => new Fruit { StartTime = t, X = t == 3800 ? 60 : 256 }), catchRuleset),
+                        (source(taikoRuleset, 300, 2100, t => new osu.Game.Rulesets.Taiko.Objects.Hit { StartTime = t }), taikoRuleset),
+                        (source(catchRuleset, 600, 20000, t => new Fruit { StartTime = t, X = 256 }), catchRuleset),
+                    }, ruleset).beatmap;
+                };
+
+                // Four notes, a beat apart.
+                PracticeMapBuilder.Source source(RulesetInfo of, double beat, double from, Func<double, HitObject> note)
+                {
+                    var map = new Beatmap { BeatmapInfo = { Ruleset = of, MD5Hash = $"{of.ShortName} {from}" } };
+                    map.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = beat });
+                    map.HitObjects.AddRange(Enumerable.Range(0, 4).Select(i => note(from + i * beat)));
+                    return new PracticeMapBuilder.Source(new PracticeSpots.Spot($"{of.ShortName} {from}", from, from + 3 * beat, default), new FlatWorkingBeatmap(map).GetPlayableBeatmap(of), CountIn: 1);
+                }
+            });
+            AddStep("load the player with Rewind Overload", () => LoadPlayer(new Mod[] { new AllModesModRewindOverloadOnMiss() }));
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            AddStep("miss the last fruit until it's repeated", () =>
+            {
+                var player = Player;
+                play = Scheduler.AddDelayed(() =>
+                {
+                    if (Player != player)
+                        return;
+
+                    var area = modeOf("fruits").ChildrenOfType<osu.Game.Rulesets.Catch.UI.CatcherArea>().Single();
+                    bool last = Player.GameplayClockContainer.CurrentTime > lastFruit() - 300;
+                    area.SetCatcherPosition(last && catches.Rewinds >= 5 ? 60 : 256);
+
+                    if (takenOverAt == 0 && catches.Rewinds > 0 && drawable.Modes[drawable.Playing.Value].Ruleset.ShortName == "taiko")
+                        takenOverAt = Player.GameplayClockContainer.CurrentTime;
+                }, 0, true);
+            });
+            AddUntilStep("missed three times", () => catches.Rewinds, () => Is.GreaterThanOrEqualTo(3));
+            AddUntilStep("missed five times", () => catches.Rewinds, () => Is.GreaterThanOrEqualTo(5));
+            AddUntilStep("repeated", () => takenOverAt > 0 || repeatedFrom().Length > 0);
+            AddUntilStep("taiko's turn", () => takenOverAt, () => Is.GreaterThan(0));
+            AddUntilStep("which nobody plays", () => modeRewinds.Sum(m => m.Rewinds), () => Is.GreaterThan(6));
+            AddStep("stop", () => play?.Cancel());
+
+            AddAssert("the last fruit was repeated", () => repeatedFrom().Length, () => Is.GreaterThan(0));
+            AddAssert("which went on until after half way to taiko's first note", () => repeatedFrom().Max(),
+                () => Is.GreaterThan((lastFruit() + modeOf("taiko").Objects.First().StartTime) / 2));
+            AddAssert("catch, then only taiko", () => seen.Select(m => drawable.Modes[m].Ruleset.ShortName), () => Is.EqualTo(new[] { "fruits", "taiko" }));
+            AddAssert("right where the music of the first part is over", () => takenOverAt, () => Is.InRange(musicEnd() - 1, musicEnd() + 150));
+
+            DrawableRuleset modeOf(string mode) => drawable.Modes.Single(m => m.Ruleset.ShortName == mode);
+            double lastFruit() => modeOf("fruits").Objects.ElementAt(3).StartTime;
+            double musicEnd() => PracticeMapBuilder.EndOfMusic(modeOf("fruits").PlayedBeatmap!, modeOf("fruits").PlayedBeatmap!.PracticeParts[0]);
+
+            double[] repeatedFrom()
+            {
+                using var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Read, FileMode.Open);
+                using var lines = new StreamReader(stream);
+                return lines.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(JObject.Parse).Where(l => (string?)l["t"] == "clean" && l["to"]?.Type == JTokenType.Float).Select(l => (double)l["from"]!).ToArray();
+            }
+        }
+
+        private ModRewind catches => modeRewinds.Single(m => m.GetType().Namespace!.Contains("Catch"));
 
         private IEnumerable<ModRewind> modeRewinds => rewindsIn(Player.GameplayState);
 
@@ -861,9 +943,12 @@ namespace osu.Game.Tests.Visual.Gameplay
         {
             var turns = DrawableAllModesRuleset.Turns(new[] { (1000.0, 2000.0, 0), (5000.0, 6000.0, 1), (7000.0, 7500.0, 1), (9000.0, 9500.0, 0) });
 
-            Assert.That(turns, Is.EqualTo(new[] { (double.NegativeInfinity, 0), (3500.0, 1), (8250.0, 0) }));
-            Assert.That(new[] { 0.0, 3400, 3500, 7700, 8300 }.Select(t => DrawableAllModesRuleset.ModeAt(turns, t)), Is.EqualTo(new[] { 0, 0, 1, 1, 0 }));
-            Assert.That(new[] { 0.0, 3500, 5000, 9000 }.Select(t => DrawableAllModesRuleset.TurnStart(turns, t)), Is.EqualTo(new[] { double.NegativeInfinity, 3500, 3500, 8250 }));
+            Assert.That(turns, Is.EqualTo(new[] { (double.NegativeInfinity, 0), (2000.0, 1), (7500.0, 0) }));
+            Assert.That(new[] { 0.0, 1900, 2000, 7400, 7600 }.Select(t => DrawableAllModesRuleset.ModeAt(turns, t)), Is.EqualTo(new[] { 0, 0, 1, 1, 0 }));
+            Assert.That(new[] { 0.0, 2000, 5000, 9000 }.Select(t => DrawableAllModesRuleset.TurnStart(turns, t)), Is.EqualTo(new[] { double.NegativeInfinity, 2000, 2000, 7500 }));
+
+            // Never later than the first note, whatever the music before it.
+            Assert.That(DrawableAllModesRuleset.Turns(new[] { (1000.0, 5600.0, 0), (5000.0, 6000.0, 1) })[1].from, Is.EqualTo(5000));
         }
     }
 }

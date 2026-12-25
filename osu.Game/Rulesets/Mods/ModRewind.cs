@@ -432,6 +432,11 @@ namespace osu.Game.Rulesets.Mods
         public Action EndRecordForUpdate { get; internal set; } = () => { };
 
         /// <summary>
+        /// On a map made of parts, whether every part that starts before a time is over for good, with its music: nothing in one can send the player back any more.
+        /// </summary>
+        public Func<double, bool> IsDoneUntil { get; internal set; } = _ => true;
+
+        /// <summary>
         /// The key the top speed is saved under, next to the rewind count.
         /// </summary>
         public const string TOP_SPEED_KEY = "top_speed";
@@ -744,15 +749,16 @@ namespace osu.Game.Rulesets.Mods
 
             PlayedSoFar = () => overlay.PlayedSoFar;
             EndRecordForUpdate = overlay.EndRecordForUpdate;
+            IsDoneUntil = overlay.IsDoneUntil;
             drawableRuleset.Overlays.Add(overlay);
 
             // Where one map switches between game modes, it's said with the mode's name.
             if (NeedsFoundations && MayLeaveSpots && drawableRuleset.Beatmap.PracticeParts.Any(p => p.Foundation))
-                drawableRuleset.Overlays.Add(new FoundationSign(drawableRuleset.Beatmap));
+                drawableRuleset.Overlays.Add(new FoundationSign(drawableRuleset.Beatmap, time => overlay.IsDoneUntil(time)));
 
             // With the mods that want an SS everywhere, that's what every hit has to be anyway.
             if (Acronym is not ("RS" or "OS") && drawableRuleset.Beatmap.PracticeParts.Any(p => p.Accuracy != null))
-                drawableRuleset.Overlays.Add(new AccuracySign(drawableRuleset.Beatmap));
+                drawableRuleset.Overlays.Add(new AccuracySign(drawableRuleset.Beatmap, time => overlay.IsDoneUntil(time)));
 
             drawableRuleset.NewResult += overlay.OnNewResult;
             drawableRuleset.RevertResult += overlay.OnRevertResult;
@@ -1131,10 +1137,30 @@ namespace osu.Game.Rulesets.Mods
                 marker.FadeTo(1, 100).ScaleTo(jumping ? 1 : 3).ScaleTo(1, animationLength, Easing.OutQuint);
 
             if (markToShow is { } shown)
+            {
                 missMarks.Add(new MissMarkDisplay(shown.mark, shown.noteTime, shown.lead, drawableRuleset.Causes));
+                markedNotes = playedEntries.Where(e => Math.Abs(e.HitObject.StartTime - shown.noteTime) < 1).ToArray();
+                notesBefore = shown.lead == null ? Array.Empty<HitObjectLifetimeEntry>() : playedEntries.Where(e => shown.lead.Notes.Any(n => n.note == e.HitObject || e.HitObject.NestedHitObjects.Contains(n.note))).ToArray();
+            }
 
             markToShow = null;
         }
+
+        /// <summary>
+        /// The notes at the time of the mark that shows. Once they're all played it's about nothing that can still be seen.
+        /// </summary>
+        private HitObjectLifetimeEntry[] markedNotes = Array.Empty<HitObjectLifetimeEntry>();
+
+        /// <summary>
+        /// Those that led up to it.
+        /// </summary>
+        private HitObjectLifetimeEntry[] notesBefore = Array.Empty<HitObjectLifetimeEntry>();
+
+        /// <summary>
+        /// Whether one of those was hit or missed since. The start and the end of a long one are on their own, and only have an entry while it can be seen.
+        /// </summary>
+        private bool wasPlayed(HitObject note) => notesBefore.Any(e => (e.HitObject == note || e.HitObject.NestedHitObjects.Contains(note))
+                                                                       && (e.AllJudged || e.NestedEntries.Any(n => n.HitObject == note && n.AllJudged)));
 
         /// <summary>
         /// Whether it's on the way back now. For tests, as the next one.
@@ -1686,8 +1712,15 @@ namespace osu.Game.Rulesets.Mods
 
             if (target == null)
             {
-                target = findLanding(missedTime, currentSpeed, landings);
-                target = stuckSpots?.FromStartOfLearnt(target.Value) ?? target;
+                // Dropped into the middle of the map, the player only wasn't ready yet. It went back further for that, and each time again, so a few of those led seconds back. That didn't help either:
+                // in the record they got past the note next time after 55% of those, and after 83% where it was the same place again (2026-12-25).
+                if (onlyFirstNote && stuckSpots != null && landing < fromTime)
+                    target = landing;
+                else
+                {
+                    target = findLanding(missedTime, currentSpeed, landings);
+                    target = stuckSpots?.NotIntoDone(target.Value, missedTime, currentSpeed) ?? target;
+                }
             }
 
             // It can be clicked even earlier than that, and then the miss has to go all the same. The music goes back further anyway (see prepareLanding).
@@ -1698,6 +1731,11 @@ namespace osu.Game.Rulesets.Mods
                 return;
 
             landing = Math.Max(target.Value, gameplayClock.StartTime);
+
+            // What was hard enough to be repeated slowly isn't easier now that the map is faster again.
+            if (stuckSpots?.Repeating == false && stuckSpots.DoneAt(landing) is double doneAt && doneAt < currentSpeed)
+                mapSpeed?.Learnt(doneAt);
+
             landings.Add(landing);
             ModRewind.StartTimingPass(drawableRuleset.Beatmap, landing);
             stuckSpots?.Landed(landing);
@@ -1762,8 +1800,15 @@ namespace osu.Game.Rulesets.Mods
             if (stuckSpots?.Repeating != true || gameplayClock.IsPaused.Value || drawableRuleset.HasReplayLoaded.Value || resultsAreNext)
                 return;
 
+            double now = drawableRuleset.FrameStableClock.CurrentTime;
+
+            // The last note can still be missed after the end of the spot, by not pressing it: that isn't a clean pass.
+            if (now >= stuckSpots.Spot.end && now < stuckSpots.Spot.end + StuckSpots.FOLLOW_THROUGH
+                                           && playedEntries.Any(e => e.HitObject.StartTime >= stuckSpots.Spot.start && canBeMissedBefore(e, stuckSpots.Spot.end)))
+                return;
+
             fromTime = gameplayClock.CurrentTime;
-            double? target = stuckSpots.Played(drawableRuleset.FrameStableClock.CurrentTime);
+            double? target = stuckSpots.Played(now);
 
             if (target == null && stuckSpots.Repeating)
                 return;
@@ -1811,6 +1856,12 @@ namespace osu.Game.Rulesets.Mods
             void passed(double? to) => practiceLog?.Passed(fromTime, to, speed.Value, to == null ? null : stuckSpots.Speed, to == null ? null : stuckSpots.HalfCleanSpeed, stuckSpots.CleanPassesSoFar,
                 stuckSpots.ChanceWhenChosen == null ? null : stuckSpots.CleanPassesNeeded, stuckSpots.ChanceWhenChosen);
         }
+
+        /// <summary>
+        /// Whether anything of an object that's played by a time isn't judged yet.
+        /// </summary>
+        private static bool canBeMissedBefore(HitObjectLifetimeEntry entry, double end)
+            => entry.HitObject.GetEndTime() <= end ? !entry.AllJudged : entry.NestedEntries.Any(n => canBeMissedBefore(n, end));
 
         /// <param name="missed">The time of what was missed. Null after a pass without a miss.</param>
         private void wentBack(double? missed)
@@ -2059,7 +2110,7 @@ namespace osu.Game.Rulesets.Mods
         private void prepareLanding()
         {
             firstObject = drawableRuleset.Objects.Where(o => o.StartTime >= landing).MinBy(o => o.StartTime);
-            double earliest = firstObject == null ? double.NegativeInfinity : Math.Min(EarliestStart(firstObject.StartTime), firstObject.StartTime);
+            double earliest = firstObject == null ? double.NegativeInfinity : Math.Min(Math.Max(EarliestStart(firstObject.StartTime), startOfMusic(firstObject.StartTime)), firstObject.StartTime);
             landing = Math.Max(landing, earliest);
             toTime = landing;
             startsWithTheFirst = false;
@@ -2077,6 +2128,17 @@ namespace osu.Game.Rulesets.Mods
             }
 
             drawableRuleset.Playfield.PlayAgainFrom(landing, toTime, isOnlyHeld);
+        }
+
+        /// <summary>
+        /// When the music of the part that a time is in starts: nothing of the song before it is heard after a rewind.
+        /// </summary>
+        private double startOfMusic(double time)
+        {
+            var parts = drawableRuleset.Beatmap.PracticeParts;
+            return parts.PartAt(time) is PracticePart part && parts.LastOrDefault(p => p.At < part.At) is PracticePart before
+                ? PracticeMapBuilder.EndOfMusic(drawableRuleset.Beatmap, before)
+                : double.NegativeInfinity;
         }
 
         private bool marksTheFirst => firstObject != null && placeOf(firstObject) != null;
@@ -2236,13 +2298,13 @@ namespace osu.Game.Rulesets.Mods
             var (over, most, fade) = drawableRuleset.Causes?.AnotherNoteOver(mark.Mark, mark.NoteTime) ?? (false, 0, 1);
             mark.Hide(over, most, passed / fade);
 
-            bool ahead = !mark.Done && (phase == Phase.Idle ? now <= mark.NoteTime : mark.NoteTime >= landing - 1);
+            bool ahead = !mark.Done && (phase == Phase.Idle ? now <= mark.NoteTime && (markedNotes.Length == 0 || markedNotes.Any(e => !e.AllJudged)) : mark.NoteTime >= landing - 1);
 
             // One that doesn't move with a note would be in the way of what's played there before it.
             float visibility = phase == Phase.Idle && !mark.Follows ? 0.75f : 1;
 
             // What led up to it is only for looking at while nothing has to be played.
-            mark.Show(ahead ? visibility : 0, ahead && phase != Phase.Idle, Time.Elapsed);
+            mark.Show(ahead ? visibility : 0, ahead && phase != Phase.Idle, Time.Elapsed, now, wasPlayed);
 
             if (mark.Done && mark.Alpha == 0)
                 missMarks.Clear();
@@ -2326,7 +2388,7 @@ namespace osu.Game.Rulesets.Mods
             // (2026-12-24: "sometimes after a rewind it shows visual indicators of a rewind before the rewind", "just show for the last rewind but still keep the 3x"). How many times in a row
             // it was the same mistake is still counted (see toldMore).
             missMarks.Clear();
-            markToShow = jumping ? null : missedBy;
+            markToShow = jumping ? null : missedBy is var (mark, noteTime, lead) ? (mark, noteTime, lead?.From(landing)) : null;
             missedBy = null;
 
             if (notesMove)
@@ -2824,8 +2886,23 @@ namespace osu.Game.Rulesets.Mods
             partNotes = null;
             partEnding = false;
 
+            // It's over: a key still down from its last note doesn't bring it back.
+            heldKeys.Clear();
+
             if (!late)
                 PartOver();
+        }
+
+        /// <summary>
+        /// See <see cref="ModRewind.IsDoneUntil"/>.
+        /// </summary>
+        public bool IsDoneUntil(double time)
+        {
+            if (mapIsOver || drawableRuleset.HasReplayLoaded.Value)
+                return true;
+
+            var parts = drawableRuleset.Beatmap.PracticeParts;
+            return phase == Phase.Idle && pendingPress == null && (partsOver >= parts.Count || parts[partsOver].At >= time - 1);
         }
 
         /// <summary>

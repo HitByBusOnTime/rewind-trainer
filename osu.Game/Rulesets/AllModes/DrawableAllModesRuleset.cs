@@ -76,13 +76,13 @@ namespace osu.Game.Rulesets.AllModes
 
             var modes = new List<DrawableRuleset>();
             var modsOfModes = new List<Mod[]>();
-            var parts = new List<(double start, double end, int mode)>();
+            var parts = new List<(double start, double end, double musicEnd, int mode)>();
             var foundations = new HashSet<double>();
 
             foreach (var (modeRuleset, playable, modeMods) in AllModesRuleset.PlayableModes(beatmap, Mods))
             {
                 int index = modes.Count;
-                parts.AddRange(playable.PracticeParts.Select(p => (p.At, EndOf(p, playable), index)));
+                parts.AddRange(playable.PracticeParts.Select(p => (p.At, EndOf(p, playable), PracticeMapBuilder.EndOfMusic(playable, p), index)));
 
                 if (modeMods.OfType<ModRewind>().Any(m => m.NeedsFoundations))
                     foundations.UnionWith(playable.PracticeParts.Where(p => p.Foundation).Select(p => p.At));
@@ -98,7 +98,7 @@ namespace osu.Game.Rulesets.AllModes
             laps = beatmap.ModeBeatmaps.Count > 1 && beatmap.ModeBeatmaps.All(m => m.PlaysIn != null);
 
             // Where an SS is needed is said as another mode is, and so is where it no longer is.
-            var signs = laps ? new[] { (from: double.NegativeInfinity, mode: 0) } : Turns(parts.Select(p => (p.start, p.end, p.mode * 2 + (foundations.Contains(p.start) ? 1 : 0))));
+            var signs = laps ? new[] { (from: double.NegativeInfinity, mode: 0) } : Turns(parts.Select(p => (p.start, p.musicEnd, p.mode * 2 + (foundations.Contains(p.start) ? 1 : 0))));
             turns = signs.Select(s => (s.from, s.mode / 2)).ToArray();
             needsSS = signs.Select(s => s.mode % 2 == 1).ToArray();
             doneBefore = turns.Select(t => parts.Where(p => p.end <= t.from).Select(p => p.end).DefaultIfEmpty(t.from).Max()).ToArray();
@@ -246,6 +246,11 @@ namespace osu.Game.Rulesets.AllModes
             if (turn == furthestTurn - 1 && now >= doneBefore[furthestTurn])
                 turn = furthestTurn;
 
+            // Nothing of the next part shows while the one before can still go back: a spot at its end is repeated right where its music is over
+            // (2026-12-25: "it goes to another gamemode and then rewinds", "when it rewinds at the end i see the 4K mania or taiko"), or the whole map is made again.
+            if (turn > furthestTurn && !isDone(turn))
+                turn = furthestTurn;
+
             Playing.Value = turns[Math.Max(turn, 0)].mode;
 
             // The game refuses a jump of more than half a second while play is frame-stable: a mode left behind by one stood still while the song played on.
@@ -318,6 +323,15 @@ namespace osu.Game.Rulesets.AllModes
         /// </summary>
         private static int resultsOf(HitObject hitObject) => 1 + hitObject.NestedHitObjects.Sum(resultsOf);
 
+        /// <summary>
+        /// Whether the mode that plays now is done with everything before a turn. Without a rewind mod nothing goes back.
+        /// </summary>
+        private bool isDone(int turn)
+        {
+            var rewinds = Modes[Playing.Value].Mods.OfType<ModRewind>().ToArray();
+            return rewinds.Length == 0 || HasReplayLoaded.Value || (gameplayClock.IsRunning && rewinds.All(m => m.IsDoneUntil(turns[turn].from)));
+        }
+
         private double? doneSince;
         private bool arriving;
         private bool wasFrameStable;
@@ -388,9 +402,12 @@ namespace osu.Game.Rulesets.AllModes
         }
 
         /// <summary>
-        /// When each mode takes over: halfway between the end of one part and the start of the next, so a rewind to just before a part still plays in its mode.
+        /// When each mode takes over: where the music of the part before is over and that of the next one starts, so all of a part's music plays in its mode, also after a rewind to just before it.
+        /// It was halfway between the notes, 0.2 to 1 s into the next song: that was heard, stopped for the mode's name, and then went on (2026-12-25: "its a sound from another song then the one
+        /// im curently in it plays a bit"). After a part with a slow beat it was before the music was over instead.
         /// </summary>
-        public static IReadOnlyList<(double from, int mode)> Turns(IEnumerable<(double start, double end, int mode)> parts)
+        /// <param name="parts">When the first note of each part is, when its music is over (<see cref="PracticeMapBuilder.EndOfMusic"/>), and its mode.</param>
+        public static IReadOnlyList<(double from, int mode)> Turns(IEnumerable<(double start, double musicEnd, int mode)> parts)
         {
             var sorted = parts.OrderBy(p => p.start).ToList();
             var result = new List<(double from, int mode)>();
@@ -400,7 +417,7 @@ namespace osu.Game.Rulesets.AllModes
                 if (result.Count > 0 && result[^1].mode == sorted[i].mode)
                     continue;
 
-                result.Add((i == 0 ? double.NegativeInfinity : (sorted[i - 1].end + sorted[i].start) / 2, sorted[i].mode));
+                result.Add((i == 0 ? double.NegativeInfinity : Math.Min(sorted[i - 1].musicEnd, sorted[i].start), sorted[i].mode));
             }
 
             return result;

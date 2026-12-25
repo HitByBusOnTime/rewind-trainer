@@ -30,6 +30,16 @@ namespace osu.Game.Rulesets.Mods
         public const double FOLLOW_THROUGH = 500;
 
         /// <summary>
+        /// A gap between two notes this much longer than the one after it is where a pattern ends, as in <see cref="RunUp"/>.
+        /// </summary>
+        private const double longer_gap = 1.4;
+
+        /// <summary>
+        /// Notes which start this close together count as one, like a chord.
+        /// </summary>
+        private const double same_time = 10;
+
+        /// <summary>
         /// How late after the end of an object anything in it can still be judged, at the least.
         /// </summary>
         private const double least_late_margin = 250;
@@ -131,7 +141,7 @@ namespace osu.Game.Rulesets.Mods
         private double landed = double.NegativeInfinity;
 
         private readonly List<(double start, double wentWrong)> misses = new List<(double start, double wentWrong)>();
-        private readonly List<(double start, double end)> learnt = new List<(double start, double end)>();
+        private readonly List<(double start, double end, double speed)> learnt = new List<(double start, double end, double speed)>();
 
         /// <summary>
         /// A spot to come back to, as it was when it was left.
@@ -327,6 +337,46 @@ namespace osu.Game.Rulesets.Mods
         public string Description => !Repeating ? string.Empty : $"{Math.Round(Speed * 100)}%" + (atFullSpeed ? $"  {CleanPasses + 1}/{CleanPassesNeeded}" : string.Empty);
 
         /// <summary>
+        /// Where to go back to for a miss, without going back into a spot that's done already: to the first note after it, or to its last one if that's all there is before what was missed.
+        /// A few misses after each other, each a little further back, had led into a spot that was just learnt at 43%, and now it played at 78% (2026-12-25: "it puled me to a early section where i could
+        /// barely made it on slow speed at the speed at the section i did before"). In the record 304 rewinds went into one, and it was missed there again after 91 of them.
+        /// </summary>
+        /// <param name="landing">Where it would go back to.</param>
+        /// <param name="missed">The time of what was missed.</param>
+        /// <param name="speed">The speed of the music.</param>
+        public double NotIntoDone(double landing, double missed, double speed)
+        {
+            double missedStart = objects.Any(o => Math.Abs(o.StartTime - missed) < 1) ? missed : ModRewind.StartOfContaining(objects, missed);
+            double outside = double.NegativeInfinity;
+
+            foreach (var spot in learnt.Where(s => landing < s.end && missedStart >= s.end))
+            {
+                double first = objects.Select(o => o.StartTime).Where(t => t >= spot.end && t < missedStart - same_time).DefaultIfEmpty(double.NaN).Min();
+
+                if (double.IsNaN(first))
+                    first = objects.Select(o => o.StartTime).Where(t => t >= spot.start && t < spot.end).DefaultIfEmpty(double.NaN).Max();
+
+                if (double.IsNaN(first))
+                    continue;
+
+                double before = objects.Where(o => o.StartTime < first - same_time).Select(o => IsOnlyHeld(o) ? o.StartTime : Math.Min(first, o.GetEndTime())).DefaultIfEmpty(double.NegativeInfinity).Max();
+                outside = Math.Max(outside, Math.Max((before + first) / 2, first - RunUp.LEAST_LEAD * speed));
+            }
+
+            return outside > landing ? outside : FromStartOfLearnt(landing);
+        }
+
+        /// <summary>
+        /// The speed a spot was done at, if a rewind goes back into it. Null if it doesn't.
+        /// </summary>
+        public double? DoneAt(double landing)
+        {
+            double first = objects.Select(o => o.StartTime).Where(t => t >= landing).DefaultIfEmpty(double.PositiveInfinity).Min();
+
+            return learnt.Where(s => first >= s.start && first < s.end).Select(s => (double?)s.speed).LastOrDefault();
+        }
+
+        /// <summary>
         /// A miss soon after a learnt spot can rewind into the middle of it, which isn't how it was practised.
         /// That made learnt spots go wrong again straight away, so start those where every pass did.
         /// </summary>
@@ -461,7 +511,7 @@ namespace osu.Game.Rulesets.Mods
             whole = ownSpeed == null ? 1 : Math.Max(SLOWEST_SPEED, Math.Min(ownSpeed.Value, triesHere.Max(t => t.speed)));
             top = 1;
 
-            start = FromStartOfLearnt(landingFor(here.Min(m => m.start)));
+            start = NotIntoDone(landingFor(here.Min(m => m.start)), here.Min(m => m.start), whole);
             end = endOfSpot(here.Max(m => m.wentWrong));
 
             measured = new MeasuredSpeed(notesBetween(start, end));
@@ -576,9 +626,9 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private void goOn()
         {
+            learnt.Add((start, end, Speed));
             Repeating = false;
             measured = null;
-            learnt.Add((start, end));
             misses.RemoveAll(m => m.start >= start && m.start <= end);
             tries.RemoveAll(t => t.missed >= start && t.missed <= end);
         }
@@ -670,10 +720,58 @@ namespace osu.Game.Rulesets.Mods
             latest = Math.Min(latest, objects.Max(judgedBy));
             latest = Math.Min(latest, MusicEnd(lastMiss));
 
-            return Math.Max(latest, judged);
+            double between = betweenNotes(missedEnd, latest);
+
+            return between < latest ? between : Math.Max(latest, judged);
 
             // Up to where it was let go of, or where something else was missed meanwhile.
             double neededUntil(HitObject o) => IsOnlyHeld(o) ? lastMiss : o.GetEndTime();
+        }
+
+        /// <summary>
+        /// Where a pass can end so that every press is clearly for a note before it or for one after it: half way between two notes. It was at a fixed time after the last miss, which could be just before a
+        /// note, so pressing that wrong counted or not by a few milliseconds (2026-12-25: "sometimes at the very end when its green on a repeted rewind section i do a mistake and it dosent count").
+        /// If a pattern ends on the way there, it's after that: nothing has to be pressed then as it goes back.
+        /// </summary>
+        /// <param name="missedEnd">Until when the last thing that was missed is played.</param>
+        /// <param name="latest">When it has to be over.</param>
+        private double betweenNotes(double missedEnd, double latest)
+        {
+            // Each note that can be the last one: until when it's played, and when the next one starts.
+            var lasts = new List<(double start, double end, double next)>();
+            double playedUntil = missedEnd;
+
+            foreach (var o in objects.OrderBy(o => o.StartTime))
+            {
+                if (o.StartTime > missedEnd + same_time)
+                {
+                    if (lasts.Count == 0 || o.StartTime - lasts[^1].start > same_time)
+                    {
+                        if (lasts.Count > 0)
+                            lasts[^1] = lasts[^1] with { end = Math.Min(playedUntil, o.StartTime), next = o.StartTime };
+                        else
+                            lasts.Add((missedEnd, missedEnd, o.StartTime));
+
+                        // One right when it has to be over isn't played any more.
+                        if (o.StartTime >= latest - same_time)
+                            break;
+
+                        lasts.Add((o.StartTime, o.StartTime, double.PositiveInfinity));
+                    }
+
+                    playedUntil = Math.Max(playedUntil, IsOnlyHeld(o) ? o.StartTime : o.GetEndTime());
+                }
+            }
+
+            if (lasts.Count == 0 || double.IsPositiveInfinity(lasts[^1].next))
+                return latest;
+
+            double usual = lasts[^1].next - lasts[^1].end;
+
+            // At least one note after the missed one, as leaving it is practised too.
+            var (_, end, next) = lasts.Skip(1).LastOrDefault(l => l.next - l.end >= usual * longer_gap, lasts[^1]);
+
+            return (end + next) / 2;
         }
 
         /// <summary>

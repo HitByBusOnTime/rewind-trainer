@@ -46,6 +46,13 @@ namespace osu.Game.Rulesets.UI
         }
 
         /// <summary>
+        /// Without the notes that aren't played again, where they'd have to be seen to know what a sign is about: on the lane there's nothing where it is (2026-12-25: "on taiko sometimes the
+        /// late to soon wrong color apears and there its no circle there"). In osu! the sign draws the circle itself.
+        /// </summary>
+        /// <param name="landing">Where the rewind goes back to.</param>
+        public LeadUp From(double landing) => this with { Notes = Notes.Where(n => n.note.StartTime >= landing - 1 || Causes.PressOnScreen(n.note, n.note.StartTime) == null).ToArray() };
+
+        /// <summary>
         /// Where the cursor or the catcher was at a time, or null if that isn't known.
         /// </summary>
         public Vector2? WayAt(double time)
