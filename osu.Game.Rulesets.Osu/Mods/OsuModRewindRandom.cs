@@ -16,7 +16,7 @@ using osuTK;
 namespace osu.Game.Rulesets.Osu.Mods
 {
     /// <summary>
-    /// The circles and sliders that are played again are somewhere else, with jumps as long and turns as sharp as before (<see cref="RewindLayout"/>).
+    /// The circles and sliders that are played again are somewhere else, the jump to the missed one as long and its turn as sharp as before, and after another pattern (<see cref="RewindLayout"/>).
     /// </summary>
     public class OsuModRewindRandom : ModRewindRandom
     {
@@ -32,7 +32,12 @@ namespace osu.Game.Rulesets.Osu.Mods
         /// </summary>
         private readonly Dictionary<OsuHitObject, RewindLayout.Turn> turns = new Dictionary<OsuHitObject, RewindLayout.Turn>();
 
-        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to)
+        /// <summary>
+        /// How many other lead-ins are tried, when there's no room for one. If none fits they only go another way.
+        /// </summary>
+        private const int lead_ins = 4;
+
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed)
         {
             var objects = beatmap.HitObjects.OfType<OsuHitObject>().OrderBy(o => o.StartTime).ToArray();
             var again = Enumerable.Range(0, objects.Length).Where(i => objects[i].StartTime >= from && objects[i].StartTime <= to).ToArray();
@@ -41,6 +46,7 @@ namespace osu.Game.Rulesets.Osu.Mods
                 return null;
 
             bool moved = false;
+            double? sameFrom = null;
 
             // With the ones next to them, as the way to the first and from the last is another one too.
             var near = objects[Math.Max(0, again[0] - 1)..Math.Min(objects.Length, again[^1] + 2)];
@@ -60,7 +66,13 @@ namespace osu.Game.Rulesets.Osu.Mods
                 while (end < again[^1] && follows(end + 1))
                     end++;
 
-                moved |= move(objects[start..(end + 1)], objects.Skip(end + 1).TakeWhile((_, i) => follows(end + 1 + i)).TakeWhile(o => o.StartTime - objects[end].StartTime <= o.TimePreempt));
+                int first = start;
+
+                while (first > 0 && start - first < NEARBY && follows(first))
+                    first--;
+
+                moved |= move(objects[start..(end + 1)], objects[first..start], objects.Skip(end + 1).TakeWhile((_, i) => follows(end + 1 + i)).TakeWhile(o => o.StartTime - objects[end].StartTime <= o.TimePreempt), missed,
+                    ref sameFrom);
                 start = end + 1;
             }
 
@@ -69,7 +81,7 @@ namespace osu.Game.Rulesets.Osu.Mods
                 {
                     var (was, now) = (before[i].turn, turnOf(n));
                     return new MovedWay.Note(n, before[i].place, placeOf(n), v => now.Apply(was.Undo(v)));
-                }).ToArray()))
+                }).ToArray(), sameFrom), SameFrom: sameFrom)
                 : null;
 
             (Vector2, Vector2) placeOf(OsuHitObject note) => (note.StackedPosition, note.StackedEndPosition);
@@ -79,13 +91,29 @@ namespace osu.Game.Rulesets.Osu.Mods
             bool follows(int index) => index < objects.Length && objects[index] is not Spinner && SamePart(beatmap, objects[index].StartTime, objects[index - 1].StartTime);
         }
 
-        private bool move(OsuHitObject[] notes, IEnumerable<OsuHitObject> next)
+        private bool move(OsuHitObject[] notes, OsuHitObject[] before, IEnumerable<OsuHitObject> next, double missed, ref double? sameFrom)
         {
-            var places = RewindLayout.Find(notes.Select(asInTheMap).ToArray(), notes.Select(n => n.Position).ToArray(), next.Select(n => (asInTheMap(n), n.Position)).ToArray(),
-                OsuPlayfield.BASE_SIZE, (float)notes[0].Radius, notes[0].TimePreempt, random);
+            var inMap = notes.Select(asInTheMap).ToArray();
+            var nearby = before.Select(asInTheMap).ToArray();
+            var now = notes.Select(n => n.Position).ToArray();
+            var after = next.Select(n => (asInTheMap(n), n.Position)).ToArray();
+            float radius = (float)notes[0].Radius;
+
+            int last = LastOfLeadIn(notes, missed);
+            RewindLayout.Place[]? places = null;
+
+            for (int i = 0; i < lead_ins && last > 0 && places == null; i++)
+                places = find(RewindLayout.OtherLeadIn(inMap, last, nearby, radius, random));
+
+            if (places != null)
+                sameFrom = notes[last].StartTime;
+            else
+                places = find(inMap);
 
             if (places == null)
                 return false;
+
+            RewindLayout.Place[]? find(RewindLayout.Note[] pattern) => RewindLayout.Find(pattern, now, after, OsuPlayfield.BASE_SIZE, radius, notes[0].TimePreempt, random);
 
             for (int i = 0; i < notes.Length; i++)
             {

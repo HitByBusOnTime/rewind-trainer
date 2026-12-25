@@ -43,16 +43,22 @@ namespace osu.Game.Rulesets.Mods
         private readonly List<Piece> pieces = new List<Piece>();
 
         /// <param name="notes">All notes that moved and those between them, in order, with the one before them and the one after them if there are any.</param>
-        public MovedWay(IReadOnlyList<Note> notes)
+        /// <param name="sameFrom">From which note on it's still the same pattern, if what leads up to that is another one: nobody moved like that through it, so it's all as seen from that note.</param>
+        public MovedWay(IReadOnlyList<Note> notes, double? sameFrom = null)
         {
             this.notes = notes;
 
-            for (int i = 0; i < notes.Count; i++)
+            int first = 0;
+
+            while (first < notes.Count - 1 && notes[first].HitObject.StartTime < sameFrom - 1)
+                first++;
+
+            for (int i = first; i < notes.Count; i++)
             {
                 int note = i;
                 double start = notes[i].HitObject.StartTime, end = notes[i].HitObject.GetEndTime();
 
-                if (i == 0)
+                if (i == first)
                     pieces.Add(new Piece(double.NegativeInfinity, end, at => along(note, at)));
                 else
                 {

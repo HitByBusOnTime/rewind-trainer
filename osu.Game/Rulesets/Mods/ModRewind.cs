@@ -734,9 +734,9 @@ namespace osu.Game.Rulesets.Mods
 
             if (drawableRuleset.Mods.OfType<ModRewindRandom>().FirstOrDefault() is ModRewindRandom random)
             {
-                overlay.MoveNotes = (from, to) =>
+                overlay.MoveNotes = (from, to, missed) =>
                 {
-                    var moved = random.Move(drawableRuleset, drawableRuleset.Beatmap, from, to);
+                    var moved = random.Move(drawableRuleset, drawableRuleset.Beatmap, from, to, missed);
                     OnNotesMoved(drawableRuleset, moved);
                     return moved;
                 };
@@ -783,7 +783,12 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// Puts the notes from one time to another somewhere else, before they're played again (<see cref="ModRewindRandom"/>). Null if they stay where they are.
         /// </summary>
-        public Func<double, double, NotesMoved?>? MoveNotes { get; set; }
+        public Func<double, double, double, NotesMoved?>? MoveNotes { get; set; }
+
+        /// <summary>
+        /// The note that went wrong last. A spot that's played again after a clean pass is still about that one.
+        /// </summary>
+        private double lastMissed = double.NaN;
 
         /// <summary>
         /// The last note that was tried already, of those that are played again. What's after it is where the map has it: it's the first try at that.
@@ -1635,6 +1640,8 @@ namespace osu.Game.Rulesets.Mods
             mark = toldMore(mark, markedTime, lane);
             practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry && !forSS, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule, mark, forSS);
 
+            lastMissed = markedTime;
+
             var lead = leadUpTo(markedTime, mark);
             missedBy = mark is MissMark seen ? (seen, seen.NoteTime ?? markedTime, lead) : null;
             missMarks.Clear();
@@ -1855,10 +1862,13 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private void moveNotes()
         {
-            if (MoveNotes?.Invoke(landing, triedUntil) is not NotesMoved moved)
+            // Coming back to a spot after the map, the last miss can have been anywhere. Then it's about its last note.
+            double missed = lastMissed >= landing && lastMissed <= triedUntil + 1 ? lastMissed : triedUntil;
+
+            if (MoveNotes?.Invoke(landing, triedUntil, missed) is not NotesMoved moved)
                 return;
 
-            practiceLog?.Moved(moved.First.StartTime, triedUntil);
+            practiceLog?.Moved(moved.First.StartTime, triedUntil, moved.SameFrom);
 
             // Notes in lanes are other ones for the game once they've moved.
             partNotes = null;

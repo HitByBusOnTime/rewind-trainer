@@ -144,6 +144,8 @@ namespace osu.Game.Tests.Visual.Gameplay
 
             // "make it so it gets data from random rewind mod" (2026-12-24).
             AddUntilStep("the record says where notes moved", () => movedLines().Length, () => Is.EqualTo(3));
+            // "if its partialy then make it fully" (2026-12-25).
+            AddAssert("and from where on it's the same pattern", () => movedLines().Select(l => (double?)l["sameFrom"]), () => Is.All.EqualTo(1000 + 500 * (missed - 1)));
             AddAssert("the missed one was among them", () => movedLines().All(l => (double)l["from"]! <= 1000 + 500 * missed && (double)l["to"]! >= 1000 + 500 * missed && (int)l["notes"]! > 1));
         }
 

@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
@@ -8,7 +9,12 @@ using NUnit.Framework;
 using osu.Framework.Testing;
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.ControlPoints;
+using osu.Game.Rulesets;
+using osu.Game.Rulesets.Catch;
+using osu.Game.Rulesets.Catch.Objects;
 using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Mania;
+using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Types;
@@ -16,6 +22,8 @@ using osu.Game.Rulesets.Osu;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Objects;
 using osu.Game.Rulesets.Scoring;
+using osu.Game.Rulesets.Taiko;
+using osu.Game.Rulesets.Taiko.Objects;
 
 namespace osu.Game.Tests.NonVisual
 {
@@ -28,8 +36,8 @@ namespace osu.Game.Tests.NonVisual
         [Test]
         public void TestEveryFirstTryIsKept()
         {
-            var circles = new[] { 1000.0, 1500, 2000, 2500 }.Select(t => new HitCircle { StartTime = t }).ToList();
-            var held = new Slider { StartTime = 3000, Path = new SliderPath(new[] { new PathControlPoint(osuTK.Vector2.Zero, PathType.LINEAR), new PathControlPoint(new osuTK.Vector2(200, 0)) }) };
+            var circles = new[] { 1000.0, 1500, 2000, 2500 }.Select((t, i) => new HitCircle { StartTime = t, Position = new osuTK.Vector2(100 + 100 * i, 50) }).ToList();
+            var held = new Slider { StartTime = 3000, Position = new osuTK.Vector2(10, 20), Path = new SliderPath(new[] { new PathControlPoint(osuTK.Vector2.Zero, PathType.LINEAR), new PathControlPoint(new osuTK.Vector2(200, 0)) }) };
 
             var beatmap = new Beatmap<OsuHitObject> { BeatmapInfo = { Ruleset = new OsuRuleset().RulesetInfo } };
             beatmap.HitObjects.AddRange(circles);
@@ -63,8 +71,50 @@ namespace osu.Game.Tests.NonVisual
             var tries = notes["tries"]!.Select(t => ((double)t[0]!, (double?)t[1], (int)t[2]!, (double)t[3]!)).ToArray();
             Assert.That(tries, Is.EqualTo(new (double, double?, int, double)[] { (1000, -40, 0, 0.5), (1500, null, 1, 1), (2500, 25, 0, 1.2), (3000, 8.3, 0, 1.2) }));
 
+            // Where each of those was, for a slider with its end.
+            Assert.That(notes["places"]!.Select(p => p.Select(v => (int)v).ToArray()), Is.EqualTo(new[] { new[] { 100, 50 }, new[] { 200, 50 }, new[] { 400, 50 }, new[] { 10, 20, 210, 20 } }));
+            Assert.That((double)notes["radius"]!, Is.EqualTo(32));
+
             // The main record stays as it was.
             Assert.That(File.ReadAllText(storage.GetFullPath(PracticeLog.FILENAME)), Does.Not.Contain("\"tries\""));
+        }
+
+        /// <summary>
+        /// "add the habit finder to claudeflare data colection as well" (2026-12-25): what kind of place it was has to be in what's shared, as the map isn't.
+        /// </summary>
+        [Test]
+        public void TestPlacesInTheOtherModes()
+        {
+            var mania = new HitObject[] { new Note { StartTime = 1000, Column = 2 }, new Note { StartTime = 1500, Column = 6 } };
+            var taiko = new HitObject[] { new Hit { StartTime = 1000, Type = HitType.Centre }, new Hit { StartTime = 1500, Type = HitType.Rim } };
+            var fruits = new HitObject[] { new Fruit { StartTime = 1000, X = 30 }, new Fruit { StartTime = 1500, X = 470.4f } };
+
+            var inMania = record(new ManiaRuleset(), mania);
+            Assert.That(placesIn(inMania), Is.EqualTo(new[] { 2, 6 }));
+            Assert.That((int)inMania["keys"]!, Is.EqualTo(7));
+
+            Assert.That(placesIn(record(new TaikoRuleset(), taiko)), Is.EqualTo(new[] { 0, 1 }));
+            Assert.That(placesIn(record(new CatchRuleset(), fruits)), Is.EqualTo(new[] { 30, 470 }));
+
+            static int[] placesIn(JObject line) => line["places"]!.Select(p => (int)p.Single()).ToArray();
+
+            static JObject record(Ruleset ruleset, HitObject[] objects)
+            {
+                var beatmap = new Beatmap { BeatmapInfo = { Ruleset = ruleset.RulesetInfo } };
+                beatmap.HitObjects.AddRange(objects);
+
+                foreach (var h in objects)
+                    h.ApplyDefaults(new ControlPointInfo(), new BeatmapDifficulty());
+
+                using var storage = new TemporaryNativeStorage("practice-places");
+                var log = new PracticeLog(storage, beatmap, ruleset, Array.Empty<Mod>());
+
+                foreach (var h in objects)
+                    log.Tried(result(h, HitResult.Great, 0), 1, false);
+
+                log.End(true);
+                return JObject.Parse(File.ReadAllLines(storage.GetFullPath(PracticeLog.NOTES_FILENAME)).Single());
+            }
         }
 
         private static JudgementResult result(HitObject hitObject, HitResult type, double offset)

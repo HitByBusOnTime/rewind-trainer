@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using osu.Game.Rulesets.Mods;
@@ -35,7 +36,13 @@ namespace osu.Game.Rulesets.UI
                 return this;
 
             (HitObject note, double time)? click = mark is { Note: HitObject note, PressedAt: double pressed } ? (note, pressed) : null;
-            return this with { Way = Way.Select(w => (w.time, now.At(w.time, w.at, click))).ToArray() };
+
+            return this with
+            {
+                Way = Way.Select(w => (w.time, now.At(w.time, w.at, click))).ToArray(),
+                // Nobody moved like that through what leads up to it now.
+                ShownFrom = Math.Max(ShownFrom, moved.SameFrom ?? double.NegativeInfinity),
+            };
         }
 
         /// <summary>

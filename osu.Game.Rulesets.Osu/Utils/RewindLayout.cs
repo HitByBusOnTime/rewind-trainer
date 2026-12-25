@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using osu.Game.Rulesets.Mods;
 using osuTK;
 
 namespace osu.Game.Rulesets.Osu.Utils
@@ -34,7 +35,13 @@ namespace osu.Game.Rulesets.Osu.Utils
         /// <param name="End">Where it ends: the same for a circle.</param>
         /// <param name="Shape">Points all along it, from its start.</param>
         /// <param name="StartTime">When it starts.</param>
-        public record Note(Vector2 Start, Vector2 End, Vector2[] Shape, double StartTime);
+        public record Note(Vector2 Start, Vector2 End, Vector2[] Shape, double StartTime)
+        {
+            /// <summary>
+            /// Where the map has it, if <see cref="Start"/> is in another pattern (<see cref="OtherLeadIn"/>).
+            /// </summary>
+            public Vector2 InMap { get; init; } = Start;
+        }
 
         /// <summary>
         /// Where a note is put.
@@ -68,6 +75,73 @@ namespace osu.Game.Rulesets.Osu.Utils
             public Turn MirroredAlong(float direction) => new Turn(2 * direction - Angle, !Mirrored);
 
             public Turn Further(float angle) => this with { Angle = Angle + angle };
+        }
+
+        /// <summary>
+        /// Makes another pattern of the notes that lead up to one: other jumps, as fast all in all, and other turns between them. It isn't in the playfield yet, <see cref="Find"/> takes it there.
+        /// </summary>
+        /// <param name="notes">The notes, as the map has them.</param>
+        /// <param name="last">The last note of the lead-in. It and what comes after it are as they were to each other, only the way into it is another one.</param>
+        /// <param name="before">Notes the map has before them, which say how it goes there.</param>
+        /// <param name="radius">The radius of the circles.</param>
+        /// <param name="random">What makes the pattern.</param>
+        public static Note[] OtherLeadIn(IReadOnlyList<Note> notes, int last, IReadOnlyList<Note> before, float radius, Random random)
+        {
+            var result = notes.ToArray();
+
+            if (last < 1)
+                return result;
+
+            var known = before.Concat(notes.Take(last + 1)).ToArray();
+            float[] lengths = ModRewindRandom.OtherLengths(waysOf(notes.Take(last + 1).ToArray()), waysOf(before), random);
+            float[] turns = turnsOf(known).ToArray();
+
+            // Round and round, back and forth, or anything.
+            int style = random.Next(3);
+            int side = random.Next(2) == 0 ? 1 : -1;
+            bool regular = style < 2;
+            float? usual = null;
+
+            Vector2 onward = last + 1 < notes.Count ? notes[last + 1].Start - notes[last].End : Vector2.Zero;
+
+            for (int i = last; i > 0; i--)
+            {
+                float length = lengths[i - 1];
+                float direction = directionOf(onward) ?? (float)(random.NextDouble() * 2 * Math.PI);
+
+                // Where circles touch it's a stream, which only bends a little. In between jumps any turn can be done, but one the map has nearby is what it's about.
+                bool jumps = length > 2 * radius && onward.Length > 2 * radius;
+                float turn = regular && usual is float known_turn ? known_turn
+                    : jumps && (turns.Length == 0 || random.Next(2) == 0) ? (float)(random.NextDouble() * Math.PI)
+                    : (turns.Length > 0 ? turns[random.Next(turns.Length)] : 0) + (float)(random.NextDouble() - 0.5) * MathF.PI / 3;
+
+                usual ??= turn;
+
+                Vector2 into = length * directed(direction - side * turn);
+                Vector2 along = notes[i - 1].End - notes[i - 1].Start;
+
+                Vector2 end = result[i].Start - into;
+                result[i - 1] = notes[i - 1] with { Start = end - along, End = end };
+
+                side = style == 0 ? side : style == 1 ? -side : random.Next(2) == 0 ? 1 : -1;
+                onward = into;
+            }
+
+            return result;
+
+            static Vector2 directed(float angle) => new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+
+            static (float, double)[] waysOf(IReadOnlyList<Note> of)
+                => Enumerable.Range(1, Math.Max(0, of.Count - 1)).Select(i => ((of[i].Start - of[i - 1].End).Length, of[i].StartTime - of[i - 1].StartTime)).ToArray();
+
+            static IEnumerable<float> turnsOf(IReadOnlyList<Note> of)
+            {
+                for (int i = 1; i + 1 < of.Count; i++)
+                {
+                    if (directionOf(of[i].Start - of[i - 1].End) is float to && directionOf(of[i + 1].Start - of[i].End) is float from)
+                        yield return MathF.Abs(MathF.IEEERemainder(from - to, 2 * MathF.PI));
+                }
+            }
         }
 
         /// <summary>
@@ -219,7 +293,7 @@ namespace osu.Game.Rulesets.Osu.Utils
                     if (other.StartTime - notes[i].StartTime > shownFor)
                         break;
 
-                    float before = distance(notes[i], new Place(notes[i].Start, default), other, new Place(other.Start, default));
+                    float before = distance(notes[i], new Place(notes[i].InMap, default), other, new Place(other.InMap, default));
                     float now = distance(notes[i], places[i], other, at);
 
                     sum += Math.Max(0, Math.Min(before, 2 * radius) - now) / (2 * radius);
@@ -248,7 +322,7 @@ namespace osu.Game.Rulesets.Osu.Utils
         /// Whether a point of a note is in the playfield, or no further out than the map has that note.
         /// </summary>
         private static bool isInside(Vector2 point, Vector2 field, Note note)
-            => outside(point, field) is float by && (by <= 0.01f || by <= note.Shape.Max(p => outside(note.Start + p, field)) + 0.01f);
+            => outside(point, field) is float by && (by <= 0.01f || by <= note.Shape.Max(p => outside(note.InMap + p, field)) + 0.01f);
 
         private static float outside(Vector2 point, Vector2 field) => Math.Max(Math.Max(-point.X, point.X - field.X), Math.Max(-point.Y, point.Y - field.Y));
 

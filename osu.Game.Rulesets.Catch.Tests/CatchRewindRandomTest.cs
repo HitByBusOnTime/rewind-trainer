@@ -13,6 +13,43 @@ namespace osu.Game.Rulesets.Catch.Tests
     [TestFixture]
     public class CatchRewindRandomTest
     {
+        /// <summary>
+        /// "Introduce different lead-in patterns", "if its partialy then make it fully" (2026-12-25).
+        /// </summary>
+        [Test]
+        public void TestOtherPatternsLeadIn()
+        {
+            var random = new Random(2);
+            double far = 0, farInMap = 0;
+            int same = 0, all = 0;
+
+            for (int i = 0; i < 300; i++)
+            {
+                var map = Enumerable.Range(0, 6 + random.Next(6)).Select(_ => (float)random.NextDouble() * CatchPlayfield.WIDTH).Select(x => new CatchModRewindRandom.Note(x, x, 0, 0)).ToArray();
+                double[] times = map.Select((_, n) => 1000 + 300.0 * n).ToArray();
+                int last = map.Length - 2;
+
+                var pattern = CatchModRewindRandom.OtherLeadIn(map, times, last, Array.Empty<(float, double)>(), random);
+
+                Assert.That(pattern[last..], Is.EqualTo(map[last..]), "what was missed stays the same move");
+
+                for (int n = 1; n <= last; n++)
+                {
+                    float length = Math.Abs(pattern[n].Start - pattern[n - 1].End), inMap = Math.Abs(map[n].Start - map[n - 1].End);
+                    far += length;
+                    farInMap += inMap;
+                    all++;
+
+                    if (Math.Abs(length - inMap) < 5)
+                        same++;
+                }
+            }
+
+            TestContext.Out.WriteLine($"{100 * far / farInMap:N0}% as far to move, {100.0 * same / all:N0}% of the ways as they were");
+            Assert.That(far / farInMap, Is.InRange(0.9, 1.05), "neither easier nor harder");
+            Assert.That(same, Is.LessThan(all * 0.3));
+        }
+
         [TestCase(100)]
         [TestCase(250)]
         [TestCase(512)]

@@ -9,11 +9,14 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
+using osu.Game.Audio;
 using osu.Game.Beatmaps;
 using osu.Game.Online.API;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.Scoring;
+using osuTK;
 
 namespace osu.Game.Rulesets.Mods
 {
@@ -117,6 +120,17 @@ namespace osu.Game.Rulesets.Mods
         private readonly List<object?[]> firstTryResults = new List<object?[]>();
 
         /// <summary>
+        /// Where the note of each first try was, in the same order (see <see cref="placeOf"/>). With it the record says by itself in what kind of place mistakes keep happening, so habits can be found
+        /// without the map (2026-12-25: "add the habit finder to claudeflare data colection as well").
+        /// </summary>
+        private readonly List<int[]?> firstTryPlaces = new List<int[]?>();
+
+        /// <summary>
+        /// The slider each of its parts is on.
+        /// </summary>
+        private readonly Dictionary<HitObject, HitObject> partOf = new Dictionary<HitObject, HitObject>();
+
+        /// <summary>
         /// Where there's no timing (catch), how far off each first try was that was hit: when, and how far from the middle, as a share of how far it can be.
         /// </summary>
         private readonly List<double[]> firstTryOffs = new List<double[]>();
@@ -129,12 +143,21 @@ namespace osu.Game.Rulesets.Mods
             starts = beatmap.HitObjects.Select(h => h.StartTime).Distinct().Order().ToArray();
             lastStart = starts.LastOrDefault();
 
+            if (rulesetName == "osu")
+            {
+                foreach (var slider in beatmap.HitObjects)
+                {
+                    foreach (var nested in slider.NestedHitObjects)
+                        partOf[nested] = slider;
+                }
+            }
+
             var info = beatmap.BeatmapInfo;
 
             write(new
             {
                 t = "play",
-                v = 22,
+                v = 23,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -222,6 +245,8 @@ namespace osu.Game.Rulesets.Mods
                     firstTryResults.Add(why == null
                         ? new object?[] { round(hitObject.StartTime), timed ? round(result.TimeOffset / speed) : null, missed ? 1 : 0, Math.Round(speed, 4) }
                         : new object?[] { round(hitObject.StartTime), timed ? round(result.TimeOffset / speed) : null, 1, Math.Round(speed, 4), why });
+
+                    firstTryPlaces.Add(placeOf(hitObject));
                 }
             }
 
@@ -297,8 +322,11 @@ namespace osu.Game.Rulesets.Mods
         /// The notes from one time to another are somewhere else for the next try (<see cref="ModRewindRandom"/>), so whether that teaches more than trying them again where they were can be told
         /// from the record (2026-12-24: "make it so it gets data from random rewind mod").
         /// </summary>
-        public void Moved(double from, double to)
-            => writeAt(from, new { t = "moved", id, real = round(seconds), from = round(from), to = round(to), notes = starts.Count(s => s >= from && s <= to) });
+        /// <param name="from">The first note that moved.</param>
+        /// <param name="to">The last one.</param>
+        /// <param name="sameFrom">From when on it's still the same pattern, if what leads up to that is another one now.</param>
+        public void Moved(double from, double to, double? sameFrom = null)
+            => writeAt(from, new { t = "moved", id, real = round(seconds), from = round(from), to = round(to), notes = starts.Count(s => s >= from && s <= to), sameFrom = roundOrNull(sameFrom) });
 
         /// <summary>
         /// Something went wrong without missing a note, and the map played on (see <see cref="Slips"/>). It counts as a miss for how the notes went.
@@ -455,8 +483,44 @@ namespace osu.Game.Rulesets.Mods
                 // When each note starts and ends, so what's around a try can be told: a held one, a pause, the rhythm changing.
                 objects = beatmap.HitObjects.Select(h => new[] { round(h.StartTime), round(h.GetEndTime()) }),
                 tries = firstTryResults,
+                places = firstTryPlaces.All(p => p == null) ? null : firstTryPlaces,
+                // What a place is measured by: the size of the circles, or how many columns there are.
+                radius = rulesetName == "osu" ? Math.Round(54.4 - 4.48 * beatmap.Difficulty.CircleSize, 1) : (double?)null,
+                keys = beatmap.HitObjects.Any(h => h is IHasColumn) ? beatmap.HitObjects.OfType<IHasColumn>().Max(h => h.Column) + 1 : (int?)null,
                 off = firstTryOffs.Count == 0 ? null : firstTryOffs,
             }, NOTES_FILENAME);
+        }
+
+        /// <summary>
+        /// Where a note is: its column in mania, 1 for a rim and 0 for the centre in taiko, how far right in catch, and in osu! how far right and down, for a slider with the same of its end.
+        /// Null for what has no place, like a spinner.
+        /// </summary>
+        private int[]? placeOf(HitObject hitObject)
+        {
+            hitObject = partOf.GetValueOrDefault(hitObject, hitObject);
+
+            if (hitObject is IHasColumn inColumn)
+                return new[] { inColumn.Column };
+
+            if (hitObject is IHasDuration && hitObject is not IHasPath)
+                return null;
+
+            if (rulesetName == "taiko")
+                return hitObject is IHasPath ? null : new[] { hitObject.Samples.Any(s => s.Name is HitSampleInfo.HIT_CLAP or HitSampleInfo.HIT_WHISTLE) ? 1 : 0 };
+
+            if (hitObject is not IHasPosition at)
+                return null;
+
+            if (rulesetName != "osu")
+                return new[] { (int)Math.Round(at.X) };
+
+            int x = (int)Math.Round(at.X), y = (int)Math.Round(at.Y);
+
+            if (hitObject is not IHasPathWithRepeats slider)
+                return new[] { x, y };
+
+            Vector2 end = slider.CurvePositionAt(1);
+            return new[] { x, y, (int)Math.Round(at.X + end.X), (int)Math.Round(at.Y + end.Y) };
         }
 
         private object describe(int index, Part part)

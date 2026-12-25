@@ -167,6 +167,81 @@ namespace osu.Game.Rulesets.Osu.Tests
             Assert.That(over, Is.LessThan(pairs * 0.02));
         }
 
+        /// <summary>
+        /// "Change the preceding pattern", "introduce different lead-in patterns", "if its partialy then make it fully" (2026-12-25): another pattern every time before the missed note, as fast all in
+        /// all, and the same jump to it.
+        /// </summary>
+        [TestCase(40)]
+        [TestCase(150)]
+        [TestCase(400)]
+        public void TestOtherPatternsLeadIn(float furthest)
+        {
+            var random = new Random(3);
+            int found = 0, tried = 0, turnsAlike = 0, turnsAll = 0, moreRoom = 0;
+            double effort = 0, effortInMap = 0;
+
+            for (int i = 0; i < 200; i++)
+            {
+                var all = someNotes(random, 20, furthest);
+                int count = 3 + random.Next(6);
+                var before = all[..^(count + 1)];
+                var notes = all[^(count + 1)..^1];
+                var next = all[^1];
+                int last = notes.Length - 2;
+
+                tried++;
+
+                var pattern = RewindLayout.OtherLeadIn(notes, last, before, radius, random);
+
+                Assert.That(pattern[last..], Is.EqualTo(notes[last..]), "what was missed stays the same move");
+
+                if (RewindLayout.Find(pattern, notes.Select(n => n.Start).ToArray(), new[] { (next, next.Start) }, OsuPlayfield.BASE_SIZE, radius, 600, random) is not { } places)
+                    continue;
+
+                found++;
+
+                Vector2[] ends = notes.Select((n, j) => endOf(n, places[j])).ToArray();
+
+                // The jump to the missed one, and on from it.
+                Assert.That((places[^1].Start - ends[^2]).Length, Is.EqualTo((notes[^1].Start - notes[^2].End).Length).Within(0.1));
+                Assert.That((next.Start - ends[^1]).Length, Is.EqualTo((next.Start - notes[^1].End).Length).Within(0.1));
+
+                float longest = all.Zip(all.Skip(1)).Max(p => (p.Second.Start - p.First.End).Length);
+
+                for (int n = 1; n <= last; n++)
+                {
+                    float length = (places[n].Start - ends[n - 1]).Length, inMap = (notes[n].Start - notes[n - 1].End).Length;
+                    Assert.That(length, Is.LessThan(longest + 0.1));
+
+                    effort += length;
+                    effortInMap += inMap;
+
+                    if (n < 2)
+                        continue;
+
+                    turnsAll++;
+
+                    if (Math.Abs(turnAt(places[n - 1].Start - ends[n - 2], places[n].Start - ends[n - 1]) - turnAt(notes[n - 1].Start - notes[n - 2].End, notes[n].Start - notes[n - 1].End)) < 0.2 && Math.Abs(length - inMap) < 5)
+                        turnsAlike++;
+                }
+
+                foreach (Vector2 point in notes.SelectMany((n, j) => n.Shape.Select(p => places[j].Start + places[j].Turn.Apply(p))))
+                {
+                    if (point.X < -0.1f || point.Y < -0.1f || point.X > OsuPlayfield.BASE_SIZE.X + 0.1f || point.Y > OsuPlayfield.BASE_SIZE.Y + 0.1f)
+                        moreRoom++;
+                }
+            }
+
+            TestContext.Out.WriteLine($"{found} of {tried} found, {100 * effort / effortInMap:N0}% as far to move, {100.0 * turnsAlike / turnsAll:N0}% of the turns and jumps as they were");
+            Assert.That(found, Is.GreaterThan(tried * 0.8));
+            Assert.That(moreRoom, Is.Zero);
+            Assert.That(effort / effortInMap, Is.InRange(0.9, 1.1), "neither easier nor harder");
+            Assert.That(turnsAlike, Is.LessThan(turnsAll * 0.15), "really another pattern");
+
+            static double turnAt(Vector2 into, Vector2 from) => into.Length < 1 || from.Length < 1 ? 0
+                : Math.Acos(Math.Clamp(Vector2.Dot(into, from) / into.Length / from.Length, -1, 1));
+        }
+
         [Test]
         public void TestTurns()
         {

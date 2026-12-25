@@ -31,6 +31,14 @@ namespace osu.Game.Rulesets.Osu.Tests
         private Vector2[] starts = null!, ends = null!;
 
         /// <summary>
+        /// Whether the last of them is the one that was missed, so all but the way to it and on from it is another pattern. Otherwise it's the first, and all of them are the same one turned another way.
+        /// </summary>
+        private bool otherLeadIn;
+
+        [SetUp]
+        public void SetUp() => otherLeadIn = false;
+
+        /// <summary>
         /// Moves some notes of a map twice, so they aren't where the map has them before it.
         /// </summary>
         /// <returns>Where they went, for a hundred maps. Those with no other way to put their notes are left out.</returns>
@@ -79,7 +87,7 @@ namespace osu.Game.Rulesets.Osu.Tests
             {
                 starts = notes.Select(n => n.StackedPosition).ToArray();
                 ends = notes.Select(n => n.StackedEndPosition).ToArray();
-                moved = mod.Move(null!, beatmap, notes[first].StartTime, notes[last].StartTime);
+                moved = mod.Move(null!, beatmap, notes[first].StartTime, notes[last].StartTime, notes[otherLeadIn ? last : first].StartTime);
             }
 
             return moved?.Way;
@@ -92,9 +100,12 @@ namespace osu.Game.Rulesets.Osu.Tests
         /// <summary>
         /// A click next to a circle is as short of it and as far to the side of the way there as it was.
         /// </summary>
-        [Test]
-        public void TestClicksStayOnTheSameSide()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestClicksStayOnTheSameSide(bool anotherPattern)
         {
+            otherLeadIn = anotherPattern;
+
             foreach (var (seed, way) in maps())
             {
                 for (int i = 1; i < notes.Length; i++)
@@ -127,8 +138,8 @@ namespace osu.Game.Rulesets.Osu.Tests
 
                     Assert.That(Math.Abs(sideNow), Is.EqualTo(Math.Abs(side)).Within(0.1));
 
-                    // The way to the first one that moved can be longer or shorter.
-                    if (i > first || along > 0)
+                    // The way to the first one that moved can be longer or shorter, and those of another pattern before the missed one.
+                    if (i > (otherLeadIn ? last - 1 : first) || along > 0)
                         Assert.That(alongNow, Is.EqualTo(along).Within(0.1));
                 }
             }
@@ -167,9 +178,12 @@ namespace osu.Game.Rulesets.Osu.Tests
         /// <summary>
         /// The way of the cursor goes through the notes where they are now, without jumping, and ends at the click.
         /// </summary>
-        [Test]
-        public void TestTheWayOfTheCursor()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestTheWayOfTheCursor(bool anotherPattern)
         {
+            otherLeadIn = anotherPattern;
+
             foreach (var (seed, way) in maps())
             {
                 // It gets to every note, a little off, and stays there for a moment.
@@ -179,19 +193,21 @@ namespace osu.Game.Rulesets.Osu.Tests
                     return new[] { (time: n.StartTime - 30, at: starts[i] + by), (time: n.GetEndTime() + 30, at: ends[i] + by) };
                 }).ToArray();
 
+                bool stretched = Vector2.Distance(notes[first - 1].StackedEndPosition, notes[first].StackedPosition) > 1.3 * Vector2.Distance(ends[first - 1], starts[first]);
                 Vector2? before = null, beforeNow = null;
 
-                for (double time = stops[0].time; time < stops[^1].time; time++)
+                // What's shown starts at the note before the missed one, if another pattern leads there now.
+                for (double time = otherLeadIn ? notes[last - 1].StartTime : stops[0].time; time < stops[^1].time; time++)
                 {
                     Vector2 at = cursorAt(time);
                     Vector2 now = way.At(time, at);
 
                     // The way to the first and from the last can be a lot longer than it was, and the others are as fast as they were. Over a note, two that are turned differently come together.
-                    if (before is Vector2 b && beforeNow is Vector2 bn)
+                    if (before is Vector2 b && beforeNow is Vector2 bn && !(stretched && time < notes[first].StartTime + 30))
                         Assert.That(Vector2.Distance(now, bn), Is.LessThan(Vector2.Distance(at, b) * (time < notes[first].StartTime || time > notes[last].StartTime ? 30 : 1.5f) + 4), $"{seed} at {time}");
 
-                    // Where next to nothing became a long way, being a little off is stretched as well. That can only be next to those that moved.
-                    if (Array.FindIndex(notes, n => n.StartTime == time) is int i and >= 0 && (i != first - 1 || Vector2.Distance(ends[i], starts[i + 1]) > 100))
+                    // Where the way to the first that moved became a lot longer, being a little off is stretched as well. Every other way is as long as it was.
+                    if (Array.FindIndex(notes, n => n.StartTime == time) is int i and >= 0 && !(i is first - 1 or first && stretched))
                         Assert.That(Vector2.Distance(now, notes[i].StackedPosition), Is.LessThan(40), $"{seed} at {time}");
 
                     (before, beforeNow) = (at, now);

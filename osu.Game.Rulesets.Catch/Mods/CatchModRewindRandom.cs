@@ -16,7 +16,8 @@ using osuTK;
 namespace osu.Game.Rulesets.Catch.Mods
 {
     /// <summary>
-    /// The fruits that are played again fall somewhere else, as far from each other as before but on the other side for some.
+    /// The fruits that are played again fall somewhere else, on the other side for some. The missed one is as far from the one before as it was, and the way to
+    /// that one is another pattern: other distances, as fast all in all, and turns at other places.
     /// </summary>
     public class CatchModRewindRandom : ModRewindRandom
     {
@@ -46,7 +47,7 @@ namespace osu.Game.Rulesets.Catch.Mods
         /// <param name="Right">How far right of its start it goes.</param>
         public record Note(float Start, float End, float Left, float Right);
 
-        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to)
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed)
         {
             // Bananas are anywhere, and missing them costs nothing.
             var objects = beatmap.HitObjects.OfType<CatchHitObject>().Where(o => o is not BananaShower).OrderBy(o => o.StartTime).ToArray();
@@ -61,7 +62,14 @@ namespace osu.Game.Rulesets.Catch.Mods
             var near = new[] { objects.LastOrDefault(o => o.StartTime < again[0].StartTime) }.Concat(again).Append(objects.FirstOrDefault(o => o.StartTime > again[^1].StartTime)).OfType<CatchHitObject>().ToArray();
             var before = near.Select(o => (place: placeOf(o), mirrored: mirrored.Contains(o))).ToArray();
 
-            var places = Find(again.Select(asInTheMap).ToArray(), again.Select(o => o.EffectiveX).ToArray(), next == null ? null : (asInTheMap(next), next.EffectiveX),
+            var inMap = again.Select(asInTheMap).ToArray();
+            var nearby = objects.TakeWhile(o => o.StartTime < again[0].StartTime).Where(o => SamePart(beatmap, o.StartTime, to)).TakeLast(NEARBY).ToArray();
+            int last = LastOfLeadIn(again, missed);
+
+            if (last > 0)
+                inMap = OtherLeadIn(inMap, again.Select(o => o.StartTime).ToArray(), last, waysOf(nearby.Select(asInTheMap).ToArray(), nearby.Select(o => o.StartTime).ToArray()), random);
+
+            var places = Find(inMap, again.Select(o => o.EffectiveX).ToArray(), next == null ? null : (asInTheMap(next), next.EffectiveX),
                 Catcher.CalculateCatchWidth(beatmap.Difficulty), random);
 
             for (int i = 0; i < again.Length; i++)
@@ -70,15 +78,53 @@ namespace osu.Game.Rulesets.Catch.Mods
             // What needs a hyperdash is something else now.
             CatchBeatmapProcessor.InitialiseHyperDash(beatmap);
 
+            double? sameFrom = last > 0 ? again[last].StartTime : null;
+
             return new NotesMoved(again[0], Way: new MovedWay(near.Select((o, i) =>
             {
                 bool turned = before[i].mirrored != mirrored.Contains(o);
                 return new MovedWay.Note(o, before[i].place, placeOf(o), v => turned ? new Vector2(-v.X, v.Y) : v);
-            }).ToArray()));
+            }).ToArray(), sameFrom), SameFrom: sameFrom);
 
             static (Vector2, Vector2) placeOf(CatchHitObject note)
                 => (new Vector2(note.EffectiveX, 0), new Vector2(note.NestedHitObjects.OfType<CatchHitObject>().LastOrDefault()?.EffectiveX ?? note.EffectiveX, 0));
         }
+
+        /// <summary>
+        /// Makes another pattern of the fruits that lead up to one: other distances, as fast all in all, and as many turns at other places.
+        /// </summary>
+        /// <param name="notes">The fruits and juice streams, as the map has them.</param>
+        /// <param name="times">When each of them starts.</param>
+        /// <param name="last">The last one of the lead-in. It and what comes after it are as they were to each other.</param>
+        /// <param name="nearby">How far apart the ones before them are in the map, and how much time there is for it.</param>
+        /// <param name="random">What makes the pattern.</param>
+        public static Note[] OtherLeadIn(IReadOnlyList<Note> notes, IReadOnlyList<double> times, int last, IReadOnlyList<(float length, double time)> nearby, Random random)
+        {
+            var result = notes.ToArray();
+            float[] lengths = OtherLengths(waysOf(notes.Take(last + 1).ToArray(), times), nearby, random);
+
+            float way(int note) => notes[note].Start - notes[note - 1].End;
+
+            // Whether it turns around after each of them.
+            bool[] turned = Enumerable.Range(1, last).Select(i => i + 1 < notes.Count && way(i) * way(i + 1) < 0).ToArray();
+            random.Shuffle(turned);
+
+            int side = last + 1 < notes.Count && way(last + 1) != 0 ? Math.Sign(way(last + 1)) : random.Next(2) == 0 ? 1 : -1;
+
+            for (int i = last; i > 0; i--)
+            {
+                if (turned[i - 1])
+                    side = -side;
+
+                float end = result[i].Start - side * lengths[i - 1];
+                result[i - 1] = notes[i - 1] with { Start = end - (notes[i - 1].End - notes[i - 1].Start), End = end };
+            }
+
+            return result;
+        }
+
+        private static (float length, double time)[] waysOf(IReadOnlyList<Note> notes, IReadOnlyList<double> times)
+            => Enumerable.Range(1, Math.Max(0, notes.Count - 1)).Select(i => (Math.Abs(notes[i].Start - notes[i - 1].End), times[i] - times[i - 1])).ToArray();
 
         /// <summary>
         /// Finds other places for fruits that follow each other.
