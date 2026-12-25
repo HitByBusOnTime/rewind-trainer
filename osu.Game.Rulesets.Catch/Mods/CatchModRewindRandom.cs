@@ -47,7 +47,7 @@ namespace osu.Game.Rulesets.Catch.Mods
         /// <param name="Right">How far right of its start it goes.</param>
         public record Note(float Start, float End, float Left, float Right);
 
-        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed)
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed, OtherWay? other = null)
         {
             // Bananas are anywhere, and missing them costs nothing.
             var objects = beatmap.HitObjects.OfType<CatchHitObject>().Where(o => o is not BananaShower).OrderBy(o => o.StartTime).ToArray();
@@ -65,12 +65,30 @@ namespace osu.Game.Rulesets.Catch.Mods
             var inMap = again.Select(asInTheMap).ToArray();
             var nearby = objects.TakeWhile(o => o.StartTime < again[0].StartTime).Where(o => SamePart(beatmap, o.StartTime, to)).TakeLast(NEARBY).ToArray();
             int last = LastOfLeadIn(again, missed);
+            float width = Catcher.CalculateCatchWidth(beatmap.Difficulty);
+            float? lengthInMap = null;
+
+            // How far apart they are goes for the way into the missed one too.
+            if (other != null && last >= 0 && last + 1 < again.Length && again[last + 1].StartTime <= missed + 1)
+            {
+                var known = waysOf(nearby.Select(asInTheMap).Concat(inMap[..(last + 2)]).ToArray(), nearby.Concat(again[..(last + 2)]).Select(o => o.StartTime).ToArray());
+
+                // Any further takes a hyperdash, which is another thing to do. If it takes one in the map it stays as it is.
+                float longest = (float)(Catcher.BASE_DASH_SPEED * (again[last + 1].StartTime - again[last].GetEndTime() - 1000 / 60.0 / 4));
+
+                if (known[^1].length <= longest && OtherLength(known[^1], known, width / 4, other.Longer, null, longest, random) is float length)
+                {
+                    lengthInMap = known[^1].length;
+                    float way = inMap[last + 1].Start - inMap[last].End;
+                    float by = way - length * (Math.Abs(way) > 0.5f ? Math.Sign(way) : random.Next(2) == 0 ? 1 : -1);
+                    inMap = inMap.Select((n, i) => i <= last ? n with { Start = n.Start + by, End = n.End + by } : n).ToArray();
+                }
+            }
 
             if (last > 0)
                 inMap = OtherLeadIn(inMap, again.Select(o => o.StartTime).ToArray(), last, waysOf(nearby.Select(asInTheMap).ToArray(), nearby.Select(o => o.StartTime).ToArray()), random);
 
-            var places = Find(inMap, again.Select(o => o.EffectiveX).ToArray(), next == null ? null : (asInTheMap(next), next.EffectiveX),
-                Catcher.CalculateCatchWidth(beatmap.Difficulty), random);
+            var places = Find(inMap, again.Select(o => o.EffectiveX).ToArray(), next == null ? null : (asInTheMap(next), next.EffectiveX), width, random);
 
             for (int i = 0; i < again.Length; i++)
                 move(again[i], places[i].start, places[i].mirrored);
@@ -79,12 +97,17 @@ namespace osu.Game.Rulesets.Catch.Mods
             CatchBeatmapProcessor.InitialiseHyperDash(beatmap);
 
             double? sameFrom = last > 0 ? again[last].StartTime : null;
+            string? wayNow = null;
+
+            // The edge of the playfield can have been in the way.
+            if (lengthInMap is float was && Math.Abs(placeOf(again[last + 1]).Item1.X - placeOf(again[last]).Item2.X) is var isNow && Math.Abs(isNow - was) >= width / 8)
+                wayNow = FormattableString.Invariant($"{isNow:0}/{was:0}");
 
             return new NotesMoved(again[0], Way: new MovedWay(near.Select((o, i) =>
             {
                 bool turned = before[i].mirrored != mirrored.Contains(o);
                 return new MovedWay.Note(o, before[i].place, placeOf(o), v => turned ? new Vector2(-v.X, v.Y) : v);
-            }).ToArray(), sameFrom), SameFrom: sameFrom);
+            }).ToArray(), sameFrom), SameFrom: sameFrom, Other: wayNow);
 
             static (Vector2, Vector2) placeOf(CatchHitObject note)
                 => (new Vector2(note.EffectiveX, 0), new Vector2(note.NestedHitObjects.OfType<CatchHitObject>().LastOrDefault()?.EffectiveX ?? note.EffectiveX, 0));

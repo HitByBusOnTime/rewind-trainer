@@ -145,6 +145,22 @@ namespace osu.Game.Rulesets.Osu.Utils
         }
 
         /// <summary>
+        /// Makes the jump to one note longer or shorter. Everything before it is as it was to each other, and so is everything from it on.
+        /// </summary>
+        /// <param name="notes">The notes.</param>
+        /// <param name="last">The last one before the jump.</param>
+        /// <param name="length">How long the jump is to be.</param>
+        /// <param name="random">What picks where it goes, if it didn't go anywhere.</param>
+        public static Note[] WithJump(IReadOnlyList<Note> notes, int last, float length, Random random)
+        {
+            Vector2 jump = notes[last + 1].Start - notes[last].End;
+            float direction = directionOf(jump) ?? (float)(random.NextDouble() * 2 * Math.PI);
+            Vector2 by = jump - length * new Vector2(MathF.Cos(direction), MathF.Sin(direction));
+
+            return notes.Select((n, i) => i <= last ? n with { Start = n.Start + by, End = n.End + by } : n).ToArray();
+        }
+
+        /// <summary>
         /// Finds new places for notes that follow each other.
         /// </summary>
         /// <param name="notes">The notes, as the map has them.</param>

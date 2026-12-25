@@ -176,7 +176,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 24,
+                v = 25,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -284,6 +284,15 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
+        /// It went back without a miss, as the way into a note was another one than the map's, and that's the one to learn.
+        /// </summary>
+        public void BackForTheMapsWay(double from, double to, double speed)
+        {
+            tryFrom = to;
+            writeAt(from, new { t = "mapsWay", id, real = round(seconds), from = round(from), to = round(to), speed });
+        }
+
+        /// <summary>
         /// A key was pressed.
         /// </summary>
         /// <param name="key">Which one, as the ruleset counts them.</param>
@@ -382,8 +391,11 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="from">The first note that moved.</param>
         /// <param name="to">The last one.</param>
         /// <param name="sameFrom">From when on it's still the same pattern, if what leads up to that is another one now.</param>
-        public void Moved(double from, double to, double? sameFrom = null)
-            => writeAt(from, new { t = "moved", id, real = round(seconds), from = round(from), to = round(to), notes = starts.Count(s => s >= from && s <= to), sameFrom = roundOrNull(sameFrom) });
+        /// <param name="missed">The note that went wrong, if that was over and over: then the way into it can be another one than the map's.</param>
+        /// <param name="others">Whether this is one of the places that get other ways. The rest are what they're compared with.</param>
+        /// <param name="other">What the way into it is now, if it's another one (<see cref="NotesMoved.Other"/>).</param>
+        public void Moved(double from, double to, double? sameFrom = null, double? missed = null, bool? others = null, string? other = null)
+            => writeAt(from, new { t = "moved", id, real = round(seconds), from = round(from), to = round(to), notes = starts.Count(s => s >= from && s <= to), sameFrom = roundOrNull(sameFrom), missed = roundOrNull(missed), others, other });
 
         /// <summary>
         /// Something went wrong without missing a note, and the map played on (see <see cref="Slips"/>). It counts as a miss for how the notes went.

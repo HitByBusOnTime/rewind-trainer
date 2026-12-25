@@ -10,6 +10,7 @@ using NUnit.Framework;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Primitives;
 using osu.Framework.Input.Bindings;
+using osu.Framework.Logging;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps;
@@ -112,15 +113,7 @@ namespace osu.Game.Tests.Visual.Gameplay
         {
             AddStep("press on time or early", () => early = pressedEarly);
 
-            Mod rewind = mode switch
-            {
-                "osu" => new OsuModRewindOnMiss(),
-                "mania" => new ManiaModRewindOnMiss(),
-                "taiko" => new TaikoModRewindOnMiss(),
-                _ => new CatchModRewindOnMiss(),
-            };
-
-            play(mode, new[] { rewind, randomFor(mode) }, 3);
+            play(mode, new[] { rewindFor(mode), randomFor(mode) }, 3);
 
             AddUntilStep("played to the end, hitting everything where it is", () => Player.ScoreProcessor.HasCompleted.Value);
             AddAssert("rewound three times", () => layouts.Count, () => Is.EqualTo(4));
@@ -192,6 +185,52 @@ namespace osu.Game.Tests.Visual.Gameplay
         /// <summary>
         /// At a stuck spot a clean pass is a rewind too, and they move after that as well.
         /// </summary>
+        /// <summary>
+        /// "what if we change it for specific things as well like circles for the random rewind based on something to help improvement", for all game modes (2026-12-25). The second time in a row, the way
+        /// into the missed note is another one than the map's, and once that's done it goes back for the map's own.
+        /// </summary>
+        [TestCase("osu")]
+        [TestCase("mania")]
+        [TestCase("taiko")]
+        [TestCase("catch")]
+        public void TestOtherWayIntoTheMissedNote(string mode)
+        {
+            play(mode, new[] { rewindFor(mode), randomFor(mode) }, 2, true);
+            AddUntilStep("played to the end", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddAssert("went back twice for a miss", () => Player.GameplayState.Mods.OfType<ModRewind>().Single().Rewinds, () => Is.EqualTo(2));
+            AddAssert("and once more for the map's own", () => layouts.Count, () => Is.EqualTo(4));
+            AddUntilStep("all in the record", () => movedLines().Length, () => Is.EqualTo(3));
+            AddAssert("other than the map's the second time only", () => movedLines().Select(l => l["other"]?.Type == JTokenType.String), () => Is.EqualTo(new[] { false, true, false }));
+            AddAssert("known to be one of those places", () => movedLines().Select(l => (bool?)l["others"]), () => Is.EqualTo(new bool?[] { null, true, true }));
+            AddAssert("both mistakes are shown on their note", () => marks.Where(m => m.Key.when == "waiting").OrderBy(m => m.Key.rewind).Select(m => (m.Key.rewind, m.Value.off < 1)),
+                () => Is.EqualTo(new[] { (1, true), (2, true) }));
+            AddAssert("nothing shows where it was", () => seenGoingBack, () => Is.Empty);
+            AddStep("what it was", () => Logger.Log($"[other] {mode}: {string.Join(", ", movedLines().Select(l => (string?)l["other"] ?? "-"))}; ways {string.Join(", ", layouts.Select(l => wayInto(l)))}"));
+            AddAssert("so it was", () => new[] { 1, 3 }.All(i => Math.Abs(wayInto(layouts[i]) - wayInto(layouts[0])) < 1) && Math.Abs(wayInto(layouts[2]) - wayInto(layouts[0])) >= 1);
+
+            // From the note before to the missed one: how far, or whether it's the same column or colour.
+            static float wayInto(object[] layout) => (layout[missed - 1], layout[missed]) switch
+            {
+                (Vector2 a, Vector2 b) => (b - a).Length,
+                (ValueTuple<Vector2, Vector2> slider, Vector2 b) => (b - slider.Item2).Length,
+                (float a, float b) => Math.Abs(b - a),
+                var (a, b) => same(a, b) ? 0 : 1,
+            };
+        }
+
+        [Test]
+        public void TestOtherWaysAreNeverTheLastPass()
+        {
+            play("osu", new Mod[] { new OsuModRewindOverloadOnMiss(), new OsuModRewindRandom() }, 6, true);
+            AddUntilStep("missed a few times", () => layouts.Count, () => Is.GreaterThanOrEqualTo(4));
+            AddUntilStep("and then not", () => layouts.Count, () => Is.GreaterThanOrEqualTo(8));
+            AddUntilStep("played to the end", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddUntilStep("all in the record", () => movedLines().Length, () => Is.EqualTo(layouts.Count - 1));
+            AddAssert("some were other ways", () => movedLines().Count(l => l["other"]?.Type == JTokenType.String), () => Is.GreaterThanOrEqualTo(3));
+            AddAssert("never two in a row", () => movedLines().Zip(movedLines().Skip(1)).Any(p => p.First["other"]?.Type == JTokenType.String && p.Second["other"]?.Type == JTokenType.String), () => Is.False);
+            AddAssert("the last was the map's", () => movedLines()[^1]["other"]?.Type == JTokenType.String, () => Is.False);
+        }
+
         [Test]
         public void TestNotesMoveAfterACleanPass()
         {
@@ -228,6 +267,14 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddAssert("and the notes", () => notesShownWhenMoved, () => Has.Count.EqualTo(2).And.All.EqualTo(1));
         }
 
+        private static Mod rewindFor(string mode) => mode switch
+        {
+            "osu" => new OsuModRewindOnMiss(),
+            "mania" => new ManiaModRewindOnMiss(),
+            "taiko" => new TaikoModRewindOnMiss(),
+            _ => new CatchModRewindOnMiss(),
+        };
+
         private static Mod randomFor(string mode) => mode switch
         {
             "osu" => new OsuModRewindRandom(),
@@ -251,7 +298,7 @@ namespace osu.Game.Tests.Visual.Gameplay
         /// <summary>
         /// Plays a map, hitting every note where it is, but one of them wrong the first few times.
         /// </summary>
-        private void play(string mode, Mod[] mods, int misses)
+        private void play(string mode, Mod[] mods, int misses, bool otherWays = false)
         {
             AddStep($"play {mode}", () =>
             {
@@ -278,12 +325,22 @@ namespace osu.Game.Tests.Visual.Gameplay
 
                 var objects = Enumerable.Range(0, count).Select(i => noteFor(mode, i, 1000 + 500 * i)).ToList();
 
+                // The same finger is only needed again as soon as somewhere else in the map.
+                if (mode == "mania" && otherWays)
+                {
+                    objects[1] = new HoldNote { StartTime = objects[1].StartTime, Duration = 250, Column = 3 };
+                    objects[2] = new Note { StartTime = objects[2].StartTime, Column = 3 };
+                }
+
                 map = mode == "mania"
                     ? new ManiaBeatmap(new StageDefinition(7)) { HitObjects = objects.Cast<ManiaHitObject>().ToList() }
                     : new Beatmap { HitObjects = objects };
 
                 map.Difficulty = new BeatmapDifficulty { OverallDifficulty = 0, CircleSize = mode == "mania" ? 7 : 4, ApproachRate = 5, SliderMultiplier = 1 };
                 map.BeatmapInfo.Ruleset = playing.RulesetInfo;
+
+                // Half of the places get other ways into the missed note, by what map they're in.
+                map.BeatmapInfo.MD5Hash = Enumerable.Range(0, 100).Select(i => $"map {i}").First(m => ModRewindRandom.GetsOtherWays(m, 1000 + 500 * missed) == otherWays);
 
                 LoadPlayer(mods);
             });

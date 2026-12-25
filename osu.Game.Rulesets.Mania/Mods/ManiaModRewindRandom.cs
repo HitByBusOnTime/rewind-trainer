@@ -36,7 +36,7 @@ namespace osu.Game.Rulesets.Mania.Mods
         /// </summary>
         private readonly Dictionary<ManiaHitObject, int> inTheMap = new Dictionary<ManiaHitObject, int>();
 
-        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed)
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed, OtherWay? other = null)
         {
             if (beatmap is not ManiaBeatmap mania)
                 return null;
@@ -64,9 +64,30 @@ namespace osu.Game.Rulesets.Mania.Mods
 
             int[] now = again.Select(o => columns[inTheMap[o]]).ToArray();
             double? sameFrom = null;
+            string? wayNow = null;
+
+            int last = LastOfLeadIn(again, missed);
+            int core = last < 0 ? 0 : Array.FindIndex(again, o => o.StartTime > again[last].StartTime - 1);
+            int[] asInTheMap = now.ToArray();
+
+            // Whether it's for a finger that was just needed is all that can be another way to get to a note.
+            if (other != null && last >= 0 && last + 1 < again.Length && again[last + 1].StartTime <= missed + 1)
+            {
+                int[] next = Enumerable.Range(last + 1, again.Length - last - 1).Where(i => again[i].StartTime < again[last + 1].StartTime + 1).ToArray();
+                bool same = !next.Any(i => again[core..(last + 1)].Any(o => inTheMap[o] == inTheMap[again[i]]));
+
+                var rest = again.Skip(last + 1).Select((o, i) => (now[last + 1 + i], o.StartTime, o.GetEndTime())).Concat(others.Select(o => (o.Column, o.StartTime, o.GetEndTime()))).ToArray();
+
+                if (OtherFinger(mania.TotalColumns, again[core..(last + 1)].Select((o, i) => (now[core + i], o.StartTime, o.GetEndTime())).ToArray(), next.Select(i => now[i]).ToArray(), rest, closest, same,
+                        random) is int[] chord)
+                {
+                    chord.CopyTo(now, core);
+                    wayNow = same ? "same finger" : "other finger";
+                }
+            }
 
             // With the chord right before the missed one, what comes from there on is as it was.
-            if (LastOfLeadIn(again, missed) is int last && last > 0 && Array.FindIndex(again, o => o.StartTime > again[last].StartTime - 1) is int core && core > 0)
+            if (last > 0 && core > 0)
             {
                 var stay = again.Skip(core).Select((o, i) => (inTheMap[o], now[core + i], o.StartTime, o.GetEndTime()))
                                 .Concat(others.Select(o => (inTheMap.GetValueOrDefault(o, o.Column), o.Column, o.StartTime, o.GetEndTime()))).ToArray();
@@ -75,6 +96,12 @@ namespace osu.Game.Rulesets.Mania.Mods
                 {
                     leadIn.CopyTo(now, 0);
                     sameFrom = again[core].StartTime;
+                }
+                else if (wayNow != null)
+                {
+                    // What leads up to it could be in the way.
+                    now = asInTheMap;
+                    wayNow = null;
                 }
             }
 
@@ -99,7 +126,7 @@ namespace osu.Game.Rulesets.Mania.Mods
                 ruleset.Playfield.Add(note);
             }
 
-            return new NotesMoved(again[0], Lane: (time, lane) => lane >= 0 && lane < columns.Length ? LanesAt(time, columns.Length, before, held)[lane] : lane, SameFrom: sameFrom);
+            return new NotesMoved(again[0], Lane: (time, lane) => lane >= 0 && lane < columns.Length ? LanesAt(time, columns.Length, before, held)[lane] : lane, SameFrom: sameFrom, Other: wayNow);
         }
 
         /// <summary>
@@ -181,6 +208,43 @@ namespace osu.Game.Rulesets.Mania.Mods
 
                 if (cost < least)
                     (least, best) = (cost, columns);
+            }
+
+            return best;
+        }
+
+        /// <summary>
+        /// Finds other columns for the notes right before some, so that one of those is for the same finger again, or none is.
+        /// </summary>
+        /// <param name="count">How many columns there are.</param>
+        /// <param name="chord">The notes to move: their column, and from when to when they are.</param>
+        /// <param name="next">The columns of the ones right after them.</param>
+        /// <param name="others">Everything near them that stays, with the ones right after them.</param>
+        /// <param name="closest">How soon after each other two notes can be in a column. The same finger is never needed again sooner than the map does it.</param>
+        /// <param name="same">Whether it's to be the same finger.</param>
+        /// <param name="random">What picks the columns.</param>
+        /// <returns>The new column of each note, with as few of them moved as it takes. Null if there's no way.</returns>
+        public static int[]? OtherFinger(int count, (int column, double start, double end)[] chord, int[] next, (int column, double start, double end)[] others, double closest, bool same, Random random)
+        {
+            int[]? best = null;
+            int most = -1;
+
+            for (int i = 0; i < attempts; i++)
+            {
+                int[] columns = Enumerable.Range(0, count).ToArray();
+                random.Shuffle(columns);
+                columns = columns[..chord.Length];
+
+                if (columns.Any(next.Contains) != same)
+                    continue;
+
+                if (chord.Where((n, j) => others.Any(o => o.column == columns[j] && Math.Max(o.start - n.end, n.start - o.end) < Math.Max(1, closest - 1))).Any())
+                    continue;
+
+                int stay = chord.Where((n, j) => columns[j] == n.column).Count();
+
+                if (stay > most)
+                    (most, best) = (stay, columns);
             }
 
             return best;

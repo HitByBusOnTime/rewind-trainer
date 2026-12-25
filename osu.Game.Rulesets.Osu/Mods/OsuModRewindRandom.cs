@@ -37,7 +37,7 @@ namespace osu.Game.Rulesets.Osu.Mods
         /// </summary>
         private const int lead_ins = 4;
 
-        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed)
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed, OtherWay? other = null)
         {
             var objects = beatmap.HitObjects.OfType<OsuHitObject>().OrderBy(o => o.StartTime).ToArray();
             var again = Enumerable.Range(0, objects.Length).Where(i => objects[i].StartTime >= from && objects[i].StartTime <= to).ToArray();
@@ -47,6 +47,7 @@ namespace osu.Game.Rulesets.Osu.Mods
 
             bool moved = false;
             double? sameFrom = null;
+            string? wayNow = null;
 
             // With the ones next to them, as the way to the first and from the last is another one too.
             var near = objects[Math.Max(0, again[0] - 1)..Math.Min(objects.Length, again[^1] + 2)];
@@ -72,7 +73,7 @@ namespace osu.Game.Rulesets.Osu.Mods
                     first--;
 
                 moved |= move(objects[start..(end + 1)], objects[first..start], objects.Skip(end + 1).TakeWhile((_, i) => follows(end + 1 + i)).TakeWhile(o => o.StartTime - objects[end].StartTime <= o.TimePreempt), missed,
-                    ref sameFrom);
+                    other, ref sameFrom, ref wayNow);
                 start = end + 1;
             }
 
@@ -81,7 +82,7 @@ namespace osu.Game.Rulesets.Osu.Mods
                 {
                     var (was, now) = (before[i].turn, turnOf(n));
                     return new MovedWay.Note(n, before[i].place, placeOf(n), v => now.Apply(was.Undo(v)));
-                }).ToArray(), sameFrom), SameFrom: sameFrom)
+                }).ToArray(), sameFrom), SameFrom: sameFrom, Other: wayNow)
                 : null;
 
             (Vector2, Vector2) placeOf(OsuHitObject note) => (note.StackedPosition, note.StackedEndPosition);
@@ -91,7 +92,7 @@ namespace osu.Game.Rulesets.Osu.Mods
             bool follows(int index) => index < objects.Length && objects[index] is not Spinner && SamePart(beatmap, objects[index].StartTime, objects[index - 1].StartTime);
         }
 
-        private bool move(OsuHitObject[] notes, OsuHitObject[] before, IEnumerable<OsuHitObject> next, double missed, ref double? sameFrom)
+        private bool move(OsuHitObject[] notes, OsuHitObject[] before, IEnumerable<OsuHitObject> next, double missed, OtherWay? other, ref double? sameFrom, ref string? wayNow)
         {
             var inMap = notes.Select(asInTheMap).ToArray();
             var nearby = before.Select(asInTheMap).ToArray();
@@ -102,11 +103,26 @@ namespace osu.Game.Rulesets.Osu.Mods
             int last = LastOfLeadIn(notes, missed);
             RewindLayout.Place[]? places = null;
 
+            if (other != null && last >= 0 && last + 1 < notes.Length && notes[last + 1].StartTime <= missed + 1)
+            {
+                var ways = nearby.Concat(inMap[..(last + 2)]).ToArray();
+                var known = Enumerable.Range(1, ways.Length - 1).Select(i => ((ways[i].Start - ways[i - 1].End).Length, ways[i].StartTime - ways[i - 1].StartTime)).ToArray();
+
+                if (OtherLength(known[^1], known, radius / 2, other.Longer, other.OffBy * radius, float.PositiveInfinity, random) is float length)
+                {
+                    for (int i = 0; i < lead_ins && places == null; i++)
+                        places = find(RewindLayout.WithJump(RewindLayout.OtherLeadIn(inMap, last, nearby, radius, random), last, length, random));
+
+                    if (places != null)
+                        wayNow = FormattableString.Invariant($"{length:0}/{known[^1].Item1:0}");
+                }
+            }
+
             for (int i = 0; i < lead_ins && last > 0 && places == null; i++)
                 places = find(RewindLayout.OtherLeadIn(inMap, last, nearby, radius, random));
 
             if (places != null)
-                sameFrom = notes[last].StartTime;
+                sameFrom = last > 0 ? notes[last].StartTime : null;
             else
                 places = find(inMap);
 

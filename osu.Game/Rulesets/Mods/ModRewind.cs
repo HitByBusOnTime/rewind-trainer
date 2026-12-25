@@ -734,9 +734,9 @@ namespace osu.Game.Rulesets.Mods
 
             if (drawableRuleset.Mods.OfType<ModRewindRandom>().FirstOrDefault() is ModRewindRandom random)
             {
-                overlay.MoveNotes = (from, to, missed) =>
+                overlay.MoveNotes = (from, to, missed, other) =>
                 {
-                    var moved = random.Move(drawableRuleset, drawableRuleset.Beatmap, from, to, missed);
+                    var moved = random.Move(drawableRuleset, drawableRuleset.Beatmap, from, to, missed, other);
                     OnNotesMoved(drawableRuleset, moved);
                     return moved;
                 };
@@ -783,12 +783,31 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// Puts the notes from one time to another somewhere else, before they're played again (<see cref="ModRewindRandom"/>). Null if they stay where they are.
         /// </summary>
-        public Func<double, double, double, NotesMoved?>? MoveNotes { get; set; }
+        public Func<double, double, double, OtherWay?, NotesMoved?>? MoveNotes { get; set; }
 
         /// <summary>
         /// The note that went wrong last. A spot that's played again after a clean pass is still about that one.
         /// </summary>
         private double lastMissed = double.NaN;
+
+        /// <summary>
+        /// How many times in a row it went back for that note, and how far along the way to it the cursor was from it the last time, in its radii, if that's what went wrong.
+        /// </summary>
+        private int timesMissed;
+
+        private double? lastOffBy;
+
+        /// <summary>
+        /// Whether the way into that note is another one than the map's now (<see cref="OtherWay"/>). It always takes another pass with the map's own to go on.
+        /// </summary>
+        private bool otherWayNow;
+
+        private bool longerNext = Random.Shared.Next(2) == 0;
+
+        /// <summary>
+        /// Whether it goes back only for the map's own way, after a clean pass with another one.
+        /// </summary>
+        private bool backForTheMapsWay;
 
         /// <summary>
         /// The last note that was tried already, of those that are played again. What's after it is where the map has it: it's the first try at that.
@@ -1697,7 +1716,9 @@ namespace osu.Game.Rulesets.Mods
             mark = toldMore(mark, markedTime, lane);
             practiceLog?.Rewound(fromTime, missedTime, landing, speed.Value, firstTry && !forSS, stuckSpots?.HalfCleanSpeed, wasRepeating, onlyFirstNote, aim, cause, byRule, mark, forSS);
 
+            timesMissed = Math.Abs(markedTime - lastMissed) < 1 ? timesMissed + 1 : 1;
             lastMissed = markedTime;
+            lastOffBy = mark is { Slider: false, Aim: { } aimed } && aimed.Kind != AimMiss.SIDE ? Math.Abs(aimed.Along) : null;
 
             var lead = leadUpTo(markedTime, mark);
             missedBy = mark is MissMark seen ? (seen, seen.NoteTime ?? markedTime, lead) : null;
@@ -1915,6 +1936,46 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
+        /// Whether the way into a note can be another one: there has to be more of its part after it, or it would be over before it goes back for the map's own.
+        /// </summary>
+        private bool canBeOther(double note)
+        {
+            var part = drawableRuleset.Beatmap.PracticeParts.PartAt(note);
+
+            return note >= landing && drawableRuleset.Objects.Any(o => Math.Abs(o.StartTime - note) < 1)
+                                   && drawableRuleset.Objects.Any(o => o.StartTime > note + 1 && part?.Contains(o.StartTime) != false);
+        }
+
+        /// <summary>
+        /// Goes back once more after a clean pass with another way into the missed note, for the map's own. Spots that are repeated do that by themselves. Not counted as a rewind.
+        /// </summary>
+        private void goBackForTheMapsWay()
+        {
+            if (!otherWayNow || mapIsOver || stuckSpots?.Repeating == true || gameplayClock.IsPaused.Value || drawableRuleset.HasReplayLoaded.Value
+                || drawableRuleset.FrameStableClock.CurrentTime < lastMissed || playedEntries.Any(e => Math.Abs(e.HitObject.StartTime - lastMissed) < 1 && !e.AllJudged))
+                return;
+
+            fromTime = gameplayClock.CurrentTime;
+
+            if (landing >= fromTime)
+                return;
+
+            firstNote.Passed();
+            wentBack(null);
+            stuckSpots?.Landed(landing);
+            slips?.WentBack(fromTime, landing);
+            firstNote.Landed(landing);
+            Logger.Log($"[other way] {fromTime:N0} -> {landing:N0}: clean, now the map's own");
+            practiceLog?.BackForTheMapsWay(fromTime, landing, speed.Value);
+            pendingPress = null;
+            backForTheMapsWay = true;
+            rememberTried(lastMissed);
+            prepareLanding();
+            tint.Colour = clean_pass_colour;
+            beginRewind();
+        }
+
+        /// <summary>
         /// Puts what's played again somewhere else (<see cref="ModRewindRandom"/>).
         /// </summary>
         private void moveNotes()
@@ -1922,10 +1983,25 @@ namespace osu.Game.Rulesets.Mods
             // Coming back to a spot after the map, the last miss can have been anywhere. Then it's about its last note.
             double missed = lastMissed >= landing && lastMissed <= triedUntil + 1 ? lastMissed : triedUntil;
 
-            if (MoveNotes?.Invoke(landing, triedUntil, missed) is not NotesMoved moved)
+            // Only where it went wrong before in a new place, so that didn't help by itself.
+            bool? others = timesMissed >= 2 && canBeOther(missed) ? ModRewindRandom.GetsOtherWays(drawableRuleset.Beatmap, missed) : null;
+
+            // Never twice in a row, and never where the map could go on after it: what has to be learnt is the map's own.
+            OtherWay? other = others == true && !otherWayNow && stuckSpots?.NextCanBeLast != true ? new OtherWay(longerNext, lastOffBy) : null;
+            otherWayNow = false;
+
+            if (MoveNotes?.Invoke(landing, triedUntil, missed, other) is not NotesMoved moved)
                 return;
 
-            practiceLog?.Moved(moved.First.StartTime, triedUntil, moved.SameFrom);
+            otherWayNow = moved.Other != null;
+
+            if (otherWayNow)
+            {
+                longerNext = !longerNext;
+                Logger.Log($"[other way] into {missed:N0}: {moved.Other}");
+            }
+
+            practiceLog?.Moved(moved.First.StartTime, triedUntil, moved.SameFrom, others == null ? null : missed, others, moved.Other);
 
             // Notes in lanes are other ones for the game once they've moved.
             partNotes = null;
@@ -2267,7 +2343,7 @@ namespace osu.Game.Rulesets.Mods
             notesHit.RemoveAll(n => n.note.StartTime >= landing);
 
             // Said once for each spot, where it's a surprise to be.
-            reasonText.Text = jumping ? $"Back to a hard spot, {spotsToComeBackTo - stuckSpots!.LeftForLater} of {spotsToComeBackTo}" : string.Empty;
+            reasonText.Text = jumping ? $"Back to a hard spot, {spotsToComeBackTo - stuckSpots!.LeftForLater} of {spotsToComeBackTo}" : backForTheMapsWay ? "Now as the map has it" : string.Empty;
         }
 
         private void beginHold()
@@ -2294,6 +2370,10 @@ namespace osu.Game.Rulesets.Mods
                 updateSpeed();
                 reasonText.FadeTo(0.8f, 100);
             }
+            else if (backForTheMapsWay)
+                reasonText.FadeTo(0.8f, 100);
+
+            backForTheMapsWay = false;
 
             tint.FadeTo(0.08f, 200);
 
@@ -2583,6 +2663,9 @@ namespace osu.Game.Rulesets.Mods
 
             if (phase == Phase.Idle)
                 repeatStuckSpot();
+
+            if (phase == Phase.Idle)
+                goBackForTheMapsWay();
 
             if (phase == Phase.Idle)
                 comeBack();

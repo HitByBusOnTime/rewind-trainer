@@ -34,7 +34,7 @@ namespace osu.Game.Rulesets.Taiko.Mods
         /// </summary>
         private readonly Dictionary<Hit, HitType> inTheMap = new Dictionary<Hit, HitType>();
 
-        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed)
+        public override NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed, OtherWay? other = null)
         {
             var again = beatmap.HitObjects.OfType<Hit>().Where(o => o.StartTime >= from && o.StartTime <= to).OrderBy(o => o.StartTime).ToArray();
 
@@ -50,10 +50,21 @@ namespace osu.Game.Rulesets.Taiko.Mods
             int last = LastOfLeadIn(again, missed);
             var colours = Find(again.Select(h => (inTheMap[h], h.Type, h.StartTime)).ToArray(), random, last, nearby);
 
+            string? wayNow = null;
+
+            // Whether the missed one is the other colour than the one before it is all that can be another way.
+            if (other != null && last >= 0 && last + 1 < again.Length && again[last + 1].StartTime <= missed + 1)
+            {
+                for (int i = 0; i <= last; i++)
+                    colours[i] = colours[i] == HitType.Centre ? HitType.Rim : HitType.Centre;
+
+                wayNow = colours[last] == colours[last + 1] ? "same colour" : "other colour";
+            }
+
             for (int i = 0; i < again.Length; i++)
                 again[i].Type = colours[i];
 
-            return new NotesMoved(again[0], SameFrom: last > 0 ? again[last].StartTime : null);
+            return new NotesMoved(again[0], SameFrom: last > 0 ? again[last].StartTime : null, Other: wayNow);
         }
 
         /// <summary>

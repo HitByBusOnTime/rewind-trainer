@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Localisation;
 using osu.Game.Beatmaps;
@@ -23,6 +25,7 @@ namespace osu.Game.Rulesets.Mods
     /// it (<see cref="MissCauses.Moved(MissMark, NotesMoved)"/>), and the same mistake is counted on. What leads into it is another pattern each time (2026-12-25: "change the preceding pattern",
     /// "introduce different lead-in patterns", "if its partialy then make it fully"): for a day it was the same one turned another way, and a habit can start with what comes before.
     /// It's as hard as what the map has there. Getting through because it became easier teaches nothing. When the notes come stays the song's, as a press off the music would be learnt too.
+    /// Once the same note went wrong again, the way into it is another one as well at half of the places (<see cref="OtherWay"/>).
     /// </remarks>
     public abstract class ModRewindRandom : Mod, IApplicableMod
     {
@@ -51,8 +54,54 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="from">The first note to move is the first one from here on.</param>
         /// <param name="to">When the last note to move starts.</param>
         /// <param name="missed">When the note starts that went wrong. What comes before the one right before it is the lead-in.</param>
+        /// <param name="other">If the way into the missed note is to be another one than the map's. It's the map's where there's no other one.</param>
         /// <returns>Where things went, or null if nothing moved.</returns>
-        public abstract NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed);
+        public abstract NotesMoved? Move(DrawableRuleset ruleset, IBeatmap beatmap, double from, double to, double missed, OtherWay? other = null);
+
+        /// <summary>
+        /// Whether the way into a note is changed when it goes wrong over and over. Half of the places get that, by chance and the same ones in every play and every Practice map, so the player's
+        /// own record shows whether they learn more there.
+        /// </summary>
+        public static bool GetsOtherWays(IBeatmap beatmap, double time)
+        {
+            var part = beatmap.PracticeParts.PartAt(time);
+            return GetsOtherWays(part?.Map ?? beatmap.BeatmapInfo.MD5Hash, time - (part?.Shift ?? 0));
+        }
+
+        /// <param name="map">The hash of the map the note is from.</param>
+        /// <param name="time">When it starts there.</param>
+        public static bool GetsOtherWays(string map, double time)
+            => MD5.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{map}|{Math.Round(time)}")))[0] % 2 == 0;
+
+        /// <summary>
+        /// Another length for the way into the note that went wrong. Someone who stops short of it by as much as a circle gets a jump that's longer or shorter by that. If it's the timing that's off,
+        /// it's one the map has nearby at about the same rhythm, so the hand has to go by the music and not by how far it is.
+        /// </summary>
+        /// <param name="way">How long it is in the map, and how much time there is for it.</param>
+        /// <param name="nearby">The same for the ways near it.</param>
+        /// <param name="least">The least difference that's worth it.</param>
+        /// <param name="longer">Whether it should be longer. If it can't be, it's the other one.</param>
+        /// <param name="offBy">How far from the note it was along the way, if that's what went wrong.</param>
+        /// <param name="longest">The longest it can be.</param>
+        /// <param name="random">What picks it.</param>
+        /// <returns>The length, or null if there's no other one.</returns>
+        public static float? OtherLength((float length, double time) way, IReadOnlyList<(float length, double time)> nearby, float least, bool longer, double? offBy, float longest, Random random)
+        {
+            return find(longer) ?? find(!longer);
+
+            float? find(bool more)
+            {
+                // By more than half it would be another jump altogether.
+                if (offBy is double off && Math.Min(Math.Max(off, least), way.length / 2) is var by && by >= least && (!more || way.length + by <= longest))
+                    return (float)(way.length + (more ? by : -by));
+
+                float[] others = nearby.Where(w => w.time <= way.time * 1.5 && w.time >= way.time / 1.5)
+                                       .Select(w => (float)(w.length / Math.Max(1, w.time) * way.time))
+                                       .Where(l => l <= longest && (more ? l >= way.length + least : l <= way.length - least)).ToArray();
+
+                return others.Length == 0 ? null : others[random.Next(others.Length)];
+            }
+        }
 
         /// <summary>
         /// How many notes before the ones that move say how the map goes there.
@@ -126,5 +175,15 @@ namespace osu.Game.Rulesets.Mods
     /// <param name="Lane">In modes with lanes: which one now is what a lane was at a time.</param>
     /// <param name="Way">In modes with a cursor or a catcher: where it would have been.</param>
     /// <param name="SameFrom">From when on it's still the same pattern, if what leads up to that is another one: when the note right before the missed one starts.</param>
-    public record NotesMoved(HitObject First, Func<double, int, int>? Lane = null, MovedWay? Way = null, double? SameFrom = null);
+    /// <param name="Other">How the way into the missed note isn't the map's: how long it is and how long the map has it, or whether it's for the same finger or colour now. Null if it's the map's.</param>
+    public record NotesMoved(HitObject First, Func<double, int, int>? Lane = null, MovedWay? Way = null, double? SameFrom = null, string? Other = null);
+
+    /// <summary>
+    /// That the way into the missed note is to be another one than the map's (2026-12-25: "we are changing the speed of the whole thing but what if we change it for specific things as well like circles
+    /// for the random rewind based on something to help improvement", for all game modes). In the player's record half of the misses at a stuck spot were at one note, and what was pressed too early
+    /// mostly came after a slower way than the ones around it, which slowing everything makes slower still. The music can't be another one for a single note, but how far or with which finger can.
+    /// </summary>
+    /// <param name="Longer">Whether it should be longer than the map's, which takes turns: it's never only made easier. In modes with keys there's only one other way.</param>
+    /// <param name="OffBy">How far along the way the cursor was from the note, in its radii, if that's what went wrong.</param>
+    public record OtherWay(bool Longer, double? OffBy = null);
 }

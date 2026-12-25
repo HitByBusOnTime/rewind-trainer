@@ -517,6 +517,11 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
+        /// Whether the map goes on after the next pass if that's clean.
+        /// </summary>
+        public bool NextCanBeLast => Repeating && ((atFullSpeed && CleanPasses + 1 >= CleanPassesNeeded) || (ForLater == true && passes + 1 >= (ComingBack ? passes_until_easier : passes_until_left)));
+
+        /// <summary>
         /// Call as the map plays, with how far it has got. Reaching the end of the spot means a pass without a miss.
         /// </summary>
         /// <returns>Where to rewind to for the next pass, or null to play on.</returns>
