@@ -80,6 +80,55 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
+        /// "just colect data so we can find out what its going on" (2026-12-25): how the tries after the first went, in what's shared, and the presses, which stay on this computer.
+        /// </summary>
+        [Test]
+        public void TestOtherTriesAndPresses()
+        {
+            var circles = new[] { 1000.0, 1500 }.Select(t => new HitCircle { StartTime = t }).ToList();
+            var beatmap = new Beatmap<OsuHitObject> { BeatmapInfo = { Ruleset = new OsuRuleset().RulesetInfo } };
+            beatmap.HitObjects.AddRange(circles);
+
+            foreach (var h in circles)
+                h.ApplyDefaults(new ControlPointInfo(), new BeatmapDifficulty());
+
+            using var storage = new TemporaryNativeStorage("practice-again");
+            var log = new PracticeLog(storage, beatmap, new OsuRuleset(), new Mod[] { new OsuModRewindOverloadOnMiss() });
+
+            log.Pressed(0, 1000);
+            log.Tried(result(circles[0], HitResult.Great, 0), 1, false);
+            // Another key while the first one is still down.
+            log.Pressed(1, 1050);
+            log.Released(0, 1080, 1);
+            log.Released(1, 1130, 0.5);
+            log.Pressed(0, 1420);
+            log.Tried(result(circles[1], HitResult.Miss, -80), 1, false);
+
+            // Back with the key still down, then late, then right in a slower pass.
+            log.Pressed(1, 1000);
+            log.Released(0, 1450, 1);
+            log.Released(1, 1090, 1);
+            log.Tried(result(circles[0], HitResult.Great, 0), 1, false);
+            log.Tried(result(circles[1], HitResult.Miss, 90), 1, false);
+            log.Tried(result(circles[1], HitResult.Great, 10), 0.5, true);
+            log.End(true);
+
+            var notes = JObject.Parse(File.ReadAllLines(storage.GetFullPath(PracticeLog.NOTES_FILENAME)).Single());
+            Assert.That(notes["tries"]!.Count(), Is.EqualTo(2));
+            Assert.That(numbers(notes["again"]!), Is.EqualTo(new[] { new double?[] { 1000, 0, 0, 1 }, new double?[] { 1500, null, 1, 1 }, new double?[] { 1500, 20, 0, 0.5 } }));
+
+            var presses = JObject.Parse(File.ReadAllLines(storage.GetFullPath(PracticeLog.PRESSES_FILENAME)).Single());
+            Assert.That((string?)presses["id"], Is.EqualTo((string?)notes["id"]));
+            Assert.That(numbers(presses["presses"]!), Is.EqualTo(new[] { new double?[] { 1000, 0, 80 }, new double?[] { 1050, 1, 160 }, new double?[] { 1420, 0, null }, new double?[] { 1000, 1, 90 } }));
+
+            // Nobody agreed to share those.
+            Assert.That(notes.ContainsKey("presses"), Is.False);
+            Assert.That(File.ReadAllText(storage.GetFullPath(PracticeLog.FILENAME)), Does.Not.Contain("\"presses\""));
+
+            static double?[][] numbers(JToken list) => list.Select(l => l.Select(v => (double?)v).ToArray()).ToArray();
+        }
+
+        /// <summary>
         /// "add the habit finder to claudeflare data colection as well" (2026-12-25): what kind of place it was has to be in what's shared, as the map isn't.
         /// </summary>
         [Test]

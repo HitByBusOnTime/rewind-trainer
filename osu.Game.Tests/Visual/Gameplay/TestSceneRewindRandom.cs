@@ -106,6 +106,16 @@ namespace osu.Game.Tests.Visual.Gameplay
             AddUntilStep("played to the end, hitting everything where it is", () => Player.ScoreProcessor.HasCompleted.Value);
             AddAssert("rewound three times", () => layouts.Count, () => Is.EqualTo(4));
 
+            // "just colect data so we can find out what its going on" (2026-12-25).
+            AddUntilStep("tries after a rewind are in the record", () => lastLine(PracticeLog.NOTES_FILENAME, "notes")?["again"]?.Count() ?? 0, () => Is.GreaterThan(3));
+
+            if (mode != "catch")
+            {
+                AddUntilStep("and the presses, going back three times", () => pressTimes().Zip(pressTimes().Skip(1)).Count(p => p.Second < p.First - 100), () => Is.EqualTo(3));
+                // The test's player lets go 30 ms after a note, or as much later as a frame takes, and before the next one.
+                AddAssert("held for a while", () => lastLine(PracticeLog.PRESSES_FILENAME, "presses")!["presses"]!.Max(p => (double?)p[2]), () => Is.InRange(20d, 500d));
+            }
+
             AddAssert("somewhere else each time", () => Enumerable.Range(1, layouts.Count - 1).Select(i => layouts[i].Zip(layouts[i - 1]).Count(p => !same(p.First, p.Second))), () => Is.All.GreaterThanOrEqualTo(2));
             AddAssert("the missed one too", () => layouts.Select(l => l[missed]).Distinct().Count(), () => Is.GreaterThanOrEqualTo(2));
             AddAssert("notes not reached yet stay", () => layouts.SelectMany(l => l.Skip(missed + 1).Zip(layouts[0].Skip(missed + 1))).All(p => same(p.First, p.Second)));
@@ -401,6 +411,34 @@ namespace osu.Game.Tests.Visual.Gameplay
             => (Key)bindings.First(b => EqualityComparer<T>.Default.Equals(b.GetAction<T>(), action)).KeyCombination.Keys.First();
 
         private static bool same(object a, object b) => EqualityComparer<object>.Default.Equals(a, b);
+
+        private double[] pressTimes() => lastLine(PracticeLog.PRESSES_FILENAME, "presses")?["presses"]!.Select(p => (double)p[0]!).ToArray() ?? Array.Empty<double>();
+
+        /// <summary>
+        /// The line of one of the other files about the play that was started last.
+        /// </summary>
+        private JObject? lastLine(string file, string type)
+        {
+            try
+            {
+                string? id = readLines(PracticeLog.FILENAME).LastOrDefault(l => (string?)l["t"] == "play")?["id"]?.ToString();
+                return readLines(file).LastOrDefault(l => (string?)l["t"] == type && (string?)l["id"] == id);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+
+        private List<JObject> readLines(string file)
+        {
+            if (!LocalStorage.Exists(file))
+                return new List<JObject>();
+
+            using (var stream = LocalStorage.GetStream(file, FileAccess.Read, FileMode.Open))
+            using (var reader = new StreamReader(stream))
+                return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(JObject.Parse).ToList();
+        }
 
         private JObject[] movedLines()
         {

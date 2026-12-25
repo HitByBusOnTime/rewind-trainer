@@ -44,6 +44,12 @@ namespace osu.Game.Rulesets.Mods
         public const string LEAD_FILENAME = "practice-lead.jsonl";
 
         /// <summary>
+        /// Every press of every play: when, with which key, and how long it was held. A habit can be in the finger and not in the note, and sliders that are tapped like circles are only seen where
+        /// they're missed (2026-12-25: "the habit finder should be in the game", "just colect data so we can find out what its going on"). It stays on this computer, like <see cref="LEAD_FILENAME"/>.
+        /// </summary>
+        public const string PRESSES_FILENAME = "practice-presses.jsonl";
+
+        /// <summary>
         /// Lines still to be written. Something else reading the file can refuse a write, which then waits for the next one.
         /// </summary>
         private readonly List<string> unwritten = new List<string>();
@@ -126,6 +132,19 @@ namespace osu.Game.Rulesets.Mods
         private readonly List<int[]?> firstTryPlaces = new List<int[]?>();
 
         /// <summary>
+        /// Every other try, in the order they came: the same as for the first ones, without a cause. Only those that failed again had a line of their own, so whether it went wrong the same way each time
+        /// or was right at once couldn't be told.
+        /// </summary>
+        private readonly List<double?[]> triedAgain = new List<double?[]>();
+
+        /// <summary>
+        /// Each press: when in the song, which key, and how long it was held in real milliseconds. That's null if it isn't known, as when it went back in between.
+        /// </summary>
+        private readonly List<double?[]> presses = new List<double?[]>();
+
+        private readonly Dictionary<int, (int index, double time)> down = new Dictionary<int, (int index, double time)>();
+
+        /// <summary>
         /// The slider each of its parts is on.
         /// </summary>
         private readonly Dictionary<HitObject, HitObject> partOf = new Dictionary<HitObject, HitObject>();
@@ -157,7 +176,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 23,
+                v = 24,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -216,7 +235,18 @@ namespace osu.Game.Rulesets.Mods
 
             furthest = Math.Max(furthest, hitObject.StartTime);
 
-            if (!tried.Add(hitObject))
+            bool first = tried.Add(hitObject);
+
+            if ((!first || repeating) && result.Judgement.MaxResult.IsBasic())
+            {
+                triedAgain.Add(new[]
+                {
+                    round(hitObject.StartTime), HitEventExtensions.AffectsUnstableRate(hitObject, result.Type) ? round(result.TimeOffset / speed) : (double?)null,
+                    !result.IsHit || ModRewind.MissesTheBest(beatmap, result) ? 1 : 0, Math.Round(speed, 4),
+                });
+            }
+
+            if (!first)
                 return false;
 
             // What's first tried while a spot is slowed down is too easy to say anything.
@@ -251,6 +281,33 @@ namespace osu.Game.Rulesets.Mods
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// A key was pressed.
+        /// </summary>
+        /// <param name="key">Which one, as the ruleset counts them.</param>
+        /// <param name="time">When, in the song's time. A press from before the last one was after going back.</param>
+        public void Pressed(int key, double time)
+        {
+            if (ended)
+                return;
+
+            // What was held on the way back wasn't held for as long as the song says.
+            if (presses.Count > 0 && time < presses[^1][0] - 1)
+                down.Clear();
+
+            down[key] = (presses.Count, time);
+            presses.Add(new double?[] { Math.Round(time), key, null });
+        }
+
+        /// <param name="key">Which key was let go of.</param>
+        /// <param name="time">When, in the song's time.</param>
+        /// <param name="speed">The speed it's played at.</param>
+        public void Released(int key, double time, double speed)
+        {
+            if (down.Remove(key, out var press) && time >= press.time)
+                presses[press.index][2] = Math.Round((time - press.time) / speed);
         }
 
         /// <summary>
@@ -488,7 +545,11 @@ namespace osu.Game.Rulesets.Mods
                 radius = rulesetName == "osu" ? Math.Round(54.4 - 4.48 * beatmap.Difficulty.CircleSize, 1) : (double?)null,
                 keys = beatmap.HitObjects.Any(h => h is IHasColumn) ? beatmap.HitObjects.OfType<IHasColumn>().Max(h => h.Column) + 1 : (int?)null,
                 off = firstTryOffs.Count == 0 ? null : firstTryOffs,
+                again = triedAgain.Count == 0 ? null : triedAgain,
             }, NOTES_FILENAME);
+
+            if (presses.Count > 0)
+                write(new { t = "presses", id, ruleset = rulesetName, presses }, PRESSES_FILENAME);
         }
 
         /// <summary>

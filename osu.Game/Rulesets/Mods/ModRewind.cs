@@ -2263,6 +2263,9 @@ namespace osu.Game.Rulesets.Mods
         // the next real hit instead. Presses while paused, and ones the ruleset says the game is waiting for, go through.
         public bool OnPressed(KeyBindingPressEvent<TAction> e)
         {
+            if (phase != Phase.Rewinding && !gameplayClock.IsPaused.Value && !drawableRuleset.HasReplayLoaded.Value)
+                practiceLog?.Pressed(Convert.ToInt32(e.Action), drawableRuleset.FrameStableClock.CurrentTime);
+
             // Without lanes another key may be the one that's meant.
             if (laneOfAction(e.Action) == null)
                 waitingKeys.Clear();
@@ -2345,6 +2348,8 @@ namespace osu.Game.Rulesets.Mods
 
         public void OnReleased(KeyBindingReleaseEvent<TAction> e)
         {
+            practiceLog?.Released(Convert.ToInt32(e.Action), drawableRuleset.FrameStableClock.CurrentTime, speed.Value);
+
             // Let go of just before the note, when it could be hit already. Another try at a long note is better than one that ends before it starts.
             if (waitingKeys.Remove(e.Action, out var waiting) && laneOfAction(e.Action) != null && waiting.note.GetEndTime() <= waiting.note.StartTime
                 && phase == Phase.Idle && !gameplayClock.IsPaused.Value
