@@ -37,7 +37,10 @@ namespace osu.Game.Rulesets.Osu.Mods
             base.ApplyToBeatmap(beatmap);
 
             foreach (var obj in beatmap.HitObjects.OfType<OsuHitObject>())
-                applyFadeInAdjustment(obj);
+            {
+                if (IsFor?.Invoke(obj) != false)
+                    applyFadeInAdjustment(obj);
+            }
 
             static void applyFadeInAdjustment(OsuHitObject osuObject)
             {

@@ -154,7 +154,14 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private readonly List<double[]> firstTryOffs = new List<double[]>();
 
-        public PracticeLog(Storage storage, IBeatmap beatmap, Ruleset ruleset, IEnumerable<Mod> mods, bool speedsUp = false, int? notesBetweenMisses = null)
+        /// <param name="storage">Where the record is.</param>
+        /// <param name="beatmap">The map that's played.</param>
+        /// <param name="ruleset">The ruleset it's played in.</param>
+        /// <param name="mods">The mods it's played with.</param>
+        /// <param name="speedsUp">Whether easy parts speed up.</param>
+        /// <param name="notesBetweenMisses">How many notes there should be between misses.</param>
+        /// <param name="hidesParts">Whether the parts that are for it are really played with Hidden (<see cref="HiddenParts"/>).</param>
+        public PracticeLog(Storage storage, IBeatmap beatmap, Ruleset ruleset, IEnumerable<Mod> mods, bool speedsUp = false, int? notesBetweenMisses = null, bool hidesParts = false)
         {
             this.storage = storage;
             this.beatmap = beatmap;
@@ -176,7 +183,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 26,
+                v = 27,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -194,7 +201,7 @@ namespace osu.Game.Rulesets.Mods
                 // How many notes there should be between misses.
                 between = notesBetweenMisses,
                 // Where each part of a map made of other maps comes from, so what happens counts there too.
-                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, sliders = p.Sliders ? true : (bool?)null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
+                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, sliders = p.Sliders ? true : (bool?)null, leaving = p.Leaving ? true : (bool?)null, hidden = hidesParts ? p.Hidden : null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
             });
         }
 

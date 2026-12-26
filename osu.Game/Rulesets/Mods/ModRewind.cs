@@ -30,6 +30,7 @@ using osu.Game.Graphics.Sprites;
 using osu.Game.Online.API;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.Objects.Drawables;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.UI;
 using osu.Game.Scoring;
@@ -584,7 +585,7 @@ namespace osu.Game.Rulesets.Mods
     /// <summary>
     /// The rewind for one ruleset: its objects, and the gameplay keys to ignore while a rewind is happening.
     /// </summary>
-    public abstract class ModRewind<TObject, TAction> : ModRewind, IApplicableToDrawableRuleset<TObject>
+    public abstract class ModRewind<TObject, TAction> : ModRewind, IApplicableToDrawableRuleset<TObject>, IApplicableToDrawableHitObject
         where TObject : HitObject
         where TAction : struct
     {
@@ -700,9 +701,17 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         protected DrawableRuleset<TObject>? AppliedRuleset { get; private set; }
 
+        /// <summary>
+        /// Plays the parts of a Practice map that are for it with the mod Hidden. Null if there are none.
+        /// </summary>
+        private HiddenParts? hiddenParts;
+
+        public void ApplyToDrawableHitObject(DrawableHitObject drawable) => hiddenParts?.ApplyTo(drawable);
+
         public void ApplyToDrawableRuleset(DrawableRuleset<TObject> drawableRuleset)
         {
             AppliedRuleset = drawableRuleset;
+            hiddenParts = HiddenParts.For(drawableRuleset);
             ForgetRunUps();
 
             var stuckSpots = SlowsDownWhenStuck
@@ -736,6 +745,11 @@ namespace osu.Game.Rulesets.Mods
             overlay.EarliestStart = time => EarliestStart?.Invoke(time) ?? double.NegativeInfinity;
             overlay.PartEnding = end => PartEnding?.Invoke(end);
             overlay.PartOver = () => PartOver?.Invoke();
+            overlay.HidesParts = hiddenParts != null;
+            overlay.StartsAgainAt = hitObject => hiddenParts?.StartsAgainAt(hitObject);
+
+            if (hiddenParts != null)
+                drawableRuleset.Overlays.Add(hiddenParts);
 
             if (drawableRuleset.Mods.OfType<ModRewindRandom>().FirstOrDefault() is ModRewindRandom random)
             {
@@ -754,11 +768,14 @@ namespace osu.Game.Rulesets.Mods
 
             // Where one map switches between game modes, it's said with the mode's name.
             if (NeedsFoundations && MayLeaveSpots && drawableRuleset.Beatmap.PracticeParts.Any(p => p.Foundation))
-                drawableRuleset.Overlays.Add(new FoundationSign(drawableRuleset.Beatmap, time => overlay.IsDoneUntil(time)));
+                drawableRuleset.Overlays.Add(new FoundationSign(drawableRuleset.Beatmap, hiddenParts != null, time => overlay.IsDoneUntil(time)));
 
-            // With the mods that want an SS everywhere, that's what every hit has to be anyway.
-            if (Acronym is not ("RS" or "OS") && drawableRuleset.Beatmap.PracticeParts.Any(p => p.Accuracy != null))
-                drawableRuleset.Overlays.Add(new AccuracySign(drawableRuleset.Beatmap, time => overlay.IsDoneUntil(time)));
+            // With the mods that want an SS everywhere, that's what every hit has to be anyway. Where an SS is asked for, that sign says it all.
+            var says = drawableRuleset.Beatmap.PracticeParts.Where(p => !p.Foundation || !NeedsFoundations)
+                                      .Select(p => (part: p, text: PartSign.TextFor(p, hiddenParts != null, Acronym is not ("RS" or "OS")))).ToList();
+
+            if (says.Any(s => s.text != null))
+                drawableRuleset.Overlays.Add(new PartSign(drawableRuleset.Beatmap, says, time => overlay.IsDoneUntil(time)));
 
             drawableRuleset.NewResult += overlay.OnNewResult;
             drawableRuleset.RevertResult += overlay.OnRevertResult;
@@ -787,6 +804,16 @@ namespace osu.Game.Rulesets.Mods
         public Action PartOver { get; set; } = () => { };
 
         /// <summary>
+        /// Whether some parts are played with Hidden (<see cref="Mods.HiddenParts"/>).
+        /// </summary>
+        public bool HidesParts { get; set; }
+
+        /// <summary>
+        /// Called with the first note there is after a rewind, before anything is played again.
+        /// </summary>
+        public Action<HitObject?> StartsAgainAt { get; set; } = _ => { };
+
+        /// <summary>
         /// Puts the notes from one time to another somewhere else, before they're played again (<see cref="ModRewindRandom"/>). Null if they stay where they are.
         /// </summary>
         public Func<double, double, double, OtherWay?, NotesMoved?>? MoveNotes { get; set; }
@@ -809,11 +836,6 @@ namespace osu.Game.Rulesets.Mods
         private bool otherWayNow;
 
         private bool longerNext = Random.Shared.Next(2) == 0;
-
-        /// <summary>
-        /// Whether it goes back only for the map's own way, after a clean pass with another one.
-        /// </summary>
-        private bool backForTheMapsWay;
 
         /// <summary>
         /// The last note that was tried already, of those that are played again. What's after it is where the map has it: it's the first try at that.
@@ -1599,7 +1621,7 @@ namespace osu.Game.Rulesets.Mods
             {
                 if (practiceLog == null)
                 {
-                    practiceLog = new PracticeLog(storage, drawableRuleset.Beatmap, drawableRuleset.Ruleset, drawableRuleset.Mods, mapSpeed != null, between) { Hold = pause?.Length, NeedsSS = stuckSpots != null };
+                    practiceLog = new PracticeLog(storage, drawableRuleset.Beatmap, drawableRuleset.Ruleset, drawableRuleset.Mods, mapSpeed != null, between, HidesParts) { Hold = pause?.Length, NeedsSS = stuckSpots != null };
 
                     // The map may have started faster or slower than normal.
                     if (speed.Value != 1)
@@ -2077,6 +2099,7 @@ namespace osu.Game.Rulesets.Mods
 
         /// <summary>
         /// Goes back once more after a clean pass with another way into the missed note, for the map's own. Spots that are repeated do that by themselves. Not counted as a rewind.
+        /// It doesn't say so any more (2026-12-26: "make the text now as the map has it to be removed").
         /// </summary>
         private void goBackForTheMapsWay()
         {
@@ -2097,7 +2120,6 @@ namespace osu.Game.Rulesets.Mods
             Logger.Log($"[other way] {fromTime:N0} -> {landing:N0}: clean, now the map's own");
             practiceLog?.BackForTheMapsWay(fromTime, landing, speed.Value);
             pendingPress = null;
-            backForTheMapsWay = true;
             rememberTried(lastMissed);
             prepareLanding();
             tint.Colour = clean_pass_colour;
@@ -2188,6 +2210,7 @@ namespace osu.Game.Rulesets.Mods
         private void prepareLanding()
         {
             firstObject = drawableRuleset.Objects.Where(o => o.StartTime >= landing).MinBy(o => o.StartTime);
+            StartsAgainAt(firstObject);
             double earliest = firstObject == null ? double.NegativeInfinity : Math.Min(Math.Max(EarliestStart(firstObject.StartTime), startOfMusic(firstObject.StartTime)), firstObject.StartTime);
             landing = Math.Max(landing, earliest);
             toTime = landing;
@@ -2483,7 +2506,7 @@ namespace osu.Game.Rulesets.Mods
             notesHit.RemoveAll(n => n.note.StartTime >= landing);
 
             // Said once for each spot, where it's a surprise to be.
-            reasonText.Text = jumping ? $"Back to a hard spot, {spotsToComeBackTo - stuckSpots!.LeftForLater} of {spotsToComeBackTo}" : backForTheMapsWay ? "Now as the map has it" : string.Empty;
+            reasonText.Text = jumping ? $"Back to a hard spot, {spotsToComeBackTo - stuckSpots!.LeftForLater} of {spotsToComeBackTo}" : string.Empty;
         }
 
         private void beginHold()
@@ -2510,10 +2533,6 @@ namespace osu.Game.Rulesets.Mods
                 updateSpeed();
                 reasonText.FadeTo(0.8f, 100);
             }
-            else if (backForTheMapsWay)
-                reasonText.FadeTo(0.8f, 100);
-
-            backForTheMapsWay = false;
 
             tint.FadeTo(0.08f, 200);
 

@@ -84,9 +84,11 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="Jumps">If its jumps were made faster, to the speed the player's hand is late at: that, in radii per second (<see cref="Beatmaps.PracticePart.Jumps"/>).</param>
         /// <param name="Foundation">Whether it's an easy part that others are built on (<see cref="Foundations"/>).</param>
         /// <param name="Sliders">Whether it's chosen for sliders with the next note right after them (<see cref="SliderPart"/>).</param>
+        /// <param name="Hidden">Whether it's played with the mod Hidden (<see cref="Beatmaps.PracticePart.Hidden"/>).</param>
+        /// <param name="Leaving">Whether it's chosen for jumps the player's hand leaves too late for (<see cref="LeavingPart"/>).</param>
         public record Spot(string Map, double Start, double End, DateTime LastTried, int Tries = 0, int Passed = 0, string? Chosen = null, RandomPlacement? Random = null,
                            DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0, bool NewLayout = false,
-                           double? Jumps = null, bool Foundation = false, double? Accuracy = null, bool Sliders = false);
+                           double? Jumps = null, bool Foundation = false, double? Accuracy = null, bool Sliders = false, bool? Hidden = null, bool Leaving = false);
 
         /// <param name="Raw">The map as it was made.</param>
         /// <param name="Playable">The map as it's played in the ruleset, without mods.</param>
@@ -1469,14 +1471,68 @@ namespace osu.Game.Rulesets.Mods
         /// <returns>The part, and how many the player is expected to let go of. Null if there are none like that.</returns>
         public (Spot spot, double letGo)? SliderPart(string hash, int notes, HurriedSliders sliders, Func<Spot, bool>? fits = null)
         {
-            if (UsualEffort is not double usualEffort || open(hash) is not Map map || map.Starts.Length < notes)
+            if (UsualEffort == null || open(hash) is not Map map)
                 return null;
 
             double[] starts = map.Starts;
             var ends = map.Playable.HitObjects.Where(o => o is IHasPath).GroupBy(o => o.StartTime).ToDictionary(g => g.Key, g => g.Max(o => o.GetEndTime()));
             double[] chances = starts.Select((t, i) => i + 1 < starts.Length && ends.TryGetValue(t, out double end) ? sliders.ChanceAt(hash, t, starts[i + 1] - end) : 0).ToArray();
 
-            if (chances.All(c => c == 0))
+            return partWithMost(hash, map, notes, chances, spot => spot with { Sliders = true }, spot => !sliders.HeldOnReturn(hash, spot.Start, spot.End) && fits?.Invoke(spot) != false);
+        }
+
+        /// <summary>
+        /// At what jumps the player's hand leaves too late, to know whether and where they need practice at that.
+        /// </summary>
+        /// <param name="notes">The lines of <see cref="PracticeLog.NOTES_FILENAME"/> (see <see cref="NotesOf"/>).</param>
+        public LateLeaving Leaving(IEnumerable<string> notes) => LateLeaving.Of(plays, notes, jumpsIn);
+
+        /// <summary>
+        /// The part of a map with the most jumps the player is likely to leave too late for, about as hard as what they play, so it's no slower and no easier than other parts. Not where they hit all of
+        /// them at the first try when they came back to it. Only jumps that are another one than the one before count: the same one many times in a row teaches that one, and the habit is in all kinds.
+        /// </summary>
+        /// <param name="hash">The hash of the map.</param>
+        /// <param name="notes">How many notes it should have.</param>
+        /// <param name="leaving">At what jumps they leave too late.</param>
+        /// <param name="fits">Whether a part can be used.</param>
+        /// <returns>The part, and how many the player is expected to leave too late for. Null if there are none like that.</returns>
+        public (Spot spot, double late)? LeavingPart(string hash, int notes, LateLeaving leaving, Func<Spot, bool>? fits = null)
+        {
+            if (UsualEffort == null || open(hash) is not Map map || jumpsIn(hash) is not { } jumps)
+                return null;
+
+            LateLeaving.Jump? before = null;
+
+            double[] chances = map.Starts.Select(t =>
+            {
+                LateLeaving.Jump? jump = jumps.TryGetValue(Math.Round(t), out var here) ? here : null;
+                double chance = jump is not LateLeaving.Jump one || before?.IsLike(one) == true ? 0 : leaving.ChanceAt(one);
+                before = jump;
+                return chance;
+            }).ToArray();
+
+            return partWithMost(hash, map, notes, chances, spot => spot with { Leaving = true }, spot => !leaving.HitOnReturn(hash, spot.Start, spot.End) && fits?.Invoke(spot) != false);
+        }
+
+        private readonly Dictionary<string, IReadOnlyDictionary<double, LateLeaving.Jump>?> jumpsKnown = new Dictionary<string, IReadOnlyDictionary<double, LateLeaving.Jump>?>();
+
+        private IReadOnlyDictionary<double, LateLeaving.Jump>? jumpsIn(string hash)
+            => jumpsKnown.TryGetValue(hash, out var known) ? known : jumpsKnown[hash] = open(hash) is Map map ? LateLeaving.JumpsOf(map.Playable) : null;
+
+        /// <summary>
+        /// The part of a map, about as hard as what the player plays, where the most of something is expected.
+        /// </summary>
+        /// <param name="hash">The hash of the map.</param>
+        /// <param name="map">The map.</param>
+        /// <param name="notes">How many notes it should have.</param>
+        /// <param name="chances">How likely that is at each note.</param>
+        /// <param name="chosenFor">Says in the part what it's chosen for.</param>
+        /// <param name="fits">Whether a part can be used.</param>
+        private (Spot spot, double expected)? partWithMost(string hash, Map map, int notes, double[] chances, Func<Spot, Spot> chosenFor, Func<Spot, bool> fits)
+        {
+            double[] starts = map.Starts;
+
+            if (UsualEffort is not double usualEffort || starts.Length < notes || chances.All(c => c == 0))
                 return null;
 
             var shapes = ShapeCatalog.Of(map.Playable, rulesetId);
@@ -1484,22 +1540,22 @@ namespace osu.Game.Rulesets.Mods
             if (expectedAt(hash, map, shapes, false) is not var (efforts, _))
                 return null;
 
-            (Spot spot, double letGo)? best = null;
+            (Spot spot, double expected)? best = null;
 
             for (int first = 0; first + notes <= starts.Length; first++)
             {
                 var range = Enumerable.Range(first, notes);
-                double letGo = range.Sum(i => chances[i]);
+                double sum = range.Sum(i => chances[i]);
 
-                if (letGo <= (best?.letGo ?? 0) || range.Skip(1).Any(i => starts[i] - starts[i - 1] > same_spot * 2) || Math.Abs(range.Average(i => efforts[i]) - usualEffort) > as_hard)
+                if (sum <= (best?.expected ?? 0) || range.Skip(1).Any(i => starts[i] - starts[i - 1] > same_spot * 2) || Math.Abs(range.Average(i => efforts[i]) - usualEffort) > as_hard)
                     continue;
 
                 double at = starts[range.MaxBy(i => chances[i])];
                 string chosen = shapes.TryGetValue(at, out int[]? shape) ? ShapeCatalog.CodeOf(rulesetId, shape).ToString(CultureInfo.InvariantCulture) : string.Empty;
-                var spot = new Spot(hash, starts[first], starts[first + notes - 1], default, Chosen: chosen, Sliders: true);
+                var spot = chosenFor(new Spot(hash, starts[first], starts[first + notes - 1], default, Chosen: chosen));
 
-                if (!sliders.HeldOnReturn(hash, spot.Start, spot.End) && fits?.Invoke(spot) != false)
-                    best = (spot, letGo);
+                if (fits(spot))
+                    best = (spot, sum);
             }
 
             return best;
@@ -1786,6 +1842,7 @@ namespace osu.Game.Rulesets.Mods
                 : notes.Select(PracticeHistory.Parse).SelectMany(l => l?["off"] as JArray ?? new JArray()).OfType<JArray>().Where(o => o.Count > 1).Select(o => (double?)o[1]).OfType<double>().TakeLast(offsets_recent);
 
             var predictions = new List<(double predicted, bool missed)>();
+            var hidden = new List<(double predicted, bool missed)>();
 
             foreach (var (start, _) in plays)
             {
@@ -1801,11 +1858,12 @@ namespace osu.Game.Rulesets.Mods
                     var here = played.Where(t => t.Time >= at - 1 && t.Time <= end + 1).ToList();
 
                     if (here.Any(t => t.Time >= end - 1))
-                        predictions.Add((predicted, here.Any(t => t.Missed && t.Offset == null)));
+                        ((bool?)part["hidden"] == true ? hidden : predictions).Add((predicted, here.Any(t => t.Missed && t.Offset == null)));
                 }
             }
 
-            return new PracticeAccuracy(offs, latest.Count == 0 ? 0 : latest.Count(t => t.Missed && t.Offset == null) / (double)latest.Count, predictions.TakeLast(parts_recent).ToList(), notes_between_misses);
+            return new PracticeAccuracy(offs, latest.Count == 0 ? 0 : latest.Count(t => t.Missed && t.Offset == null) / (double)latest.Count, predictions.TakeLast(parts_recent).ToList(), notes_between_misses,
+                hidden.TakeLast(parts_recent).ToList());
         }
 
         /// <summary>
@@ -1827,19 +1885,64 @@ namespace osu.Game.Rulesets.Mods
             var map = new Map(playable, playable);
             int[] notes = Enumerable.Range(0, map.Starts.Length).Where(i => map.Starts[i] >= spot.Start - 1 && map.Starts[i] <= spot.End + 1).ToArray();
             double? predicted = spot.Timing ? null : spot.Predicted ?? 1 - (spot.Passed + 1d) / (spot.Tries + 2);
+            bool hidden = spot.Hidden == true;
 
             // The whole plate.
             if (rulesetId == 2)
-                return accuracy.Level(predicted, notes.Length, 1);
+                return accuracy.Level(predicted, notes.Length, 1, hidden: hidden);
 
             var all = windowsOf(map);
             var windows = notes.Select(i => all[i]).OfType<HitWindows>().ToList();
 
             return windows.Count == 0 ? null : accuracy.Level(predicted, windows.Count, windows.Min(w => windowOf(w, HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect)),
-                windows.Max(w => windowOf(w, HitResult.Perfect, HitResult.Great)));
+                windows.Max(w => windowOf(w, HitResult.Perfect, HitResult.Great)), hidden);
 
             static double windowOf(HitWindows windows, params HitResult[] firstOf)
                 => firstOf.Where(windows.IsHitResultAllowed).Select(windows.WindowFor).DefaultIfEmpty(0).First();
+        }
+
+        /// <summary>
+        /// Where the player presses late with time enough, and where parts were played with the mod Hidden, to know which ones it's for.
+        /// </summary>
+        /// <param name="notes">The lines of <see cref="PracticeLog.NOTES_FILENAME"/> (see <see cref="NotesOf"/>).</param>
+        public HiddenSigns HiddenSignsOf(IReadOnlyCollection<string> notes)
+            => HiddenSigns.Of(plays.Select(p => p.start).ToList(), triesById(notes).ToDictionary(t => t.Key, t => (IReadOnlyList<(double, double?)>)t.Value.Select(n => (n.Time, n.Offset / n.Speed)).ToList()));
+
+        /// <summary>
+        /// Whether a part is played with the mod Hidden (<see cref="PracticePart.Hidden"/>).
+        /// </summary>
+        /// <param name="signs">What tells (<see cref="HiddenSignsOf"/>).</param>
+        /// <param name="spot">The part.</param>
+        /// <param name="today">The day it is (<see cref="PracticeHistory.DayOf"/>).</param>
+        public bool? HiddenIn(HiddenSigns signs, Spot spot, DateTime? today = null)
+        {
+            // Those are faster than what was played there.
+            if (spot.Jumps != null)
+                return null;
+
+            return signs.For(spot, signs.IsLateAt(spot.Map, time => time >= spot.Start - 1 && time <= spot.End + 1 && isEasier(spot.Map, time)), today ?? PracticeHistory.DayOf(DateTime.UtcNow));
+        }
+
+        private readonly Dictionary<string, HashSet<double>> easier = new Dictionary<string, HashSet<double>>();
+
+        /// <summary>
+        /// Whether a note is among the easier half of its map: there the player has time enough.
+        /// </summary>
+        private bool isEasier(string hash, double time)
+        {
+            if (!easier.TryGetValue(hash, out var notes))
+            {
+                easier[hash] = notes = new HashSet<double>();
+
+                if (open(hash) is Map map && map.Starts.Length > 0)
+                {
+                    double[] demands = new MeasuredMapSpeed(map.Playable.HitObjects, notes_between_misses, effortOf: effortOf).Demands.ToArray();
+                    double middle = demands.Order().ElementAtOrDefault(demands.Length / 2);
+                    notes.UnionWith(map.Starts.Where((_, i) => i < demands.Length && demands[i] <= middle).Select(s => Math.Round(s)));
+                }
+            }
+
+            return notes.Contains(Math.Round(time));
         }
 
         /// <summary>

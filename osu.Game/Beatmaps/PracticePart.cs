@@ -37,9 +37,12 @@ namespace osu.Game.Beatmaps
     /// <param name="Accuracy">How accurate the player has to be in it: the share of the hit windows that counts as a miss there, from the outside in (2026-12-24,
     /// <see cref="Rulesets.Mods.PracticeAccuracy"/>). Null if any hit will do.</param>
     /// <param name="Sliders">Whether it was chosen for sliders with the next note right after them, as the player lets go of those too early (2026-12-26, <see cref="Rulesets.Mods.HurriedSliders"/>).</param>
+    /// <param name="Leaving">Whether it was chosen for jumps the player's hand leaves the circle before too late for (osu!, 2026-12-26, <see cref="Rulesets.Mods.LateLeaving"/>).</param>
+    /// <param name="Hidden">Whether it's played with the mod Hidden, as there's a sign that seeing its notes all the way keeps the player from learning them (2026-12-26,
+    /// <see cref="Rulesets.Mods.HiddenSigns"/>). False where there's one too, but it's what those are compared with or it's time to see what was learnt. Null where there's none.</param>
     public record PracticePart(string Map, double Start, double End, double At, BeatmapDifficulty Difficulty, string? Chosen = null, RandomPlacement? Random = null, int? CountIn = null,
                                double? Predicted = null, bool Timing = false, double UsualNotBest = 0, double? Jumps = null, bool Foundation = false, double? Accuracy = null,
-                               bool Sliders = false)
+                               bool Sliders = false, bool? Hidden = null, bool Leaving = false)
     {
         /// <summary>
         /// How much later everything is here than in the map it's from.
@@ -66,7 +69,9 @@ namespace osu.Game.Beatmaps
                                  + (Jumps is double jumps ? ";j" + jumps.ToString("0.#", CultureInfo.InvariantCulture) : string.Empty)
                                  + (Foundation ? ";c" : string.Empty)
                                  + (Accuracy is double accuracy ? ";a" + accuracy.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty)
-                                 + (Sliders ? ";s" : string.Empty);
+                                 + (Sliders ? ";s" : string.Empty)
+                                 + (Leaving ? ";l" : string.Empty)
+                                 + (Hidden is bool hidden ? hidden ? ";h1" : ";h0" : string.Empty);
 
         public static PracticePart Decode(string line)
         {
@@ -81,6 +86,8 @@ namespace osu.Game.Beatmaps
             bool foundation = false;
             double? accuracy = null;
             bool sliders = false;
+            bool leaving = false;
+            bool? hidden = null;
 
             // The count-in came after 2026-12-18, before the placement: a map's hash is much longer.
             if (rest != null)
@@ -111,6 +118,10 @@ namespace osu.Game.Beatmaps
                             foundation = true;
                         else if (extra == "s")
                             sliders = true;
+                        else if (extra == "l")
+                            leaving = true;
+                        else if (extra.StartsWith('h'))
+                            hidden = extra == "h1";
                         else if (extra.StartsWith('a') && double.TryParse(extra[1..], NumberStyles.Float, CultureInfo.InvariantCulture, out double level))
                             accuracy = level;
                     }
@@ -134,7 +145,7 @@ namespace osu.Game.Beatmaps
             };
 
             return new PracticePart(values[0], at(1), at(2), at(3), difficulty, string.IsNullOrEmpty(values.ElementAtOrDefault(10)) ? null : values[10],
-                placement?.Length == 2 ? new RandomPlacement(placement[0], placement[1]) : null, countIn, predicted, timing, usualNotBest, jumps, foundation, accuracy, sliders);
+                placement?.Length == 2 ? new RandomPlacement(placement[0], placement[1]) : null, countIn, predicted, timing, usualNotBest, jumps, foundation, accuracy, sliders, hidden, leaving);
         }
 
         private static string number(double value) => value.ToString(CultureInfo.InvariantCulture);

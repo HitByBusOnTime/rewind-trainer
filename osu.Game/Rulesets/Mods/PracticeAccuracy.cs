@@ -45,16 +45,24 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private readonly double correction;
 
+        /// <summary>
+        /// The same for parts played with Hidden, on top of the other: they're missed more than they were predicted to be, so they don't get as strict.
+        /// </summary>
+        private readonly double hiddenCorrection;
+
         /// <param name="offs">How far off the latest hits were, early or late alike, in what <see cref="Level"/> gets its windows in.</param>
         /// <param name="missed">How likely one note is missed at its first try.</param>
         /// <param name="predictions">The parts that were played: how likely each was predicted to be missed, and whether it was.</param>
         /// <param name="notesBetweenMisses">How many notes there are for each miss at the speed the player practises at.</param>
-        public PracticeAccuracy(IEnumerable<double> offs, double missed, IReadOnlyCollection<(double predicted, bool missed)> predictions, int notesBetweenMisses)
+        /// <param name="hidden">The parts that were played with Hidden, like <paramref name="predictions"/>.</param>
+        public PracticeAccuracy(IEnumerable<double> offs, double missed, IReadOnlyCollection<(double predicted, bool missed)> predictions, int notesBetweenMisses,
+                                IReadOnlyCollection<(double predicted, bool missed)>? hidden = null)
         {
             this.offs = offs.Order().ToArray();
             this.missed = Math.Clamp(missed, 0, 1);
             this.notesBetweenMisses = Math.Max(1, notesBetweenMisses);
             correction = correctionOf(predictions);
+            hiddenCorrection = correctionOf((hidden ?? Array.Empty<(double, bool)>()).Select(p => (1 - PassedAt(p.predicted, 1), p.missed)).ToList());
         }
 
         /// <summary>
@@ -95,12 +103,16 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="notes">How many notes it has that are hit in time.</param>
         /// <param name="window">How far off a note there can be hit.</param>
         /// <param name="best">How far off the best hit there is can be: nothing closer is asked for.</param>
-        public double? Level(double? predicted, int notes, double window, double best = 0)
+        /// <param name="hidden">Whether it's played with Hidden.</param>
+        public double? Level(double? predicted, int notes, double window, double best = 0, bool hidden = false)
         {
             if (notes == 0 || window <= 0)
                 return null;
 
             double passed = PassedAt(predicted, notes);
+
+            if (hidden)
+                passed = 1 - Math.Pow(1 - passed, hiddenCorrection);
 
             // As the speed is right when one note in so many is missed, one hit in so many may be too far off, and in a long part no more than one. Fewer if it isn't passed half of the time as it is.
             double tooFar = Math.Min(1, passed / half) / Math.Max(notesBetweenMisses, notes);

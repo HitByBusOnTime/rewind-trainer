@@ -59,7 +59,7 @@ namespace osu.Game.Rulesets.Mania.Mods
 
         public void Update(Playfield playfield)
         {
-            Coverage.Value = isBreakTime.Value
+            Coverage.Value = isBreakTime.Value || IsThereAt?.Invoke(playfield.Time.Current) == false
                 ? 0
                 : Math.Min(MAX_COVERAGE, MIN_COVERAGE + combo.Value * coverage_increase_per_combo) / reference_playfield_height;
         }

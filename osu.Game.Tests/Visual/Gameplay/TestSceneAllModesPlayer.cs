@@ -690,7 +690,7 @@ namespace osu.Game.Tests.Visual.Gameplay
             string? shown() => Player.ChildrenOfType<OsuSpriteText>().FirstOrDefault(t => t.Alpha > 0 && t.Font.Size == 64)?.Text.ToString();
             var said = new List<string?>();
 
-            AddStep("osu! twice, then mania, of which the second and third need an SS", () =>
+            AddStep("osu! twice, then mania, of which the second and third need an SS, the third with Hidden", () =>
             {
                 startPaused = false;
                 ownMap = ruleset =>
@@ -702,7 +702,7 @@ namespace osu.Game.Tests.Visual.Gameplay
                     var sources = new[] { (mode: 0, ss: false), (mode: 0, ss: true), (mode: 3, ss: true), (mode: 3, ss: false) }.Select((p, i) =>
                     {
                         var modeRuleset = PracticeMapBuilderTest.RulesetFor(p.mode);
-                        var spot = new PracticeSpots.Spot("a", starts[40 + i * 60], starts[40 + i * 60 + 8], default, Foundation: p.ss);
+                        var spot = new PracticeSpots.Spot("a", starts[40 + i * 60], starts[40 + i * 60 + 8], default, Foundation: p.ss, Hidden: i == 2 ? true : null);
                         return (new PracticeMapBuilder.Source(spot, new FlatWorkingBeatmap(map).GetPlayableBeatmap(modeRuleset.RulesetInfo)), modeRuleset.RulesetInfo);
                     }).ToList();
 
@@ -727,7 +727,7 @@ namespace osu.Game.Tests.Visual.Gameplay
 
             string[] names = null!;
             AddStep("the modes' names", () => names = DrawableAllModesRuleset.NamesOf(Player.GameplayState.Beatmap).ToArray());
-            AddAssert("the name with SS where it's needed", () => said, () => Is.EqualTo(new[] { $"{names[0]} SS", $"{names[1]} SS", names[1] }));
+            AddAssert("the name with SS where it's needed", () => said, () => Is.EqualTo(new[] { $"{names[0]} SS", $"{names[1]} SS Hidden", names[1] }));
         }
 
         [Test]

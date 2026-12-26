@@ -397,7 +397,12 @@ namespace osu.Game.Rulesets.UI
             : Slider ? "left the slider"
             : Aim?.Kind switch { AimMiss.SHORT => shortBecause, AimMiss.PAST => "too far", AimMiss.SIDE => "off to the side", _ => null });
 
-        private string shortBecause => LeftLate != null ? "left too late" : CursorCame switch { null => "too short", double.PositiveInfinity => "stopped short", <= 0 => "clicked too soon", _ => "cursor too late" };
+        /// <summary>
+        /// What's said, and recorded, where the cursor came too late: because it left the circle before too late, or for no reason that's known.
+        /// </summary>
+        public const string LEFT_LATE = "left too late", CAME_LATE = "cursor too late";
+
+        private string shortBecause => LeftLate != null ? LEFT_LATE : CursorCame switch { null => "too short", double.PositiveInfinity => "stopped short", <= 0 => "clicked too soon", _ => CAME_LATE };
     }
 
     /// <summary>

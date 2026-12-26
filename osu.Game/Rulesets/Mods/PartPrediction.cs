@@ -570,6 +570,11 @@ namespace osu.Game.Rulesets.Mods
             public readonly List<(string map, double start, double end, double at, bool chosen)> Parts = new List<(string, double, double, double, bool)>();
 
             /// <summary>
+            /// When the parts played with the mod Hidden start. They're missed more for that, so they don't say how hard others are.
+            /// </summary>
+            public readonly HashSet<double> Hidden = new HashSet<double>();
+
+            /// <summary>
             /// Whether it's the Practice map: made of parts of other maps.
             /// </summary>
             public bool Practice;
@@ -607,7 +612,12 @@ namespace osu.Game.Rulesets.Mods
                         foreach (var part in parts.OfType<JObject>())
                         {
                             if ((string?)part["map"] is string from && (double?)part["start"] is double first && (double?)part["end"] is double last && (double?)part["at"] is double at)
+                            {
                                 play.Parts.Add((from, first, last, at, (string?)part["shape"] != null || (string?)part["pattern"] != null));
+
+                                if ((bool?)part["hidden"] == true)
+                                    play.Hidden.Add(at);
+                            }
                         }
                     }
 
@@ -706,7 +716,7 @@ namespace osu.Game.Rulesets.Mods
                     double shift = part.at - part.start;
                     bool missed = play.Misses.Any(m => m >= part.at - 1 && m <= part.end + shift + 1);
 
-                    if (!missed && play.Furthest < part.end + shift - 1)
+                    if ((!missed && play.Furthest < part.end + shift - 1) || play.Hidden.Contains(part.at))
                         continue;
 
                     string map = mapOf(part.map);

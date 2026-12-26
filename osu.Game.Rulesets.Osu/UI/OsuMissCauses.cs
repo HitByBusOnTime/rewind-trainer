@@ -201,7 +201,8 @@ namespace osu.Game.Rulesets.Osu.UI
         {
             foreach (var drawable in ruleset.Playfield.HitObjectContainer.AliveObjects)
             {
-                if (drawable.HitObject is not OsuHitObject note || note is Spinner)
+                // What has faded out with Hidden covers nothing.
+                if (drawable.HitObject is not OsuHitObject note || note is Spinner || drawable.Alpha == 0)
                     continue;
 
                 double end = note.GetEndTime();

@@ -15,6 +15,7 @@ using osu.Framework.Input.Events;
 using osu.Framework.Testing;
 using osu.Framework.Threading;
 using osu.Game.Beatmaps.ControlPoints;
+using osu.Game.Beatmaps;
 using osu.Game.Rulesets.Mania.Beatmaps;
 using osu.Game.Rulesets.Mania.Mods;
 using osu.Game.Rulesets.Mania.Objects;
@@ -912,6 +913,51 @@ namespace osu.Game.Rulesets.Mania.Tests.Mods
             AddUntilStep("as far apart as at that speed", () => range(), () => Is.EqualTo(before * 1.5 / 1.01).Within(before * 0.002));
             AddAssert("went there smoothly", () => seen.Count(r => r > before * 1.02 && r < before * 1.46), () => Is.GreaterThan(5));
             AddAssert("and only that way", () => seen, () => Is.Ordered);
+        }
+
+        /// <summary>
+        /// The lanes are only covered in the parts of a Practice map that are played with Hidden, from where their music starts (<see cref="HiddenParts"/>, 2026-12-26: "make it so some parts in the practice maps use the hidden mod when necesary").
+        /// </summary>
+        [Test]
+        public void TestOnePartIsHidden()
+        {
+            double[] times = Enumerable.Range(0, 6).Select(i => 4000 + i * 300d).Concat(Enumerable.Range(0, 6).Select(i => 9000 + i * 300d)).ToArray();
+            var covered = new List<(double at, float most)>();
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new ManiaModRewindOnMiss(),
+                Autoplay = true,
+                CreateBeatmap = () =>
+                {
+                    var beatmap = new ManiaBeatmap(new StageDefinition(4))
+                    {
+                        PracticeParts = new[] { new PracticePart("one", 12000, 13500, 4000, new BeatmapDifficulty(), Hidden: true), new PracticePart("two", 56000, 57500, 9000, new BeatmapDifficulty()) },
+                    };
+                    beatmap.HitObjects.AddRange(times.Select((t, i) => new Note { StartTime = t, Column = i % 4 }));
+                    // The music starts a measure before the first note.
+                    beatmap.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 300 });
+                    return beatmap;
+                },
+                PassCondition = () => true,
+            });
+
+            AddStep("watch the lanes", () =>
+            {
+                var watched = Player;
+                covered.Clear();
+                player = Scheduler.AddDelayed(() =>
+                {
+                    if (Player == watched && watched.IsLoaded && watched.GameplayClockContainer.IsRunning)
+                        covered.Add((watched.DrawableRuleset.FrameStableClock.CurrentTime, watched.DrawableRuleset.Playfield.ChildrenOfType<PlayfieldCoveringWrapper>().Max(c => c.Coverage.Value)));
+                }, 0, true);
+            });
+
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddStep("stop watching", () => player?.Cancel());
+            AddAssert("covered in it", () => covered.Where(c => c.at is > 2900 and < 5450).Select(c => c.most).ToList(), () => Has.Count.GreaterThan(20).And.All.InRange(0.15f, 0.6f));
+            AddAssert("not before its music", () => covered.Where(c => c.at < 2700).Select(c => c.most), () => Is.Not.Empty.And.All.Zero);
+            AddAssert("nor after its last note", () => covered.Where(c => c.at > 5600).Select(c => c.most).ToList(), () => Has.Count.GreaterThan(20).And.All.Zero);
         }
     }
 }

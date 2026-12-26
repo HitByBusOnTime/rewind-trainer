@@ -21,6 +21,7 @@ using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Scoring;
 using osu.Game.Rulesets.Scoring;
+using osu.Game.Rulesets.UI;
 using osu.Game.Tests.Beatmaps.IO;
 using osu.Game.Tests.Visual;
 
@@ -92,7 +93,8 @@ namespace osu.Game.Tests.Database
         /// <summary>
         /// A play on a day of its own, stuck at notes 40 and 100 and with the notes of <see cref="hit_late"/> hit late, 100s, at the first try. The others are 300s.
         /// </summary>
-        private void play() => AddStep("play it, stuck twice and late at some notes", () =>
+        /// <param name="lateToo">How late the notes around the ones it's stuck at are pressed.</param>
+        private void play(double lateToo = 0) => AddStep("play it, stuck twice and late at some notes", () =>
         {
             double[] starts = notes;
             string id = Guid.NewGuid().ToString("N")[..12];
@@ -120,8 +122,9 @@ namespace osu.Game.Tests.Database
             append(LocalStorage, PracticeLog.FILENAME, text);
 
             bool missed(int i) => i == 44 || i == 104;
+            bool isAround(int i) => i is >= 40 and <= 48 or >= 100 and <= 108;
 
-            var tries = Enumerable.Range(0, starts.Length).Select(i => new object?[] { starts[i], missed(i) ? null : hit_late.Contains(i) ? late : 0, missed(i) ? 1 : 0, 1 }).ToArray();
+            var tries = Enumerable.Range(0, starts.Length).Select(i => new object?[] { starts[i], missed(i) ? null : hit_late.Contains(i) ? late : isAround(i) ? lateToo : 0, missed(i) ? 1 : 0, 1 }).ToArray();
             text.Clear();
             add(new { t = "notes", id, ruleset = "osu", objects = Array.Empty<object>(), tries });
             append(LocalStorage, PracticeLog.NOTES_FILENAME, text);
@@ -235,6 +238,112 @@ namespace osu.Game.Tests.Database
             playSliders(false);
             update();
             AddAssert("gone", () => inOsu.PracticeParts.Any(p => p.Sliders) || osuOfEveryMode.PracticeParts.Any(p => p.Sliders), () => Is.False);
+        }
+
+        /// <summary>
+        /// Four maps that aren't there any more, played on two days, in which one in three short quick jumps was left for too late, or none.
+        /// </summary>
+        private void playJumps(bool leftLate) => AddStep(leftLate ? "leave circles too late" : "leave them in time", () =>
+        {
+            var log = new StringBuilder();
+            var notesLines = new StringBuilder();
+
+            // As hard as the map there is, so that one fits.
+            var playable = beatmaps.GetWorkingBeatmap(source).GetPlayableBeatmap(source.Ruleset);
+            double? effort = new MeasuredMapSpeed(playable.HitObjects, 30, effortOf: new OsuModRewindOverloadOnMiss().MeasureEffort).Effort;
+
+            // Every third circle comes 150 ms after the one before and the others 400, each 100 away from it.
+            double[] circles = Enumerable.Range(0, 60).Select(i => 1000d + i / 3 * 950 + i % 3 * 400).ToArray();
+
+            for (int play = 0; play < (leftLate ? 8 : 60); play++)
+            {
+                string id = Guid.NewGuid().ToString("N")[..12];
+
+                log.AppendLine(JsonConvert.SerializeObject(new
+                {
+                    t = "play", v = 27, id, at = DateTimeOffset.UtcNow.AddDays(++playedDays - 1000), ruleset = "osu", mod = "RO", mods = new object[] { new { acronym = "RO" } },
+                    map = $"gone{play % 4}", title = "gone [hard]", stars = source.StarRating, start = circles[0], end = circles[^1], speedsUp = true
+                }));
+
+                log.AppendLine(JsonConvert.SerializeObject(new { t = "demands", id, effort }));
+
+                bool missed(int i) => leftLate && i > 0 && i % 9 == 0;
+
+                for (int i = 0; i < 60; i++)
+                {
+                    if (missed(i))
+                        log.AppendLine(JsonConvert.SerializeObject(new { t = "rewind", id, missed = circles[i], speed = 1, first = true, cause = "aim", says = MissMark.LEFT_LATE }));
+                }
+
+                log.AppendLine(JsonConvert.SerializeObject(new { t = "end", id, reached = circles[^1], finished = true }));
+                notesLines.AppendLine(JsonConvert.SerializeObject(new
+                {
+                    t = "notes", id, ruleset = "osu", objects = circles.Select(c => new[] { c, c }), tries = circles.Select((c, i) => new object?[] { c, missed(i) ? null : 0, missed(i) ? 1 : 0, 1 }),
+                    places = circles.Select((_, i) => new[] { 100 + i % 2 * 100, 200 }), radius = 32
+                }));
+            }
+
+            append(LocalStorage, PracticeLog.FILENAME, log);
+            append(LocalStorage, PracticeLog.NOTES_FILENAME, notesLines);
+        });
+
+        /// <summary>
+        /// Parts for jumps the player leaves too late for are only there for someone who does that, and gone again after (2026-12-24: "yes, build it when there's enough data").
+        /// </summary>
+        [Test]
+        public void TestLeavingPartsOnlyWhenNeeded()
+        {
+            start();
+            play();
+            play();
+            update();
+            AddAssert("a map, with none", () => inOsu.PracticeParts.Count > 0 && !inOsu.PracticeParts.Any(p => p.Leaving));
+
+            playJumps(true);
+            update();
+            AddAssert("some now", () => inOsu.PracticeParts.Count(p => p.Leaving), () => Is.GreaterThan(0));
+            AddAssert("with jumps in it", () => inOsu.PracticeParts.Where(p => p.Leaving).All(p =>
+                LateLeaving.JumpsOf(beatmaps.GetWorkingBeatmap(source).GetPlayableBeatmap(source.Ruleset)).Keys.Count(t => t >= p.Start && t <= p.End) >= 3));
+            AddAssert("not where a part for misses is", () => inOsu.PracticeParts.Where(p => p.Leaving).Any(t => inOsu.PracticeParts.Where(p => isForMisses(p) && !p.Leaving).Any(m => overlap(t, m))),
+                () => Is.False);
+            AddAssert("also in the map of every mode", () => osuOfEveryMode.PracticeParts.Any(p => p.Leaving));
+
+            PracticePart first = null!;
+            AddStep("remember it", () => first = inOsu.PracticeParts.First(p => p.Leaving));
+            play();
+            update();
+            AddAssert("it stays, as it wasn't practised yet", () => inOsu.PracticeParts.Any(p => p.Leaving && p.Start == first.Start), () => Is.True);
+
+            playJumps(false);
+            update();
+            AddAssert("gone", () => inOsu.PracticeParts.Any(p => p.Leaving) || osuOfEveryMode.PracticeParts.Any(p => p.Leaving), () => Is.False);
+        }
+
+        /// <summary>
+        /// Parts where the player presses late with time enough are played with Hidden, in one half of the places (2026-12-26: "use the hidden mod when necesary for better improvement if there its
+        /// a sign").
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestLatePartsAreHidden(bool half)
+        {
+            AddStep("choose the half", () => PracticeHalves.InTests = half);
+            start();
+            play();
+            play();
+            update();
+            AddAssert("no sign for it yet", () => inOsu.PracticeParts.Where(isForMisses).Select(p => p.Hidden), () => Is.EqualTo(new bool?[] { null, null }));
+
+            // Not that late, so they're still 300s.
+            play(18);
+            play(18);
+            update();
+            AddAssert("a part is late now", () => inOsu.PracticeParts.Where(isForMisses).Select(p => p.Hidden), () => Has.Some.EqualTo(half).And.None.EqualTo(!half));
+            AddAssert("not where nothing is wrong", () => inOsu.PracticeParts.Where(p => p.Foundation).Select(p => p.Hidden), () => Is.All.Null);
+            AddAssert("also in the map of every mode", () => osuOfEveryMode.PracticeParts.Where(isForMisses).Select(p => p.Hidden).Order(),
+                () => Is.EqualTo(inOsu.PracticeParts.Where(isForMisses).Select(p => p.Hidden).Order()));
+
+            AddStep("both halves again", () => PracticeHalves.InTests = null);
         }
 
         private static bool isForMisses(PracticePart part) => !part.Timing && !part.Foundation;

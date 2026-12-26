@@ -108,6 +108,21 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(passed(20), Is.LessThan(0.1));
         }
 
+        /// <summary>
+        /// Parts played with Hidden get as strict as the others until they turn out to be missed more ("10% acuracy hidden when its needed", 2026-12-26).
+        /// </summary>
+        [Test]
+        public void TestMilderWithHiddenWhenItsHarder()
+        {
+            double? level(bool hidden, params (double, bool)[] withHidden) => new PracticeAccuracy(hits(), 0.05, Array.Empty<(double, bool)>(), 30, withHidden).Level(0.3, 6, window, 0, hidden);
+
+            var missedMore = Enumerable.Range(0, 20).Select(i => (0.3, i < 14)).ToArray();
+
+            Assert.That(level(true), Is.EqualTo(level(false)), "none played yet");
+            Assert.That(level(true, missedMore) ?? 0, Is.LessThan(level(false)));
+            Assert.That(level(false, missedMore), Is.EqualTo(level(false)), "the others stay as they were");
+        }
+
         [TestCase(null, 1.0, false)]
         [TestCase(0.35, 0.65, false)]
         [TestCase(0.35, 0.66, true)]

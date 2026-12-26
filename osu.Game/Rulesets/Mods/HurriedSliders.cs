@@ -226,7 +226,7 @@ namespace osu.Game.Rulesets.Mods
 
                     speeds.Add(speed);
 
-                    if (last(time) is var slider && Math.Abs(slider.start - time) <= 1 && slider.end - slider.start > 2 && seen.Add(slider.start) && placeOf(start, slider.start) is var (map, there))
+                    if (last(time) is var slider && Math.Abs(slider.start - time) <= 1 && slider.end - slider.start > 2 && seen.Add(slider.start) && PlaceOf(start, slider.start) is var (map, there))
                         held.Add(new Held(number, map, there, waitAfter(slider.start, slider.end) / speed, letGo.Contains(slider.start), day));
                 }
 
@@ -249,7 +249,7 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// The map something is from and when it is there: another one than was played if that's made of parts of others.
         /// </summary>
-        private static (string map, double time)? placeOf(JObject play, double time)
+        internal static (string map, double time)? PlaceOf(JObject play, double time)
         {
             if (play["parts"] is not JArray parts)
                 return ((string)play["map"]!, time);

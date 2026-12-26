@@ -355,6 +355,9 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         {
             const double before = 2000;
 
+            // On a busy computer the test's player can skip over a circle, and really misses it.
+            var reallyMissed = new HashSet<double>();
+
             AddStep("one circle late and the next one missed", () =>
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
@@ -368,6 +371,12 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             createPlay(new OsuModRewindOverloadOnMiss { RewindsBeforeSlowing = { Value = 2 }, MeasureSlowSpeed = { Value = false }, SpeedUpEasyParts = { Value = false } },
                 Enumerable.Range(0, 16).Select(i => 1200d + i * 200).ToArray());
 
+            AddStep("look what's missed", () => Player.DrawableRuleset.NewResult += r =>
+            {
+                if (!r.IsHit)
+                    reallyMissed.Add(r.HitObject.StartTime);
+            });
+
             AddUntilStep("missed twice", () => mod.Rewinds, () => Is.GreaterThanOrEqualTo(2));
             AddAssert("known where it comes from", () => lines("chain").Select(l => ((double)l["late"]!, (double)l["missed"]!, (bool)l["strict"]!)).First(), () => Is.EqualTo((before, 2200d, strict)));
 
@@ -378,7 +387,9 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             }
 
             AddUntilStep("played to the end", () => Player.ScoreProcessor.HasCompleted.Value);
-            AddAssert("for nothing else", () => lines("rewind").All(l => (double)l["missed"]! == 2200 || (strict && Math.Abs((double)l["missed"]! - before) < 1)));
+            AddAssert("for nothing else", () => lines("rewind").All(l => (string?)l["says"] == "too late for the next one"
+                ? strict && Math.Abs((double)l["missed"]! - before) < 1
+                : (double)l["missed"]! == 2200 || reallyMissed.Any(m => Math.Abs(m - (double)l["missed"]!) < 1)));
             AddAssert("no longer than its spot", () => lines("clean").Any());
             AddStep("as always again", () =>
             {

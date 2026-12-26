@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Collections.Generic;
 using osu.Framework.Bindables;
 using osu.Game.Beatmaps;
@@ -25,6 +26,11 @@ namespace osu.Game.Rulesets.Mods
         /// Whether the visibility of <see cref="FirstObject"/> should be increased.
         /// </summary>
         protected readonly Bindable<bool> IncreaseFirstObjectVisibility = new Bindable<bool>();
+
+        /// <summary>
+        /// Which objects it's for, if that's not a whole map but some of a Practice map's parts (<see cref="HiddenParts"/>). The others are shown as without the mod.
+        /// </summary>
+        public Func<HitObject, bool>? IsFor { get; set; }
 
         /// <summary>
         /// Check whether the provided hitobject should be considered the "first" adjustable object.
@@ -77,6 +83,14 @@ namespace osu.Game.Rulesets.Mods
         {
             dho.ApplyCustomUpdateState += (o, state) =>
             {
+                if (IsFor != null)
+                {
+                    if (IsFor(o.HitObject))
+                        ApplyNormalVisibilityState(o, state);
+
+                    return;
+                }
+
                 // Increased visibility is applied to the entire first object, including all of its nested hitobjects.
                 if (IncreaseFirstObjectVisibility.Value && isObjectEqualToOrNestedIn(o.HitObject, FirstObject))
                     ApplyIncreasedVisibilityState(o, state);

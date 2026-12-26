@@ -27,9 +27,9 @@ namespace osu.Game.Rulesets.Mods
         private readonly IBeatmap beatmap;
 
         /// <summary>
-        /// Where each foundation begins that doesn't follow another one: once the music of the part before is over.
+        /// Where each foundation begins that doesn't follow another one like it: once the music of the part before is over. And what's said there.
         /// </summary>
-        private readonly double[] starts;
+        private readonly (double from, string text)[] starts;
 
         private readonly OsuSpriteText text;
 
@@ -41,12 +41,13 @@ namespace osu.Game.Rulesets.Mods
         private GameplayClockContainer? gameplayClock { get; set; }
 
         /// <param name="beatmap">The map.</param>
+        /// <param name="hides">Whether parts are played with Hidden (<see cref="HiddenParts"/>).</param>
         /// <param name="isDoneUntil">See <see cref="ModRewind.IsDoneUntil"/>.</param>
-        public FoundationSign(IBeatmap beatmap, Func<double, bool> isDoneUntil)
+        public FoundationSign(IBeatmap beatmap, bool hides, Func<double, bool> isDoneUntil)
         {
             this.beatmap = beatmap;
             this.isDoneUntil = isDoneUntil;
-            starts = StartsOf(beatmap).ToArray();
+            starts = startsOf(beatmap, hides).ToArray();
             RelativeSizeAxes = Axes.Both;
 
             // The song is stopped for it, and by its time the sign would never go.
@@ -56,19 +57,43 @@ namespace osu.Game.Rulesets.Mods
             {
                 Anchor = Anchor.Centre,
                 Origin = Anchor.Centre,
-                Text = SS,
                 Font = OsuFont.Default.With(size: 64, weight: FontWeight.Bold),
                 Alpha = 0,
             };
         }
 
-        public static IEnumerable<double> StartsOf(IBeatmap beatmap)
-            => DrawableAllModesRuleset.Turns(beatmap.PracticeParts.Select(p => (p.At, PracticeMapBuilder.EndOfMusic(beatmap, p), p.Foundation ? 1 : 0))).Where(t => t.mode == 1).Select(t => t.from);
+        private static IEnumerable<(double from, string text)> startsOf(IBeatmap beatmap, bool hides)
+            => DrawableAllModesRuleset.Turns(beatmap.PracticeParts.Select(p => (p.At, PracticeMapBuilder.EndOfMusic(beatmap, p), (int)KindOf(p, hides)))).Where(t => t.mode != (int)Kind.Any)
+                                      .Select(t => (t.from, TextOf((Kind)t.mode)));
 
         /// <summary>
-        /// Whether it's said now.
+        /// What's asked for in a part.
         /// </summary>
-        public bool IsShown => text.Alpha > 0;
+        public enum Kind
+        {
+            Any,
+            SS,
+            HiddenSS
+        }
+
+        /// <param name="part">The part.</param>
+        /// <param name="hides">Whether parts are played with Hidden (<see cref="HiddenParts"/>).</param>
+        public static Kind KindOf(PracticePart part, bool hides) => !part.Foundation ? Kind.Any : hides && part.Hidden == true ? Kind.HiddenSS : Kind.SS;
+
+        /// <summary>
+        /// What's said for it: "SS hiden" (2026-12-26).
+        /// </summary>
+        public static string TextOf(Kind kind) => kind switch
+        {
+            Kind.SS => SS,
+            Kind.HiddenSS => $"{SS} {HiddenSigns.SAYS}",
+            _ => string.Empty
+        };
+
+        /// <summary>
+        /// What's said now, if anything.
+        /// </summary>
+        public string? Shown => text.Alpha > 0 ? text.Text.ToString() : null;
 
         protected override void Update()
         {
@@ -78,20 +103,21 @@ namespace osu.Game.Rulesets.Mods
                 return;
 
             double now = gameplayClock.CurrentTime;
-            int here = starts.Count(s => s <= now);
+            int here = starts.Count(s => s.from <= now);
 
             // Only the first time it gets there, not when a rewind went back over it.
             if (here <= said)
                 return;
 
             // Not while the part before can still go back.
-            if (!isDoneUntil(starts[here - 1]))
+            if (!isDoneUntil(starts[here - 1].from))
                 return;
 
             said = here;
+            text.Text = starts[here - 1].text;
 
             // Nothing plays yet before the first part.
-            bool hold = !double.IsNegativeInfinity(starts[here - 1]);
+            bool hold = !double.IsNegativeInfinity(starts[here - 1].from);
             var timing = beatmap.ControlPointInfo.TimingPointAt(beatmap.HitObjects.Select(h => h.StartTime).Where(t => t >= now).DefaultIfEmpty(now).Min());
 
             // Once the playfield has this frame's time (see DrawableAllModesRuleset).

@@ -948,7 +948,7 @@ namespace osu.Game.Database
             var hardest = toLearn.ToDictionary(g => g.Key, g => thatFit(PracticeSpots.Hardest(g.ToList(), chances: chances).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()));
             int spotsInMap = hardest.Sum(h => h.Value.Count);
             var shaped = forShapes(ruleset, spots, found, spotsInMap, sources).ToList();
-            var patterns = shaped.Concat(forSliders(ruleset, spots, found.Concat(shaped).ToList(), spotsInMap + shaped.Count, sources)).ToLookup(columnsOf);
+            var patterns = shaped.Concat(forHabits(ruleset, spots, found.Concat(shaped).ToList(), spotsInMap + shaped.Count, sources)).ToLookup(columnsOf);
 
             var kept = currentSet()!.Beatmaps.Where(b => b.Ruleset.OnlineID == ruleset.OnlineID).Select(b => ruleset.OnlineID == 3 ? (int)b.Difficulty.CircleSize : usual_columns);
             var layouts = toLearn.Select(g => g.Key).Concat(patterns.Select(g => g.Key)).ToHashSet().Order().ToList();
@@ -1031,8 +1031,8 @@ namespace osu.Game.Database
 
             int columnsOf(PracticeSpots.Spot spot) => PracticeMapUpdater.columnsOf(sources.Open(spot.Map)!.Playable);
 
-            // The prediction knows nothing about letting go of sliders, so it would put the parts for that last, where they're never played.
-            PracticeSpots.Spot withChance(PracticeSpots.Spot spot) => spot.Sliders ? spot : chances.With(spot);
+            // The prediction knows nothing about habits, so it would put the parts for those last, where they're never played.
+            PracticeSpots.Spot withChance(PracticeSpots.Spot spot) => spot.Sliders || spot.Leaving ? spot : chances.With(spot);
 
             // Once the prediction chooses, the likeliest to be missed first, so what fits in the map is what's likeliest missed. One without a chance was put in by another rule: first.
             IEnumerable<PracticeMapBuilder.Source> likeliestFirst(IEnumerable<PracticeMapBuilder.Source> all)
@@ -1442,6 +1442,17 @@ namespace osu.Game.Database
             foreach (var (source, comesBefore, ruleset) in foundations)
                 parts.Insert(Math.Max(0, parts.FindIndex(p => p.ruleset.Equals(ruleset) && p.source.Spot == comesBefore)), (source, ruleset));
 
+            foreach (var mode in modes)
+            {
+                var hidden = hiddenIn(mode.ruleset, parts.Where(p => p.ruleset.Equals(mode.ruleset)).Select(p => p.source).ToList(), mode.sources);
+
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    if (hidden.GetValueOrDefault(parts[i].source) is bool isHidden)
+                        parts[i] = (parts[i].source with { Spot = parts[i].source.Spot with { Hidden = isHidden } }, parts[i].ruleset);
+                }
+            }
+
             // The places for timing stay after the ones for misses.
             void inChains() => inEveryMode((sources, here) => new[] { false, true }.SelectMany(timing => PatternChain.Order(here.Select(s => s.Spot).Where(s => s.Timing == timing), sources.PiecesOf(here)))
                                                                                    .Select(spot => here.First(s => s.Spot == spot)).ToList());
@@ -1473,7 +1484,7 @@ namespace osu.Game.Database
             var difficulty = currentSet()!.Beatmaps.FirstOrDefault(b => b.ID == idOf(allModes, 0));
             var before = partsOf(difficulty);
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Start, p.Foundation)).ToHashSet().SetEquals(parts.Select(p => (p.source.Spot.Map, p.source.Spot.Start, p.source.Spot.Foundation))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Start, p.Foundation, p.Hidden)).ToHashSet().SetEquals(parts.Select(p => (p.source.Spot.Map, p.source.Spot.Start, p.source.Spot.Foundation, p.source.Spot.Hidden))))
                 return;
 
             var (beatmap, clips, total) = PracticeMapBuilder.BuildAllModes(parts, allModes);
@@ -1529,6 +1540,28 @@ namespace osu.Game.Database
         }
 
         /// <summary>
+        /// Which parts are played with the mod Hidden (<see cref="HiddenSigns"/>).
+        /// </summary>
+        private IReadOnlyDictionary<PracticeMapBuilder.Source, bool?> hiddenIn(RulesetInfo ruleset, IReadOnlyList<PracticeMapBuilder.Source> parts, Sources sources)
+        {
+            var result = new Dictionary<PracticeMapBuilder.Source, bool?>(ReferenceEqualityComparer.Instance);
+
+            if (parts.Count == 0 || sources.Spots is not PracticeSpots spots)
+                return result;
+
+            var signs = spots.HiddenSignsOf(PracticeSpots.NotesOf(storage, ruleset.ShortName));
+
+            foreach (var part in parts)
+            {
+                waitWhilePlaying();
+                result[part] = spots.HiddenIn(signs, part.Spot);
+            }
+
+            Logger.Log($"[practice] {ruleset.Name}: {result.Count(p => p.Value != null)} of {parts.Count} parts have a sign for Hidden, {result.Count(p => p.Value == true)} are played with it");
+            return result;
+        }
+
+        /// <summary>
         /// What the player just played, in a round they go straight on to.
         /// </summary>
         private IReadOnlyList<PracticePart> playedBefore => inRound || roundInTests ? justPlayed : Array.Empty<PracticePart>();
@@ -1550,17 +1583,18 @@ namespace osu.Game.Database
             // How accurate they have to be in each. Not in the map of every mode (2026-12-24: "im not thalkin all the gamemods gamemode").
             var accuracy = sources.Spots?.Accuracy(PracticeSpots.NotesOf(storage, ruleset.ShortName));
             var levels = new Dictionary<PracticeMapBuilder.Source, double?>(ReferenceEqualityComparer.Instance);
+            var hidden = hiddenIn(ruleset, parts.Concat(foundations.Select(f => f.source)).ToList(), sources);
 
             foreach (var part in parts)
             {
                 waitWhilePlaying();
-                levels[part] = accuracy == null ? null : sources.Spots!.AccuracyIn(accuracy, part.Spot, part.Playable);
+                levels[part] = accuracy == null ? null : sources.Spots!.AccuracyIn(accuracy, part.Spot with { Hidden = hidden.GetValueOrDefault(part) }, part.Playable);
             }
 
-            PracticeSpots.Spot withLevel(PracticeMapBuilder.Source part) => part.Spot with { Accuracy = levels.GetValueOrDefault(part) };
+            PracticeSpots.Spot withLevel(PracticeMapBuilder.Source part) => part.Spot with { Accuracy = levels.GetValueOrDefault(part), Hidden = hidden.GetValueOrDefault(part) };
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, p.Accuracy, p.Sliders)).ToHashSet()
-                                            .SetEquals(parts.Select(withLevel).Concat(foundations.Select(f => f.source.Spot)).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, s.Accuracy, s.Sliders))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, p.Accuracy, p.Sliders, p.Hidden, p.Leaving)).ToHashSet()
+                                            .SetEquals(parts.Select(withLevel).Concat(foundations.Select(f => withLevel(f.source))).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, s.Accuracy, s.Sliders, s.Hidden, s.Leaving))))
                 return;
 
             // Catch has no Random, so a part that comes again there is the same as before.
@@ -1577,7 +1611,7 @@ namespace osu.Game.Database
             foreach (var (source, comesBefore) in foundations)
                 arranged.Insert(Math.Max(0, arranged.FindIndex(p => p.Spot == comesBefore)), source);
 
-            arranged = arranged.Select(p => p.Spot.Foundation ? p : p with { Spot = withLevel(p) }).ToList();
+            arranged = arranged.Select(p => p with { Spot = withLevel(p) }).ToList();
 
             // Parts with different numbers of keys: a map for each, which it switches between.
             var (beatmap, clips, total) = arranged.Select(p => PracticeMapBuilder.KeysOf(p.Playable, ruleset)).Distinct().Count() > 1
@@ -1642,7 +1676,7 @@ namespace osu.Game.Database
 
             // What's there already stays until it's been played without a miss. Parts chosen for a pattern's name before 2026-12-18 don't.
             var result = currentSet()!.Beatmaps.Where(b => b.Ruleset.OnlineID == ruleset.OnlineID).SelectMany(partsOf)
-                                      .Where(p => !p.Sliders && long.TryParse(p.Chosen, out _) && beatmaps.QueryBeatmap(b => b.MD5Hash == p.Map) != null
+                                      .Where(p => !p.Sliders && !p.Leaving && long.TryParse(p.Chosen, out _) && beatmaps.QueryBeatmap(b => b.MD5Hash == p.Map) != null
                                                                                   && !found.Any(s => s.Map == p.Map && s.Start <= p.End && s.End >= p.Start)
                                                                                   && !spots.WasPassed(p.Map, p.Start, p.End))
                                       .Select(p => new PracticeSpots.Spot(p.Map, p.Start, p.End, default, Chosen: p.Chosen))
@@ -1680,60 +1714,97 @@ namespace osu.Game.Database
         }
 
         /// <summary>
-        /// Parts with many sliders that have the next note right after them, each from another map, for someone who lets go of those too early, and nobody else (<see cref="HurriedSliders"/>):
-        /// as many as the share of their misses that is. They go once that has stopped, and each one once every slider in it was held when the player came back to it on a later day.
+        /// Something the player does wrong in many places, not only at one. The map has parts for it from different maps, for someone who does it and nobody else: as many as the share of their misses that
+        /// is. They go once it has stopped, and each one once it went right at the first try when the player came back to it on a later day.
+        /// </summary>
+        /// <param name="Name">What it's called in the log.</param>
+        /// <param name="IsFor">Whether a part that's in the map is for it.</param>
+        /// <param name="Needed">Whether the player should practise it, by whether there are parts for it already.</param>
+        /// <param name="ShareOfMisses">The share of what they miss that's because of it.</param>
+        /// <param name="Maps">The maps they did it on, the most often first.</param>
+        /// <param name="IsOver">Whether the part of a map from one time to another went right on a later day.</param>
+        /// <param name="PartIn">The best part for it in a map with so many notes, and how often it's expected there.</param>
+        /// <param name="Says">What's known about it, for the log.</param>
+        private record Habit(string Name, Func<PracticePart, bool> IsFor, Func<bool, bool> Needed, double ShareOfMisses, IEnumerable<string> Maps, Func<string, double, double, bool> IsOver,
+                             Func<string, int, Func<PracticeSpots.Spot, bool>, (PracticeSpots.Spot spot, double expected)?> PartIn, string Says);
+
+        /// <summary>
+        /// Parts for the player's habits: letting go of sliders with the next note right after them (<see cref="HurriedSliders"/>), and leaving a circle too late for the next one
+        /// (<see cref="LateLeaving"/>).
         /// </summary>
         /// <param name="ruleset">The ruleset: only osu! has them.</param>
         /// <param name="spots">What the player still has to learn.</param>
         /// <param name="there">What's in the map already.</param>
         /// <param name="inMap">How many parts there are.</param>
         /// <param name="sources">The maps opened, of which the ones only looked through are let go.</param>
-        private IReadOnlyList<PracticeSpots.Spot> forSliders(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> there, int inMap, Sources sources)
+        private IReadOnlyList<PracticeSpots.Spot> forHabits(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> there, int inMap, Sources sources)
         {
             var result = new List<PracticeSpots.Spot>();
 
             if (ruleset.OnlineID != 0 || spots.StarsPlayed is not var (easiest, hardest))
                 return result;
 
-            var sliders = spots.Sliders(PracticeSpots.NotesOf(storage, ruleset.ShortName));
-            var before = currentSet()!.Beatmaps.Where(b => b.Ruleset.OnlineID == ruleset.OnlineID).SelectMany(partsOf).Where(p => p.Sliders).ToList();
+            string[] played = PracticeSpots.NotesOf(storage, ruleset.ShortName).ToArray();
+            var sliders = spots.Sliders(played);
+            var leaving = spots.Leaving(played);
 
-            if (!sliders.Needed(before.Count > 0))
+            foreach (var habit in new[]
+                     {
+                         new Habit("sliders", p => p.Sliders, sliders.Needed, sliders.ShareOfMisses, sliders.MapsLetGoOn, sliders.HeldOnReturn, (map, notes, fits) => spots.SliderPart(map, notes, sliders, fits), sliders.Says),
+                         new Habit("leaving too late", p => p.Leaving, leaving.Needed, leaving.ShareOfMisses, leaving.MapsLeftLateOn, leaving.HitOnReturn, (map, notes, fits) => spots.LeavingPart(map, notes, leaving, fits),
+                             leaving.Says),
+                     })
+                result.AddRange(forHabit(habit, ruleset, spots, there.Concat(result).ToList(), inMap, sources, easiest, hardest));
+
+            return result;
+        }
+
+        private IReadOnlyList<PracticeSpots.Spot> forHabit(Habit habit, RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> there, int inMap, Sources sources, double easiest,
+                                                           double hardest)
+        {
+            var result = new List<PracticeSpots.Spot>();
+            var before = currentSet()!.Beatmaps.Where(b => b.Ruleset.OnlineID == ruleset.OnlineID).SelectMany(partsOf).Where(habit.IsFor).ToList();
+
+            if (!habit.Needed(before.Count > 0))
             {
-                Logger.Log($"[practice] {ruleset.Name}: no parts for sliders needed, {sliders.Says}");
+                Logger.Log($"[practice] {ruleset.Name}: no parts for {habit.Name} needed, {habit.Says}");
                 return result;
             }
 
-            int wanted = Math.Max(1, (int)Math.Round(inMap * sliders.ShareOfMisses));
+            int wanted = Math.Max(1, (int)Math.Round(inMap * habit.ShareOfMisses));
 
-            result.AddRange(before.Where(p => beatmaps.QueryBeatmap(b => b.MD5Hash == p.Map) != null && !sliders.HeldOnReturn(p.Map, p.Start, p.End))
-                                  .Select(p => new PracticeSpots.Spot(p.Map, p.Start, p.End, default, Chosen: p.Chosen, Sliders: true))
+            result.AddRange(before.Where(p => beatmaps.QueryBeatmap(b => b.MD5Hash == p.Map) != null && !habit.IsOver(p.Map, p.Start, p.End))
+                                  .Select(p => new PracticeSpots.Spot(p.Map, p.Start, p.End, default, Chosen: p.Chosen, Sliders: p.Sliders, Leaving: p.Leaving))
                                   .Where(p => !overlaps(there, p)).Take(wanted));
 
             if (result.Count < wanted)
             {
                 int notes = Math.Clamp(spots.UsualNotes(there), 5, 30);
 
-                // Where they let go of them, and as many maps more as are looked through for another part.
-                string[] looked = sliders.MapsLetGoOn.Concat(mapsToLookThrough(ruleset, easiest, hardest).Take(maps_to_look_through)).Distinct().Where(m => result.All(p => p.Map != m)).ToArray();
-                var found = new List<(PracticeSpots.Spot spot, double letGo)>();
+                // Where they did it, and as many maps more as are looked through for another part.
+                string[] looked = habit.Maps.Concat(mapsToLookThrough(ruleset, easiest, hardest).Take(maps_to_look_through)).Distinct().Where(m => result.All(p => p.Map != m)).ToArray();
+                var found = new List<(PracticeSpots.Spot spot, double expected)>();
 
                 foreach (string map in looked)
                 {
                     waitWhilePlaying();
 
-                    if (spots.SliderPart(map, notes, sliders, p => !overlaps(there, p)) is var (spot, letGo))
-                        found.Add((spot, letGo));
+                    if (habit.PartIn(map, notes, p => !overlaps(there, p)) is var (spot, expected))
+                        found.Add((spot, expected));
                 }
 
-                result.AddRange(found.OrderByDescending(p => p.letGo).Take(wanted - result.Count).Select(p => p.spot));
+                // One from each song: the same notes are often in several of its maps, and the habit has to go in more than one place.
+                var songs = result.Select(p => songOf(p.Map)).ToHashSet();
+                result.AddRange(found.OrderByDescending(p => p.expected).Where(p => songs.Add(songOf(p.spot.Map))).Take(wanted - result.Count).Select(p => p.spot).ToList());
 
                 foreach (string map in looked.Where(m => !result.Any(p => p.Map == m) && !there.Any(s => s.Map == m)))
                     sources.Forget(map);
             }
 
-            Logger.Log($"[practice] {ruleset.Name}: {result.Count} parts for sliders, {sliders.Says}");
+            Logger.Log($"[practice] {ruleset.Name}: {result.Count} parts for {habit.Name}, {habit.Says}");
             return result;
+
+            string songOf(string map) => beatmaps.QueryBeatmap(b => b.MD5Hash == map)?.Metadata.Title is { Length: > 0 } title ? title : map;
         }
 
         /// <summary>

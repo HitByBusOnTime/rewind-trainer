@@ -240,7 +240,8 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         [TestCase(true, true)]
         [TestCase(true, false)]
         [TestCase(false, true)]
-        public void TestAFoundationNeedsAnSS(bool slowsDown, bool first)
+        [TestCase(true, true, true)]
+        public void TestAFoundationNeedsAnSS(bool slowsDown, bool first, bool hidden = false)
         {
             var said = new List<string>();
             var signs = new List<(bool running, double at)>();
@@ -254,7 +255,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                 signs.Clear();
 
                 var easy = new BeatmapDifficulty { OverallDifficulty = 0 };
-                parts = new[] { new PracticePart("one", 11000, 12500, 1000, easy, Foundation: first), new PracticePart("two", 53800, 55300, 3800, easy, Foundation: !first) };
+                parts = new[] { new PracticePart("one", 11000, 12500, 1000, easy, Foundation: first, Hidden: hidden ? true : null), new PracticePart("two", 53800, 55300, 3800, easy, Foundation: !first) };
             });
 
             createPlay(slowsDown ? new OsuModRewindOverloadOnMiss { SpeedUpEasyParts = { Value = false } } : new OsuModRewindOnMiss(),
@@ -271,7 +272,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
 
                     said.AddRange(wordsOfMarks(watched).Except(said).ToList());
 
-                    if (watched.ChildrenOfType<FoundationSign>().Any(s => s.IsShown))
+                    if (watched.ChildrenOfType<FoundationSign>().Any(s => s.Shown == (hidden ? "SS Hidden" : "SS")))
                         signs.Add((watched.GameplayClockContainer.IsRunning, watched.GameplayClockContainer.CurrentTime));
                 }, 0, true);
             });
@@ -364,7 +365,7 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
 
                     said.AddRange(wordsOfMarks(watched).Except(said).ToList());
 
-                    if (watched.ChildrenOfType<AccuracySign>().Select(s => s.Shown).FirstOrDefault(s => s != null) is string sign)
+                    if (watched.ChildrenOfType<PartSign>().Select(s => s.Shown).FirstOrDefault(s => s != null) is string sign)
                         signs.Add((sign, watched.GameplayClockContainer.CurrentTime));
                 }, 0, true);
             });

@@ -14,6 +14,7 @@ using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Tests.Visual;
 using osu.Game.Rulesets.Catch.Mods;
+using osu.Game.Rulesets.Catch.Objects.Drawables;
 using osu.Game.Rulesets.Catch.Objects;
 using osu.Game.Rulesets.Catch.UI;
 using osuTK.Input;
@@ -162,5 +163,51 @@ namespace osu.Game.Rulesets.Catch.Tests.Mods
 
         [Test]
         public void TestNotSSRewindsThenResumes() => createRewindTest(new CatchModRewindOnNotSS(), new Fruit { StartTime = 3000, X = 0 }, false);
+
+        /// <summary>
+        /// A part of a Practice map can be played with Hidden (<see cref="HiddenParts"/>, 2026-12-26: "make it so some parts in the practice maps use the hidden mod when necesary").
+        /// </summary>
+        [Test]
+        public void TestOnePartIsHidden()
+        {
+            double[] times = Enumerable.Range(0, 6).Select(i => 2000 + i * 300d).Concat(Enumerable.Range(0, 6).Select(i => 6000 + i * 300d)).ToArray();
+            var seen = new SortedDictionary<double, bool>();
+            ScheduledDelegate? watcher = null;
+
+            CreateModTest(new ModTestData
+            {
+                Mod = new CatchModRewindOnMiss(),
+                Autoplay = true,
+                CreateBeatmap = () => new Beatmap
+                {
+                    PracticeParts = new[] { new PracticePart("one", 12000, 13500, 2000, new BeatmapDifficulty(), Hidden: true), new PracticePart("two", 56000, 57500, 6000, new BeatmapDifficulty()) },
+                    HitObjects = times.Select(t => (HitObject)new Fruit { StartTime = t, X = 256 }).ToList(),
+                },
+                PassCondition = () => true,
+            });
+
+            AddStep("watch what can be seen", () =>
+            {
+                var watched = Player;
+                seen.Clear();
+                watcher = Scheduler.AddDelayed(() =>
+                {
+                    if (Player != watched || !watched.IsLoaded)
+                        return;
+
+                    double now = watched.DrawableRuleset.FrameStableClock.CurrentTime;
+
+                    foreach (var note in watched.DrawableRuleset.Playfield.AllHitObjects.OfType<DrawableFruit>().Where(d => !d.Judged && now >= d.HitObject.StartTime - 200 && now <= d.HitObject.StartTime - 30))
+                        seen[note.HitObject.StartTime] = note.Alpha > 0.5f;
+                }, 0, true);
+            });
+
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddStep("stop watching", () => watcher?.Cancel());
+            AddAssert("its first note is shown", () => seen.First(), () => Is.EqualTo(new KeyValuePair<double, bool>(2000, true)));
+            AddAssert("the others are hidden", () => seen.Where(n => n.Key is > 2000 and < 5000).Select(n => n.Value).ToList(), () => Has.Count.GreaterThanOrEqualTo(4).And.All.False);
+            AddAssert("what was caught is still on the plate", () => ((CatchPlayfield)Player.DrawableRuleset.Playfield).Catcher.CatchFruitOnPlate);
+            AddAssert("the next part is shown", () => seen.Where(n => n.Key > 5000).Select(n => n.Value).ToList(), () => Has.Count.GreaterThanOrEqualTo(4).And.All.True);
+        }
     }
 }
