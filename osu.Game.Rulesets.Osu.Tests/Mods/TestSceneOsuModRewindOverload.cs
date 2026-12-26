@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -961,18 +962,80 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddAssert("the same way as before", () => (bool)lines.Single(l => (string?)l["t"] == "section")["later"]!);
         }
 
+        private PauseOverlay pauseMenu => Player.ChildrenOfType<PauseOverlay>().Single();
+
+        /// <summary>
+        /// Esc pauses there like anywhere else in a map, and going on goes on with the spot (2026-12-26: "make it so when i press esc it pauses when are the 1/something parts and dosent leave
+        /// the map"). It went straight to the results before.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestEscapePausesAtASpotAfterTheMap(bool onTheWay)
+        {
+            long score = 0;
+            double pausedAt = 0;
+            Stopwatch paused = null!;
+
+            leaveASpotAndFinish();
+
+            AddStep("remember the score", () => score = Player.ScoreProcessor.TotalScore.Value);
+            AddUntilStep("going back", () => speedOnScreen, () => Does.Contain("Back to a hard spot"));
+
+            if (!onTheWay)
+                AddUntilStep("playing there", () => Player.GameplayClockContainer.IsRunning && Player.DrawableRuleset.FrameStableClock.CurrentTime < stuck_at);
+
+            // Right after the last time it's refused, as anywhere else.
+            AddUntilStep("escape pauses", () =>
+            {
+                if (!Player.GameplayClockContainer.IsPaused.Value)
+                    InputManager.Key(Key.Escape);
+
+                return Player.GameplayClockContainer.IsPaused.Value;
+            });
+            AddUntilStep("with the menu", () => pauseMenu.State.Value, () => Is.EqualTo(Visibility.Visible));
+
+            AddStep("wait", () => paused = Stopwatch.StartNew());
+            AddUntilStep("two seconds", () => paused.ElapsedMilliseconds > 2000);
+            AddStep("where it stands", () => pausedAt = Player.DrawableRuleset.FrameStableClock.CurrentTime);
+            AddAssert("no results", () => resultsPlayer.ScoreOnResults, () => Is.Null);
+            AddAssert("still to come back to", () => mod.ComesBack.Value, () => Is.EqualTo(ModRewind.ComingBack.Now));
+            AddUntilStep("a little longer", () => paused.ElapsedMilliseconds > 2500);
+            AddAssert("nothing moves", () => Player.DrawableRuleset.FrameStableClock.CurrentTime, () => Is.EqualTo(pausedAt).Within(2));
+
+            AddStep("go on", () =>
+            {
+                hitting = true;
+                Player.Resume();
+            });
+            AddUntilStep("playing again", () =>
+            {
+                // osu! wants a click where the cursor was.
+                if (Player.GameplayClockContainer.IsPaused.Value)
+                    InputManager.Key(Key.Z);
+
+                return Player.GameplayClockContainer.IsRunning;
+            });
+            AddUntilStep("practised there", () => readRecord()?.Any(l => (string?)l["t"] == "backDone") == true);
+            AddUntilStep("the results", () => resultsPlayer.ScoreOnResults, () => Is.Not.Null);
+            AddAssert("with the same score", () => resultsPlayer.ScoreOnResults!.TotalScore, () => Is.EqualTo(score));
+        }
+
         [Test]
         public void TestResultsCanComeRightAway()
         {
+            long score = 0;
+
             leaveASpotAndFinish();
 
+            AddStep("remember the score", () => score = Player.ScoreProcessor.TotalScore.Value);
             AddUntilStep("going back", () => speedOnScreen, () => Does.Contain("Back to a hard spot"));
-            AddStep("press escape", () => InputManager.PressKey(Key.Escape));
+            AddUntilStep("pause", () => Player.GameplayClockContainer.IsPaused.Value || Player.Pause());
+            AddStep("quit", () => pauseMenu.OnQuit!.Invoke());
             AddUntilStep("the results", () => resultsPlayer.ScoreOnResults, () => Is.Not.Null);
-            AddStep("let go", () => InputManager.ReleaseKey(Key.Escape));
+            AddAssert("with the score of the map", () => resultsPlayer.ScoreOnResults!.TotalScore, () => Is.EqualTo(score));
             AddAssert("nothing more to come back to", () => mod.ComesBack.Value, () => Is.EqualTo(ModRewind.ComingBack.Nothing));
-            AddAssert("the music isn't cut off", () => Player.GameplayClockContainer.IsRunning);
-            AddUntilStep("but fades out", () => Player.GameplayClockContainer.IsRunning, () => Is.False);
+            AddAssert("without the menu", () => pauseMenu.State.Value, () => Is.EqualTo(Visibility.Hidden));
+            AddAssert("the music stays stopped", () => Player.GameplayClockContainer.IsRunning, () => Is.False);
             // A slider still held when the results came kept its looping sound going there (2026-12-21).
             AddAssert("the map makes no more sounds", () => ((ISamplePlaybackDisabler)Player).SamplePlaybackDisabled.Value);
         }

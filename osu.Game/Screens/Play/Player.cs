@@ -757,9 +757,13 @@ namespace osu.Game.Screens.Play
             // show the results instead.
             if (GameplayState.HasPassed && !isRestarting)
             {
-                // Rewind Trainer: the same for spots that are still to be come back to after the map.
+                // Rewind Trainer: the same for spots that are still to be come back to after the map. Esc pauses there first, and this is quitting from that menu.
+                leavingSpots = true;
+
                 foreach (var rewind in ModRewind.In(GameplayState.Mods))
                     rewind.ComesBack.Value = ModRewind.ComingBack.Nothing;
+
+                PauseOverlay.Hide();
 
                 progressToResults(false);
                 return false;
@@ -882,6 +886,11 @@ namespace osu.Game.Screens.Play
         /// </summary>
         private bool scoreIsFinal;
 
+        /// <summary>
+        /// Rewind Trainer: the player quit while spots were still to be come back to. The results are next then, also where another round would start.
+        /// </summary>
+        private bool leavingSpots;
+
         private void onComesBackChanged(ModRewind.ComingBack state)
         {
             breakTracker.PlaysOn = state == ModRewind.ComingBack.Now;
@@ -898,7 +907,7 @@ namespace osu.Game.Screens.Play
                     break;
 
                 case ModRewind.ComingBack.Nothing when scoreIsFinal && this.IsCurrentScreen():
-                    progressToResults(true);
+                    progressToResults(!leavingSpots);
                     break;
 
                 case ModRewind.ComingBack.Nothing:
@@ -1235,11 +1244,17 @@ namespace osu.Game.Screens.Play
         /// </summary>
         private bool pausingSupportedByCurrentState =>
             // must pass basic screen conditions (beatmap loaded, instance allows pause)
-            LoadedBeatmapSuccessfully && Configuration.AllowPause && ValidForResume
+            LoadedBeatmapSuccessfully && Configuration.AllowPause && (ValidForResume || comesBackToSpots)
             // replays cannot be paused and exit immediately
             && !DrawableRuleset.HasReplayLoaded.Value
             // cannot pause if we are already in a fail state
             && !GameplayState.HasFailed;
+
+        /// <summary>
+        /// Rewind Trainer: the map is over, but there are spots still to be come back to. That's play like any other, so it can be paused
+        /// (2026-12-26: "when i press esc it pauses when are the 1/something parts and dosent leave the map").
+        /// </summary>
+        private bool comesBackToSpots => GameplayState.HasPassed && ModRewind.In(GameplayState.Mods).Any(m => m.ComesBack.Value != ModRewind.ComingBack.Nothing);
 
         private bool canResume =>
             // cannot resume from a non-paused state
