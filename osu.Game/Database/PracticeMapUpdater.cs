@@ -490,13 +490,17 @@ namespace osu.Game.Database
             return current?.BeatmapSetInfo?.ID == SET_ID ? current.BeatmapInfo.ID : null;
         }
 
+        /// <summary>
+        /// How much there is in the record, and what day it is: on another one the maps start with other parts (<see cref="PracticeSpots.StuckYesterday"/>), also if the game was left open.
+        /// Grows with both.
+        /// </summary>
         private long recordLength()
         {
             if (!storage.Exists(PracticeLog.FILENAME))
                 return 0;
 
             using (var stream = storage.GetStream(PracticeLog.FILENAME, FileAccess.Read, FileMode.Open))
-                return stream.Length;
+                return stream.Length + (PracticeHistory.DayOf(DateTime.UtcNow) - DateTime.UnixEpoch).Days * (1L << 40);
         }
 
         /// <summary>
@@ -902,6 +906,8 @@ namespace osu.Game.Database
             return null;
         }
 
+        private YesterdayRecord? yesterdays;
+
         /// <param name="onlyColumns">The key count of the only map of the ruleset to make (-1 for none), or null for all of them.</param>
         private (RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> endless, double? length, Sources sources) update(RulesetInfo ruleset, IReadOnlyList<string> record, int? onlyColumns = null)
         {
@@ -929,8 +935,15 @@ namespace osu.Game.Database
 
             sources.Spots = spots;
 
-            var found = spots.Find();
+            var today = PracticeHistory.DayOf(DateTime.UtcNow);
+            var found = spots.StuckYesterday(spots.Find(), today);
             double? length = spots.LengthToFinish;
+
+            if (found.Any(s => s.Yesterday != null))
+            {
+                Logger.Log($"[practice] {ruleset.Name}: {found.Count(s => s.Yesterday != null)} spots stuck at the last day, {found.Count(s => s.Yesterday == true)} of them come first");
+                (yesterdays ??= new YesterdayRecord(storage)).Write(ruleset.ShortName, today, found);
+            }
 
             sources.CountIn = spots.CountIn();
             Logger.Log($"[practice] {ruleset.Name}: parts start {(sources.CountIn is int beats ? $"{beats} beats" : "a measure")} before their first note; {spots.CountInSays}");
@@ -965,8 +978,8 @@ namespace osu.Game.Database
             {
                 removeOneLayoutMaps(ruleset);
 
-                var parts = thatFit(TakeTurns(layouts.Select(c => likeliestFirst(patterns[c].Select(withChance).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()
-                                                                                            .Concat(hardest.GetValueOrDefault(c) ?? new List<PracticeMapBuilder.Source>())))));
+                var parts = thatFit(backFirst(TakeTurns(layouts.Select(c => likeliestFirst(patterns[c].Select(withChance).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()
+                                                                                            .Concat(hardest.GetValueOrDefault(c) ?? new List<PracticeMapBuilder.Source>())))), p => p.Spot));
                 parts = withTiming(parts, TakeTurns(layouts.Select(c => timing[c])));
                 var stuckHere = parts.Select(p => p.Spot).Where(s => s.Chosen == null).ToList();
                 stuckHere.AddRange(timingLeft(parts.Select(p => p.Spot), layouts.SelectMany(c => timing[c])));
@@ -1017,6 +1030,8 @@ namespace osu.Game.Database
                 forEveryMode.AddRange(TakeTurns(layouts.Select(c => stuckOf[c])));
             }
 
+            forEveryMode = backFirst(forEveryMode, s => s).ToList();
+
             // Then the places for timing, as in each mode's own map, and they come back in its endless part as the spots do.
             var timingOfEveryMode = layouts.ToDictionary(c => c, c => timingLeft(forEveryMode, timing[c]).ToList());
             forEveryMode.AddRange(TakeTurns(layouts.Select(c => timingOfEveryMode[c])));
@@ -1036,7 +1051,10 @@ namespace osu.Game.Database
 
             // Once the prediction chooses, the likeliest to be missed first, so what fits in the map is what's likeliest missed. One without a chance was put in by another rule: first.
             IEnumerable<PracticeMapBuilder.Source> likeliestFirst(IEnumerable<PracticeMapBuilder.Source> all)
-                => chances.Chooses ? all.OrderByDescending(s => s.Spot.Predicted ?? double.PositiveInfinity) : all;
+                => backFirst(chances.Chooses ? all.OrderByDescending(s => s.Spot.Predicted ?? double.PositiveInfinity) : all, s => s.Spot);
+
+            // What the player got stuck at the day before comes before everything else, so it always fits and it's what they get to (half of the plays end within three parts).
+            static IEnumerable<T> backFirst<T>(IEnumerable<T> all, Func<T, PracticeSpots.Spot> spotOf) => all.OrderBy(t => spotOf(t).Yesterday == true ? 0 : 1);
 
             // After the parts for misses, the places for timing that fit in what's left of the map's length, never where one of those is.
             List<PracticeMapBuilder.Source> withTiming(List<PracticeMapBuilder.Source> before, IEnumerable<PracticeSpots.Spot> timingSpots)
@@ -1351,7 +1369,8 @@ namespace osu.Game.Database
                 {
                     if (times[i] >= turn)
                     {
-                        yield return ruleset.OnlineID == 2 ? spots[i] : withRandom(spots[i], turn);
+                        // Only the first time at it comes first.
+                        yield return (ruleset.OnlineID == 2 ? spots[i] : withRandom(spots[i], turn)) with { Yesterday = null };
                     }
                 }
             }
@@ -1484,7 +1503,7 @@ namespace osu.Game.Database
             var difficulty = currentSet()!.Beatmaps.FirstOrDefault(b => b.ID == idOf(allModes, 0));
             var before = partsOf(difficulty);
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Start, p.Foundation, p.Hidden)).ToHashSet().SetEquals(parts.Select(p => (p.source.Spot.Map, p.source.Spot.Start, p.source.Spot.Foundation, p.source.Spot.Hidden))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Start, p.Foundation, p.Hidden, p.Yesterday)).ToHashSet().SetEquals(parts.Select(p => (p.source.Spot.Map, p.source.Spot.Start, p.source.Spot.Foundation, p.source.Spot.Hidden, p.source.Spot.Yesterday))))
                 return;
 
             var (beatmap, clips, total) = PracticeMapBuilder.BuildAllModes(parts, allModes);
@@ -1593,8 +1612,8 @@ namespace osu.Game.Database
 
             PracticeSpots.Spot withLevel(PracticeMapBuilder.Source part) => part.Spot with { Accuracy = levels.GetValueOrDefault(part), Hidden = hidden.GetValueOrDefault(part) };
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, p.Accuracy, p.Sliders, p.Hidden, p.Leaving)).ToHashSet()
-                                            .SetEquals(parts.Select(withLevel).Concat(foundations.Select(f => withLevel(f.source))).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, s.Accuracy, s.Sliders, s.Hidden, s.Leaving))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, p.Accuracy, p.Sliders, p.Hidden, p.Leaving, p.Yesterday)).ToHashSet()
+                                            .SetEquals(parts.Select(withLevel).Concat(foundations.Select(f => withLevel(f.source))).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, s.Accuracy, s.Sliders, s.Hidden, s.Leaving, s.Yesterday))))
                 return;
 
             // Catch has no Random, so a part that comes again there is the same as before.

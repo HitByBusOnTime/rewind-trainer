@@ -40,9 +40,11 @@ namespace osu.Game.Beatmaps
     /// <param name="Leaving">Whether it was chosen for jumps the player's hand leaves the circle before too late for (osu!, 2026-12-26, <see cref="Rulesets.Mods.LateLeaving"/>).</param>
     /// <param name="Hidden">Whether it's played with the mod Hidden, as there's a sign that seeing its notes all the way keeps the player from learning them (2026-12-26,
     /// <see cref="Rulesets.Mods.HiddenSigns"/>). False where there's one too, but it's what those are compared with or it's time to see what was learnt. Null where there's none.</param>
+    /// <param name="Yesterday">Whether the player got stuck at it the last day they played, and it comes first for that (2026-12-27, <see cref="Rulesets.Mods.PracticeSpots.StuckYesterday"/>).
+    /// False for one of those that's where it would be anyway, to compare them with. Null for all others.</param>
     public record PracticePart(string Map, double Start, double End, double At, BeatmapDifficulty Difficulty, string? Chosen = null, RandomPlacement? Random = null, int? CountIn = null,
                                double? Predicted = null, bool Timing = false, double UsualNotBest = 0, double? Jumps = null, bool Foundation = false, double? Accuracy = null,
-                               bool Sliders = false, bool? Hidden = null, bool Leaving = false)
+                               bool Sliders = false, bool? Hidden = null, bool Leaving = false, bool? Yesterday = null)
     {
         /// <summary>
         /// How much later everything is here than in the map it's from.
@@ -71,7 +73,8 @@ namespace osu.Game.Beatmaps
                                  + (Accuracy is double accuracy ? ";a" + accuracy.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty)
                                  + (Sliders ? ";s" : string.Empty)
                                  + (Leaving ? ";l" : string.Empty)
-                                 + (Hidden is bool hidden ? hidden ? ";h1" : ";h0" : string.Empty);
+                                 + (Hidden is bool hidden ? hidden ? ";h1" : ";h0" : string.Empty)
+                                 + (Yesterday is bool yesterday ? yesterday ? ";y1" : ";y0" : string.Empty);
 
         public static PracticePart Decode(string line)
         {
@@ -88,6 +91,7 @@ namespace osu.Game.Beatmaps
             bool sliders = false;
             bool leaving = false;
             bool? hidden = null;
+            bool? yesterday = null;
 
             // The count-in came after 2026-12-18, before the placement: a map's hash is much longer.
             if (rest != null)
@@ -122,6 +126,8 @@ namespace osu.Game.Beatmaps
                             leaving = true;
                         else if (extra.StartsWith('h'))
                             hidden = extra == "h1";
+                        else if (extra.StartsWith('y'))
+                            yesterday = extra == "y1";
                         else if (extra.StartsWith('a') && double.TryParse(extra[1..], NumberStyles.Float, CultureInfo.InvariantCulture, out double level))
                             accuracy = level;
                     }
@@ -145,7 +151,7 @@ namespace osu.Game.Beatmaps
             };
 
             return new PracticePart(values[0], at(1), at(2), at(3), difficulty, string.IsNullOrEmpty(values.ElementAtOrDefault(10)) ? null : values[10],
-                placement?.Length == 2 ? new RandomPlacement(placement[0], placement[1]) : null, countIn, predicted, timing, usualNotBest, jumps, foundation, accuracy, sliders, hidden, leaving);
+                placement?.Length == 2 ? new RandomPlacement(placement[0], placement[1]) : null, countIn, predicted, timing, usualNotBest, jumps, foundation, accuracy, sliders, hidden, leaving, yesterday);
         }
 
         private static string number(double value) => value.ToString(CultureInfo.InvariantCulture);

@@ -146,6 +146,20 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
+        /// What's back from the day before (<see cref="PracticeSpots.StuckYesterday"/>) is the first thing in the map, so no SS part is put before it.
+        /// </summary>
+        [Test]
+        public void TestNotBeforeWhatsBackFromYesterday()
+        {
+            playAll();
+            var here = new PracticeSpots(lines, "osu", 0, hash => maps.GetValueOrDefault(hash));
+            var today = PracticeHistory.DayOf(noonOf(day + 1));
+
+            Assert.That(here.Foundations(new[] { goal with { Yesterday = true } }, noteLines, today: today), Is.Empty);
+            Assert.That(here.Foundations(new[] { goal with { Yesterday = false } }, noteLines, today: today), Is.Not.Empty);
+        }
+
+        /// <summary>
         /// "not some extreamly hard shit that i can barely do normaly without missing": never where a note was missed at a first try.
         /// </summary>
         [Test]

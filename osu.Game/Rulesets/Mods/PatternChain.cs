@@ -125,6 +125,7 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="pieceOf">What a part is made of, or null to leave them in the order they're given.</param>
         /// <remarks>
         /// As few as possible of the same song come one after another. Going back and forth between things is harder than doing one after another, and much more of it stays.
+        /// What's back from the day before (<see cref="PracticeSpots.StuckYesterday"/>) comes before all the others, in such an order as well.
         /// </remarks>
         public static IReadOnlyList<PracticeSpots.Spot> Order(IEnumerable<PracticeSpots.Spot> parts, Func<PracticeSpots.Spot, Piece>? pieceOf = null)
         {
@@ -135,13 +136,15 @@ namespace osu.Game.Rulesets.Mods
 
             while (left.Count > 0)
             {
+                var next = left.Any(s => s.Yesterday == true) ? left.Where(s => s.Yesterday == true).ToList() : left;
+
                 // The song with the most left, or there would be only that one at the end.
-                var most = left.GroupBy(s => s.Map).OrderByDescending(g => g.Count()).First();
+                var most = next.GroupBy(s => s.Map).OrderByDescending(g => g.Count()).First();
                 string? last = result.LastOrDefault()?.Map;
 
-                climbTo(most.Count() > (left.Count + 1) / 2 && most.Key != last
+                climbTo(most.Count() > (next.Count + 1) / 2 && most.Key != last
                     ? most.First()
-                    : left.FirstOrDefault(s => s.Map != last) ?? left[0]);
+                    : next.FirstOrDefault(s => s.Map != last) ?? next[0]);
             }
 
             return result;
@@ -170,7 +173,7 @@ namespace osu.Game.Rulesets.Mods
 
                 foreach (var spot in left)
                 {
-                    if (spot.Map == goal.Spot.Map || spot.Map == last)
+                    if (spot.Map == goal.Spot.Map || spot.Map == last || (goal.Spot.Yesterday == true && spot.Yesterday != true))
                         continue;
 
                     double help = Help(pieces![spot], goal, played);

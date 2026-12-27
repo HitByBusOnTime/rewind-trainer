@@ -86,9 +86,10 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="Sliders">Whether it's chosen for sliders with the next note right after them (<see cref="SliderPart"/>).</param>
         /// <param name="Hidden">Whether it's played with the mod Hidden (<see cref="Beatmaps.PracticePart.Hidden"/>).</param>
         /// <param name="Leaving">Whether it's chosen for jumps the player's hand leaves too late for (<see cref="LeavingPart"/>).</param>
+        /// <param name="Yesterday">Whether the player got stuck at it the last day they played: true if it comes first for that, false if not (<see cref="StuckYesterday"/>).</param>
         public record Spot(string Map, double Start, double End, DateTime LastTried, int Tries = 0, int Passed = 0, string? Chosen = null, RandomPlacement? Random = null,
                            DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0, bool NewLayout = false,
-                           double? Jumps = null, bool Foundation = false, double? Accuracy = null, bool Sliders = false, bool? Hidden = null, bool Leaving = false);
+                           double? Jumps = null, bool Foundation = false, double? Accuracy = null, bool Sliders = false, bool? Hidden = null, bool Leaving = false, bool? Yesterday = null);
 
         /// <param name="Raw">The map as it was made.</param>
         /// <param name="Playable">The map as it's played in the ruleset, without mods.</param>
@@ -196,6 +197,29 @@ namespace osu.Game.Rulesets.Mods
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Marks the spots the player got stuck at, or missed again, the last day they played before today and hasn't tried since. They come first in the day's first Practice map
+        /// (2026-12-27, "we need to find a way to accelerate progress").
+        /// </summary>
+        /// <remarks>
+        /// In the record, spots repeated until they were learnt took 53 s each and were passed at the first try on a later day 41% of the time; those left at the first clean pass took
+        /// 29 s and were passed 45% of the time. So more of it on the same day leaves nothing, but only 36% of the spots came back the day after when there was a Practice map that day.
+        /// Whether coming back then teaches more isn't known from it, so only half of the places do (<see cref="PracticeHalves"/>).
+        /// </remarks>
+        /// <param name="spots">What <see cref="Find"/> found.</param>
+        /// <param name="today">The day it is (<see cref="PracticeHistory.DayOf"/>).</param>
+        public IReadOnlyList<Spot> StuckYesterday(IReadOnlyList<Spot> spots, DateTime? today = null)
+        {
+            var day = today ?? PracticeHistory.DayOf(DateTime.UtcNow);
+
+            // Days without a play don't count: after a week off it's what they were at when they stopped.
+            var last = plays.Select(p => PracticeHistory.DayOf(((DateTime?)p.start["at"])?.ToUniversalTime() ?? default)).Where(d => d < day).DefaultIfEmpty().Max();
+
+            return last == default
+                ? spots
+                : spots.Select(s => s.LastDay == last && !s.PassedOnLastDay ? s with { Yesterday = PracticeHalves.Has("yesterday", s.Map, s.Start) } : s).ToList();
         }
 
         private IReadOnlyList<EarlierPlay> earlierPlaysOf(string map, string[] mods, IReadOnlyDictionary<string, SharedNotes> shared)
@@ -388,7 +412,15 @@ namespace osu.Game.Rulesets.Mods
         /// </remarks>
         /// <param name="chances">How likely each is missed at the first try the next time (<see cref="PartPrediction"/>): each gets its chance, and once that predicts better
         /// than the last result alone, they're chosen by it (<see cref="LikeliestMissed"/>). Null to leave them as they are.</param>
+        /// <returns>Before them, all of those that come back from the day before (<see cref="StuckYesterday"/>), however hard they are.</returns>
         public static IReadOnlyList<Spot> Hardest(IReadOnlyCollection<Spot> spots, DateTime? today = null, PartPrediction.Chances? chances = null)
+        {
+            var back = spots.Where(s => s.Yesterday == true).Select(s => chances?.With(s) ?? s).OrderByDescending(s => s.Predicted ?? 0).ThenBy(s => s.LastTried);
+
+            return back.Concat(hardest(spots, today, chances).Where(s => s.Yesterday != true)).ToList();
+        }
+
+        private static IReadOnlyList<Spot> hardest(IReadOnlyCollection<Spot> spots, DateTime? today, PartPrediction.Chances? chances)
         {
             if (chances != null)
             {
@@ -1631,7 +1663,9 @@ namespace osu.Game.Rulesets.Mods
         public IReadOnlyList<(Spot foundation, Spot before)> Foundations(IReadOnlyCollection<Spot> parts, IEnumerable<string> notes, Func<Spot, bool>? fits = null, DateTime? today = null)
         {
             var result = new List<(Spot foundation, Spot before)>();
-            var goals = parts.Where(p => !p.Timing && !p.Foundation).Select(p => PieceOf(p)).ToList();
+
+            // Nothing comes before what's back from the day before.
+            var goals = parts.Where(p => !p.Timing && !p.Foundation && p.Yesterday != true).Select(p => PieceOf(p)).ToList();
 
             // Without an SS to do they'd only be easy.
             if (goals.Count == 0 || plays.LastOrDefault(p => p.start["parts"] is JArray || p.start["mod"] != null).start is not JObject last || !needs_foundations.Contains((string?)last["mod"]))

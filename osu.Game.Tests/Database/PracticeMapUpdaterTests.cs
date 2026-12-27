@@ -215,6 +215,52 @@ namespace osu.Game.Tests.Database
         }
 
         /// <summary>
+        /// What the player got stuck at the last day they played comes first (<see cref="PracticeSpots.StuckYesterday"/>), in the map of the mode and in the one of every mode, and only until
+        /// it was tried. The other half of the places is where it would be anyway.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestYesterdayComesFirst(bool half)
+        {
+            AddStep("choose the half", () => PracticeHalves.InTests = half);
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(YesterdayRecord.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater());
+            });
+
+            play(stuck: true, other: 1);
+            play(stuck: true, other: 0);
+            update();
+
+            AddAssert("those of the last day", () => working.Beatmap.PracticeParts.Where(p => p.Yesterday == half).Select(p => p.Map), () => Is.EqualTo(Enumerable.Repeat(mapOf(0), 2)));
+            AddAssert("nothing else", () => working.Beatmap.PracticeParts.Any(p => p.Yesterday == !half), () => Is.False);
+            AddAssert("the ones of the day before are there too", () => working.Beatmap.PracticeParts.Any(p => p.Map == mapOf(1)));
+
+            if (half)
+            {
+                AddAssert("they come first", () => working.Beatmap.PracticeParts.Take(3).Select(p => p.Yesterday), () => Is.EqualTo(new bool?[] { true, true, null }));
+                AddAssert("also with every mode", () => ofEveryMode.PracticeParts.Take(3).Select(p => p.Yesterday), () => Is.EqualTo(new bool?[] { true, true, null }));
+            }
+
+            AddAssert("written down", () =>
+            {
+                using var stream = LocalStorage.GetStream(YesterdayRecord.FILENAME);
+                using var reader = new StreamReader(stream!);
+                return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Contains("\"first\":true", StringComparison.Ordinal));
+            }, () => Is.EqualTo(new[] { half, half }));
+
+            play(stuck: true, today: true);
+            update();
+            AddAssert("tried today, so they had their turn", () => working.Beatmap.PracticeParts.Count(p => p.Yesterday != null && p.Map == mapOf(0)), () => Is.Zero);
+            AddStep("both halves again", () => PracticeHalves.InTests = null);
+
+            string mapOf(int other) => importedSet.Beatmaps.Where(b => b.Ruleset.OnlineID == 0).ElementAt(other).MD5Hash;
+        }
+
+        /// <summary>
         /// The map of every mode has the hardest parts of each mode, taking turns.
         /// </summary>
         [Test]
