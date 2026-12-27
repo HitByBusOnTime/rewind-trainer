@@ -193,9 +193,11 @@ namespace osu.Game.Tests.NonVisual
             play(sameDay: true);
             Assert.That(found, Has.Count.EqualTo(1), "passed three times, but all on the day it was missed");
             Assert.That((found[0].Tries, found[0].Passed), Is.EqualTo((1, 0)));
+            Assert.That(found[0].TimesOnLastDay, Is.EqualTo(4));
 
             play();
             Assert.That((found[0].Tries, found[0].Passed), Is.EqualTo((2, 1)), "the next day counts");
+            Assert.That(found[0].TimesOnLastDay, Is.EqualTo(1));
 
             play(missed: new[] { 50 }, sameDay: true);
             Assert.That((found[0].Tries, found[0].Passed), Is.EqualTo((2, 1)), "a miss later that day doesn't count either");

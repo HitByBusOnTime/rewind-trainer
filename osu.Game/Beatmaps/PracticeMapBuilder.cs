@@ -110,7 +110,7 @@ namespace osu.Game.Beatmaps
 
                 var part = new PracticePart(source.Spot.Map, here[0].StartTime, here.Max(o => o.StartTime), here[0].StartTime + shift, settingsOf(playable, result.Difficulty, ruleset), source.Spot.Chosen, source.Spot.Random,
                     source.CountIn != null && beats < measure ? beats : null, source.Spot.Predicted, source.Spot.Timing, source.Spot.UsualNotBest, source.Spot.Jumps, source.Spot.Foundation,
-                    source.Spot.Accuracy, source.Spot.Sliders, source.Spot.Hidden, source.Spot.Leaving, source.Spot.Yesterday);
+                    source.Spot.Accuracy, source.Spot.Sliders, source.Spot.Hidden, source.Spot.Leaving, source.Spot.Yesterday, source.Spot.Due);
                 parts.Add(part);
 
                 // The time in the song is the one in the map without what the player set for it.
@@ -236,7 +236,7 @@ namespace osu.Game.Beatmaps
         public static int KeysOf(IBeatmap playable, RulesetInfo ruleset) => ruleset.OnlineID == 3 ? (playable as IBeatmapWithColumns)?.TotalColumns ?? 4 : 0;
 
         /// <summary>
-        /// Puts parts in an order to learn them in: what's back from the day before (<see cref="PracticeSpots.StuckYesterday"/>), then what was played the longest time ago first, each after what prepares it, and as few as possible of the same song one after another
+        /// Puts parts in an order to learn them in: what's back from the day before (<see cref="PracticeSpots.StuckYesterday"/>) and from earlier today, then what was played the longest time ago first, each after what prepares it, and as few as possible of the same song one after another
         /// (<see cref="PatternChain.Order"/>).
         /// </summary>
         /// <param name="spots">The parts.</param>

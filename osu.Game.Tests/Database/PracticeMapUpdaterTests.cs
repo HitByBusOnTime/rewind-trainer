@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Extensions;
@@ -258,6 +259,76 @@ namespace osu.Game.Tests.Database
             AddStep("both halves again", () => PracticeHalves.InTests = null);
 
             string mapOf(int other) => importedSet.Beatmaps.Where(b => b.Ruleset.OnlineID == 0).ElementAt(other).MD5Hash;
+        }
+
+        /// <summary>
+        /// Half of the spots come back the day they were missed at the first try, and more than once in a map. The others are there once, and once missed not before the next day
+        /// (<see cref="SameDayTrial"/>).
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestMissedTodayComesBackOrWaits(bool again)
+        {
+            AddStep("choose the half", () => PracticeHalves.InTests = again);
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(SameDayTrial.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater());
+            });
+
+            play(stuck: true, other: 1);
+            play(stuck: true);
+            update();
+
+            AddAssert("both are in the map", () => spotsIn(working.Beatmap.PracticeParts), () => Is.EqualTo(2));
+            AddAssert("nothing was missed today", () => missed(), () => Is.Empty);
+
+            play(stuck: true, today: true);
+            update();
+
+            AddAssert(again ? "they're back today" : "they wait for tomorrow", () => spotsIn(working.Beatmap.PracticeParts), () => Is.EqualTo(again ? 2 : 0));
+            AddAssert("the same in the map of every mode", () => spotsIn(ofEveryMode.PracticeParts), () => Is.EqualTo(again ? 2 : 0));
+            AddAssert("the ones that are back come first", () => string.Concat(working.Beatmap.PracticeParts.Select(p => p.Due ? '1' : '0')).TrimEnd('0'), () => Is.EqualTo(again ? "11" : string.Empty));
+            AddAssert("the others are there", () => working.Beatmap.PracticeParts.Count(p => p.Map != source.MD5Hash), () => Is.GreaterThanOrEqualTo(2));
+            AddAssert("nothing else brings their notes back", () => again || !working.Beatmap.PracticeParts.Any(p => missed().Any(m => p.Map == m.map && p.Start <= m.end && p.End >= m.start)));
+            AddAssert("written down, whether they come back or not", () => missed().Select(m => m.again), () => Is.EqualTo(new[] { again, again }));
+
+            update();
+            AddAssert("only once a day", () => missed(), () => Has.Length.EqualTo(2));
+            AddStep("both halves again", () => PracticeHalves.InTests = null);
+
+            int spotsIn(IEnumerable<PracticePart> parts) => parts.Where(p => p.Map == source.MD5Hash && p.Chosen == null && !p.Foundation && !p.Timing).Select(p => p.Start).Distinct().Count();
+
+            (string map, double start, double end, bool again)[] missed()
+            {
+                using var stream = LocalStorage.GetStream(SameDayTrial.FILENAME);
+                using var reader = new StreamReader(stream!);
+                return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l.StartsWith("{\"t\":\"missed\"", StringComparison.Ordinal)).Select(JObject.Parse)
+                             .Select(l => ((string)l["map"]!, (double)l["start"]!, (double)l["end"]!, (bool)l["again"]!)).ToArray();
+            }
+        }
+
+        /// <summary>
+        /// On a player's first day all there is was missed that day. A Practice map without any of it would look broken.
+        /// </summary>
+        [Test]
+        public void TestNothingWaitsWhenThereIsNothingElse()
+        {
+            AddStep("all of them would wait", () => PracticeHalves.InTests = false);
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(SameDayTrial.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { Endless = false });
+            });
+
+            play(stuck: true, today: true);
+            update();
+            AddAssert("both are there", () => working.Beatmap.PracticeParts.Count, () => Is.EqualTo(2));
+            AddStep("both halves again", () => PracticeHalves.InTests = null);
         }
 
         /// <summary>
@@ -543,12 +614,15 @@ namespace osu.Game.Tests.Database
         /// <summary>
         /// After its parts a Practice map goes on with them again, each time with the notes put elsewhere, and the harder ones more often.
         /// </summary>
-        [Test]
-        public void TestGoesOnWithThePartsElsewhere()
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestGoesOnWithThePartsElsewhere(bool comeBack)
         {
+            AddStep("choose the half", () => PracticeHalves.InTests = comeBack);
             AddStep("nothing played yet", () =>
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(SameDayTrial.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
                 Add(updater = new PracticeMapUpdater());
             });
@@ -561,6 +635,14 @@ namespace osu.Game.Tests.Database
             AddStep("make osu!'s", () => made = Task.Run(() => updater.Update(practice?.Beatmaps.FirstOrDefault(b => b.Ruleset.ShortName == "osu")?.ID ?? Guid.Empty)));
             AddUntilStep("made", () => made.IsCompleted);
             AddAssert("without an error", () => made.Exception, () => Is.Null);
+            AddStep("both halves again", () => PracticeHalves.InTests = null);
+
+            if (!comeBack)
+            {
+                AddAssert("the two parts once, as they'd wait for tomorrow", () => osuParts().Count, () => Is.EqualTo(2));
+                return;
+            }
+
             AddAssert("the two parts, then again", () => osuParts().Count, () => Is.GreaterThan(2));
             AddAssert("again they're the same parts", () => osuParts().Select(p => (p.Map, p.Start)).Distinct().Count(), () => Is.EqualTo(2));
             AddAssert("with the notes elsewhere each time", () => osuParts().Skip(2).Select(p => p.Random?.Settings).Distinct().Count(), () => Is.EqualTo(osuParts().Count - 2));

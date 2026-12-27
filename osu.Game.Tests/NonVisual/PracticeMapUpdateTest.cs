@@ -110,6 +110,21 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(gained(stuck, 2), Is.GreaterThan(5));
         }
 
+        /// <summary>
+        /// One that waits for tomorrow wouldn't be in the new map, so there's nothing to gain by it (<see cref="SameDayTrial"/>).
+        /// </summary>
+        [Test]
+        public void TestNotForWhatWaits()
+        {
+            var play = played(partsOf("hard0", "hard1", "hard2", "easy0", "easy1", "easy2"), 3, 0, 1, 2);
+
+            double without(params string[] waiting) => PracticeMapUpdate.SecondsGained(new[] { play }, play.Parts[2].At + part_length, learnt(), today, (ruleset, part) => ruleset == "osu" && waiting.Contains(part.Map));
+
+            Assert.That(without(), Is.EqualTo(gained(play, 3)));
+            Assert.That(without("hard0", "hard1"), Is.GreaterThan(0), "one is left");
+            Assert.That(without("hard0", "hard1", "hard2"), Is.Zero);
+        }
+
         [Test]
         public void TestThePlaySoFarCounts()
         {

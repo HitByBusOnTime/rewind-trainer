@@ -125,7 +125,7 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="pieceOf">What a part is made of, or null to leave them in the order they're given.</param>
         /// <remarks>
         /// As few as possible of the same song come one after another. Going back and forth between things is harder than doing one after another, and much more of it stays.
-        /// What's back from the day before (<see cref="PracticeSpots.StuckYesterday"/>) comes before all the others, in such an order as well.
+        /// What's back from the day before, and then from earlier today, comes before all the others (<see cref="PracticeSpots.Spot.Turn"/>), in such an order as well.
         /// </remarks>
         public static IReadOnlyList<PracticeSpots.Spot> Order(IEnumerable<PracticeSpots.Spot> parts, Func<PracticeSpots.Spot, Piece>? pieceOf = null)
         {
@@ -136,7 +136,8 @@ namespace osu.Game.Rulesets.Mods
 
             while (left.Count > 0)
             {
-                var next = left.Any(s => s.Yesterday == true) ? left.Where(s => s.Yesterday == true).ToList() : left;
+                int turn = left.Min(s => s.Turn);
+                var next = left.Where(s => s.Turn == turn).ToList();
 
                 // The song with the most left, or there would be only that one at the end.
                 var most = next.GroupBy(s => s.Map).OrderByDescending(g => g.Count()).First();
@@ -173,7 +174,7 @@ namespace osu.Game.Rulesets.Mods
 
                 foreach (var spot in left)
                 {
-                    if (spot.Map == goal.Spot.Map || spot.Map == last || (goal.Spot.Yesterday == true && spot.Yesterday != true))
+                    if (spot.Map == goal.Spot.Map || spot.Map == last || spot.Turn > goal.Spot.Turn)
                         continue;
 
                     double help = Help(pieces![spot], goal, played);

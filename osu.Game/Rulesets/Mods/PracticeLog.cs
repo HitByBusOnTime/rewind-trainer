@@ -183,7 +183,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 28,
+                v = 29,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -201,7 +201,7 @@ namespace osu.Game.Rulesets.Mods
                 // How many notes there should be between misses.
                 between = notesBetweenMisses,
                 // Where each part of a map made of other maps comes from, so what happens counts there too.
-                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, sliders = p.Sliders ? true : (bool?)null, leaving = p.Leaving ? true : (bool?)null, hidden = hidesParts ? p.Hidden : null, yesterday = p.Yesterday, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
+                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, sliders = p.Sliders ? true : (bool?)null, leaving = p.Leaving ? true : (bool?)null, hidden = hidesParts ? p.Hidden : null, yesterday = p.Yesterday, due = p.Due ? true : (bool?)null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
             });
         }
 

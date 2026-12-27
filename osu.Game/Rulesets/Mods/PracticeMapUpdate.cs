@@ -56,7 +56,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="time">How far the map got: the end of a part.</param>
         /// <param name="prediction">How likely each part is missed.</param>
         /// <param name="now">When it is.</param>
-        public static double SecondsGained(IReadOnlyList<Played> modes, double time, PartPrediction prediction, DateTime now)
+        /// <param name="waits">Whether a part played in a ruleset doesn't come back before tomorrow (<see cref="SameDayTrial"/>).</param>
+        public static double SecondsGained(IReadOnlyList<Played> modes, double time, PartPrediction prediction, DateTime now, Func<string, PracticePart, bool>? waits = null)
         {
             var parts = modes.SelectMany(m =>
             {
@@ -68,7 +69,7 @@ namespace osu.Game.Rulesets.Mods
             var ahead = parts.Skip(played).Take(played).Where(p => !p.part.Timing && !p.part.Foundation).ToList();
             var back = new List<(PracticePart part, Played mode, PartPrediction.Chances chances)>();
 
-            foreach (var p in parts.Take(played).Where(p => p.mode.ComesBack(p.part)))
+            foreach (var p in parts.Take(played).Where(p => p.mode.ComesBack(p.part) && waits?.Invoke(p.mode.Ruleset, p.part) != true))
             {
                 if (!ahead.Concat(back).Any(other => other.mode == p.mode && PartPrediction.IsMostlySame(other.part, p.part)))
                     back.Add(p);
