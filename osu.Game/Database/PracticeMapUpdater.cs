@@ -35,6 +35,8 @@ namespace osu.Game.Database
     public partial class PracticeMapUpdater : Component
     {
         public const string TITLE = "Practice";
+
+        private const string nothing_yet = "nothing to learn yet";
         private const string author = "Rewind Trainer";
 
         /// <summary>
@@ -640,6 +642,16 @@ namespace osu.Game.Database
             return new Guid(id);
         }
 
+        /// <summary>
+        /// Whether a map is one of the Practice maps.
+        /// </summary>
+        public static bool IsPracticeMap(BeatmapInfo beatmap) => beatmap.BeatmapSet?.ID == SET_ID;
+
+        /// <summary>
+        /// Whether a Practice map has nothing in it yet.
+        /// </summary>
+        public static bool IsEmpty(BeatmapInfo practice) => practice.DifficultyName.EndsWith(nothing_yet, StringComparison.Ordinal);
+
         private static string nameOf(RulesetInfo ruleset, int columns, int parts, int maps)
         {
             string name = ruleset.OnlineID == 3 && columns > 0 ? $"{columns}K" : ruleset.Name.TrimStart('o', 's', 'u', '!').Trim();
@@ -648,7 +660,7 @@ namespace osu.Game.Database
                 name = ruleset.Name;
 
             return parts == 0
-                ? $"{name}: nothing to learn yet"
+                ? $"{name}: {nothing_yet}"
                 : $"{name}: {"part".ToQuantity(parts)} of {"map".ToQuantity(maps)}";
         }
 

@@ -71,6 +71,10 @@ namespace osu.Game.Screens.Select
                 var groups = getGroups((List<CarouselItem>)items, criteria);
                 int displayedBeatmapsCount = 0;
 
+                // The place in the order to play them in. A map keeps its number in whatever group it is.
+                var places = criteria.Sort == SortMode.Practice ? ((List<CarouselItem>)items).Select((item, i) => (item, i)).ToDictionary(p => p.item, p => p.i + 1) : null;
+                var rounds = new Dictionary<Guid, int>();
+
                 foreach (var (group, itemsInGroup) in groups)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -126,7 +130,7 @@ namespace osu.Game.Screens.Select
                                 groupItem.NestedItemCount++;
                         }
 
-                        addItem(new CarouselItem(new GroupedBeatmap(group, beatmap))
+                        addItem(new CarouselItem(new GroupedBeatmap(group, beatmap) { Place = places?[item], Round = places == null ? 0 : rounds[beatmap.ID] = rounds.GetValueOrDefault(beatmap.ID, -1) + 1 })
                         {
                             DrawHeight = BeatmapSetsGroupedTogether ? PanelBeatmap.HEIGHT : PanelBeatmapStandalone.HEIGHT,
                         });
@@ -165,6 +169,9 @@ namespace osu.Game.Screens.Select
             if (criteria.Sort == SortMode.LastPlayed && criteria.Group == GroupMode.LastPlayed)
                 return false;
             if (criteria.Group == GroupMode.RankAchieved)
+                return false;
+            // Every map has its own place in the order.
+            if (criteria.Sort == SortMode.Practice)
                 return false;
 
             // In the majority case we group sets together for display.

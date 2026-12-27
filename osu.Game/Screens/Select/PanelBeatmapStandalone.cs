@@ -55,6 +55,11 @@ namespace osu.Game.Screens.Select
         private PanelSetBackground beatmapBackground = null!;
         private ScheduledDelegate? scheduledBackgroundRetrieval;
 
+        /// <summary>
+        /// The map's number in the order to play them in. Empty if there's none.
+        /// </summary>
+        internal OsuSpriteText Place { get; private set; } = null!;
+
         private OsuSpriteText titleText = null!;
         private OsuSpriteText artistText = null!;
         private PanelUpdateBeatmapButton updateButton = null!;
@@ -126,9 +131,24 @@ namespace osu.Game.Screens.Select
                             AutoSizeAxes = Axes.Both,
                             Children = new Drawable[]
                             {
-                                titleText = new OsuSpriteText
+                                new FillFlowContainer
                                 {
-                                    Font = OsuFont.Style.Heading2.With(typeface: Typeface.TorusAlternate, weight: FontWeight.Bold),
+                                    Direction = FillDirection.Horizontal,
+                                    AutoSizeAxes = Axes.Both,
+                                    Children = new Drawable[]
+                                    {
+                                        Place = new OsuSpriteText
+                                        {
+                                            Font = OsuFont.Style.Heading2.With(typeface: Typeface.TorusAlternate, weight: FontWeight.Bold),
+                                            Colour = colourProvider.Highlight1,
+                                            Margin = new MarginPadding { Right = 6 },
+                                            Alpha = 0,
+                                        },
+                                        titleText = new OsuSpriteText
+                                        {
+                                            Font = OsuFont.Style.Heading2.With(typeface: Typeface.TorusAlternate, weight: FontWeight.Bold),
+                                        },
+                                    },
                                 },
                                 artistText = new OsuSpriteText
                                 {
@@ -253,6 +273,21 @@ namespace osu.Game.Screens.Select
             updateKeyCount();
         }
 
+        private int? place;
+
+        /// <summary>
+        /// The same panel stays when the map gets another place in the order.
+        /// </summary>
+        private void updatePlace()
+        {
+            if (Item?.Model is not GroupedBeatmap model || model.Place == place)
+                return;
+
+            place = model.Place;
+            Place.Text = place == null ? string.Empty : $"{place}.";
+            Place.Alpha = place == null ? 0 : 1;
+        }
+
         protected override void FreeAfterUse()
         {
             base.FreeAfterUse();
@@ -293,6 +328,8 @@ namespace osu.Game.Screens.Select
                 starDifficultyCancellationSource?.Cancel();
                 starDifficultyCancellationSource = null;
             }
+
+            updatePlace();
 
             // Dirty hack to make sure we don't take up spacing in parent fill flow when not displaying a rank.
             // I can't find a better way to do this.

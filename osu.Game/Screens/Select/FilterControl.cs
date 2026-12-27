@@ -271,7 +271,14 @@ namespace osu.Game.Screens.Select
             difficultyRangeSlider.UpperBound.BindValueChanged(_ => debouncedUpdateCriteria());
 
             showConvertedBeatmapsButton.Active.BindValueChanged(_ => updateCriteria());
-            sortDropdown.Current.BindValueChanged(_ => updateCriteria());
+            sortDropdown.Current.BindValueChanged(sort =>
+            {
+                // Rewind Trainer: it's one list, from the first map to play to the last. Groups would tear it apart, so it starts without. They can be turned on again.
+                if (sort.NewValue == SortMode.Practice)
+                    config.SetValue(OsuSetting.SongSelectGroupMode, GroupMode.None);
+
+                updateCriteria();
+            });
             groupDropdown.Current.BindValueChanged(_ => updateCriteria());
             configCollectionFilter.BindValueChanged(_ => updateCriteria());
             collectionsSubscription = realm.RegisterForNotifications(r => r.All<BeatmapCollection>(), (_, changeSet) =>

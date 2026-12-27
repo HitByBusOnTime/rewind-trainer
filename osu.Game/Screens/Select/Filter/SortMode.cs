@@ -1,6 +1,7 @@
 ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System.ComponentModel;
 using osu.Framework.Localisation;
 using osu.Game.Localisation;
 
@@ -34,6 +35,12 @@ namespace osu.Game.Screens.Select.Filter
 
         [LocalisableDescription(typeof(SongSelectStrings), nameof(SongSelectStrings.Length))]
         Length,
+
+        /// <summary>
+        /// Rewind Trainer: the order to play the maps in that helps this player most (<see cref="Rulesets.Mods.PracticeOrder"/>).
+        /// </summary>
+        [Description("Practice")]
+        Practice,
 
         // // todo: pending support (https://github.com/ppy/osu/issues/4917)
         // [LocalisableDescription(typeof(SongSelectStrings), nameof(SongSelectStrings.RankAchieved))]

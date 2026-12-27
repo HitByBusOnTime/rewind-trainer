@@ -453,7 +453,8 @@ namespace osu.Game.Tests.Visual.SongSelect
 
             AddStep("press enter", () => InputManager.Key(Key.Enter));
 
-            AddAssert("sort mode is length", () => this.ChildrenOfType<ShearedDropdown<SortMode>>().Single().Current.Value, () => Is.EqualTo(SortMode.Length));
+            // Rewind Trainer: "Practice" comes between "Length" and "Source".
+            AddAssert("sort mode is practice", () => this.ChildrenOfType<ShearedDropdown<SortMode>>().Single().Current.Value, () => Is.EqualTo(SortMode.Practice));
             AddAssert("beatmap not changed", () => Beatmap.Value.BeatmapInfo, () => Is.EqualTo(firstBeatmap));
         }
 

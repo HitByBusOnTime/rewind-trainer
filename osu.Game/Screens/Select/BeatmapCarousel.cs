@@ -20,6 +20,7 @@ using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Pooling;
 using osu.Framework.Localisation;
 using osu.Framework.Logging;
+using osu.Framework.Platform;
 using osu.Framework.Threading;
 using osu.Framework.Utils;
 using osu.Game.Beatmaps;
@@ -31,6 +32,7 @@ using osu.Game.Graphics.Carousel;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Online.API;
 using osu.Game.Rulesets;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Scoring;
 using Realms;
 
@@ -104,7 +106,7 @@ namespace osu.Game.Screens.Select
             Filters = new ICarouselFilter[]
             {
                 new BeatmapCarouselFilterMatching(() => Criteria!),
-                new BeatmapCarouselFilterSorting(() => Criteria!) { GetStarRating = starRatingFor },
+                new BeatmapCarouselFilterSorting(() => Criteria!) { GetStarRating = starRatingFor, GetPracticeOrder = GetPracticeOrder },
                 grouping = new BeatmapCarouselFilterGrouping
                 {
                     GetCriteria = () => Criteria!,
@@ -280,7 +282,8 @@ namespace osu.Game.Screens.Select
                                     // we don't know in which group the matching new beatmap is, but that's fine - we can keep the previous one for now.
                                     // we are about to modify `Items`, which - if required - will trigger a re-filter,
                                     // which will pick a correct group - if one is present - via `HandleFilterCompleted()`.
-                                    RequestSelection(new GroupedBeatmap(CurrentGroupedBeatmap?.Group, matchingNewBeatmap));
+                                    // Rewind Trainer: it stays in its place in the order to play them in, too.
+                                    RequestSelection(CurrentGroupedBeatmap is GroupedBeatmap current ? current with { Beatmap = matchingNewBeatmap } : new GroupedBeatmap(null, matchingNewBeatmap));
                                 }
                             }
 
@@ -510,7 +513,8 @@ namespace osu.Game.Screens.Select
                     var newSelection = GetCarouselItems()?
                                        .Select(i => i.Model)
                                        .OfType<GroupedBeatmap>()
-                                       .FirstOrDefault(gb => CheckModelEquality(gb.Beatmap, selection.Beatmap));
+                                       .Where(gb => CheckModelEquality(gb.Beatmap, selection.Beatmap))
+                                       .MinBy(gb => Math.Abs(gb.Round - selection.Round));
 
                     // Only change the selection if we actually got a positive hit.
                     // This is necessary so that selection isn't lost if the panel reappears later due to e.g. unapplying some filter criteria that made it disappear in the first place.
@@ -993,6 +997,16 @@ namespace osu.Game.Screens.Select
         /// </remarks>
         protected HashSet<int> GetFavouriteBeatmapSets() => api.LocalUserState.FavouriteBeatmapSets.ToHashSet();
 
+        [Resolved]
+        private Storage storage { get; set; } = null!;
+
+        private PracticeOrderCache? practiceOrder;
+
+        /// <summary>
+        /// The order to play maps in, by what the player did so far.
+        /// </summary>
+        protected virtual PracticeOrder GetPracticeOrder(string ruleset) => LazyInitializer.EnsureInitialized(ref practiceOrder, () => new PracticeOrderCache(storage)).Get(ruleset);
+
         #endregion
 
         #region Drawable pooling
@@ -1357,5 +1371,20 @@ namespace osu.Game.Screens.Select
     /// The purpose of this model is to support showing multiple copies of a beatmap, which can occur if a beatmap appears in multiple groups
     /// (most prominently, collections group mode).
     /// </summary>
-    public record GroupedBeatmap(GroupDefinition? Group, BeatmapInfo Beatmap);
+    public record GroupedBeatmap(GroupDefinition? Group, BeatmapInfo Beatmap)
+    {
+        /// <summary>
+        /// Its place in the order to play maps in, from 1. Null if there's none. It's the same map wherever it is, so this isn't compared.
+        /// </summary>
+        public int? Place { get; init; }
+
+        /// <summary>
+        /// Which time it is that this map comes, from 0, as the Practice map is there more than once.
+        /// </summary>
+        public int Round { get; init; }
+
+        public virtual bool Equals(GroupedBeatmap? other) => other != null && EqualityComparer<GroupDefinition?>.Default.Equals(Group, other.Group) && Beatmap.Equals(other.Beatmap) && Round == other.Round;
+
+        public override int GetHashCode() => HashCode.Combine(Group, Beatmap, Round);
+    }
 }

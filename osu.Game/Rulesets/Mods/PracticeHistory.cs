@@ -931,7 +931,7 @@ namespace osu.Game.Rulesets.Mods
         /// The places that were missed in a play, to look up in another one.
         /// </summary>
         /// <param name="At">When it started, in UTC. Default if the record doesn't say.</param>
-        private record PlayedPlaces(string Map, IReadOnlyList<PracticePart> Parts, string Mods, DateTime At)
+        internal record PlayedPlaces(string Map, IReadOnlyList<PracticePart> Parts, string Mods, DateTime At)
         {
             public readonly List<JObject> Lines = new List<JObject>();
 
@@ -974,6 +974,61 @@ namespace osu.Game.Rulesets.Mods
 
                 return !missed.Any(m => m >= here - before && m <= here + near);
             }
+        }
+
+        /// <summary>
+        /// A play, for finding out in which order the player does best.
+        /// </summary>
+        /// <param name="Id">The play's id.</param>
+        /// <param name="At">When it started, in UTC.</param>
+        /// <param name="Seconds">How long it took. Zero if the game was closed before its end.</param>
+        /// <param name="IsThisMode">Whether it was in the mode asked for. If not, nothing else is known about it.</param>
+        /// <param name="Stars">How hard the map is.</param>
+        /// <param name="Speed">The speed the player held.</param>
+        /// <param name="GotFar">Whether they played enough of it to tell anything.</param>
+        /// <param name="Places">Where they were, and what they missed.</param>
+        internal record PlayInOrder(string Id, DateTime At, double Seconds, bool IsThisMode, double Stars, double? Speed, bool GotFar, PlayedPlaces Places);
+
+        /// <summary>
+        /// All plays with a rewind mod, in any mode, oldest first.
+        /// </summary>
+        /// <param name="lines">What was recorded about all maps.</param>
+        /// <param name="ruleset">The short name of the ruleset to tell more about.</param>
+        internal static IReadOnlyList<PlayInOrder> PlaysInOrder(IEnumerable<string> lines, string ruleset)
+        {
+            var byId = new Dictionary<string, (JObject start, PlayedPlaces places, bool here)>();
+            var ends = new Dictionary<string, JObject>();
+
+            foreach (string text in lines)
+            {
+                if (isType(text, "play"))
+                {
+                    if (Parse(text) is JObject play && (string?)play["map"] is string map && ((DateTime?)play["at"])?.ToUniversalTime() is DateTime at)
+                        byId[IdOf(text)] = (play, new PlayedPlaces(map, partsOf(play), string.Empty, at), (string?)play["ruleset"] == ruleset);
+                }
+                else if (byId.TryGetValue(IdOf(text), out var known))
+                {
+                    if (isType(text, "end"))
+                    {
+                        if (Parse(text) is not JObject end)
+                            continue;
+
+                        ends[IdOf(text)] = end;
+                        known.places.Lines.Add(end);
+                    }
+                    else if (known.here && (isType(text, "rewind") || isType(text, "slip")) && Parse(text) is JObject line)
+                        known.places.Lines.Add(line);
+                }
+            }
+
+            return byId.Select(p =>
+            {
+                var end = ends.GetValueOrDefault(p.Key);
+                var (start, places, here) = p.Value;
+
+                return new PlayInOrder(p.Key, places.At, (double?)end?["real"] ?? 0, here, (double?)start["stars"] ?? 0,
+                    ((double?)end?["usualSpeed"] ?? (double?)end?["mapSpeed"]) is > 0 and double speed ? speed : null, end != null && gotFar(start, end), places);
+            }).OrderBy(p => p.At).ToArray();
         }
 
         /// <summary>

@@ -7,7 +7,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using osu.Game.Beatmaps;
+using osu.Game.Database;
 using osu.Game.Graphics.Carousel;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Screens.Select.Filter;
 using osu.Game.Utils;
 
@@ -24,6 +26,11 @@ namespace osu.Game.Screens.Select
         /// </summary>
         public Func<BeatmapInfo, double> GetStarRating { get; init; } = static b => b.StarRating;
 
+        /// <summary>
+        /// The order to play maps in, for a mode by its short name.
+        /// </summary>
+        public Func<string, PracticeOrder> GetPracticeOrder { get; init; } = static _ => new PracticeOrder();
+
         public BeatmapCarouselFilterSorting(Func<FilterCriteria> getCriteria)
         {
             this.getCriteria = getCriteria;
@@ -37,6 +44,9 @@ namespace osu.Game.Screens.Select
             bool groupedSets = BeatmapCarouselFilterGrouping.ShouldGroupBeatmapsTogether(criteria);
 
             BeatmapItemsCount = items.Count();
+
+            if (criteria.Sort == SortMode.Practice)
+                return inPracticeOrder(items, criteria);
 
             return items.Order(Comparer<CarouselItem>.Create((a, b) =>
             {
@@ -55,6 +65,32 @@ namespace osu.Game.Screens.Select
                 return compare(ab, bb, criteria.Sort, aggregate: false, stars);
             })).ToList();
         }, cancellationToken).ConfigureAwait(false);
+
+        private List<CarouselItem> inPracticeOrder(IEnumerable<CarouselItem> items, FilterCriteria criteria)
+        {
+            var ruleset = criteria.Ruleset?.CreateInstance();
+            bool hasKeys = ruleset?.GameplayVariants.Count() > 1;
+
+            // Someone who searches wants to find a map wherever it is.
+            bool searching = criteria.SearchTerms.Length > 0;
+            var there = new HashSet<CarouselItem>();
+
+            var arranged = GetPracticeOrder(criteria.Ruleset?.ShortName ?? string.Empty).Arrange(items, i =>
+            {
+                var beatmap = (BeatmapInfo)i.Model;
+
+                if (!PracticeMapUpdater.IsPracticeMap(beatmap))
+                    return new PracticeOrder.Map(beatmap.MD5Hash, GetStarRating(beatmap), beatmap.LastPlayed, false, hasKeys ? ruleset!.GetVariantForBeatmap(beatmap, criteria.Mods) : 0, beatmap.Length / 1000);
+
+                // One of another mode, or without anything in it yet, is nothing to play here.
+                return PracticeMapUpdater.IsEmpty(beatmap) || criteria.Ruleset != null && beatmap.Ruleset.ShortName != criteria.Ruleset.ShortName
+                    ? new PracticeOrder.Map(beatmap.MD5Hash, 0, null, false)
+                    : new PracticeOrder.Map(beatmap.MD5Hash, 0, null, true);
+            }, searching);
+
+            // The Practice map comes more than once, each time with a panel of its own.
+            return arranged.Select(i => there.Add(i) ? i : new CarouselItem(i.Model)).ToList();
+        }
 
         private static int compare(BeatmapInfo a, BeatmapInfo b, SortMode sort, bool aggregate, Func<BeatmapInfo, double> stars)
         {

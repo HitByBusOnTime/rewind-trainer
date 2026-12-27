@@ -9,7 +9,10 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using osu.Framework.Extensions.IEnumerableExtensions;
 using osu.Game.Beatmaps;
+using osu.Game.Database;
 using osu.Game.Graphics.Carousel;
+using osu.Game.Rulesets.Osu;
+using osu.Game.Rulesets.Taiko;
 using osu.Game.Screens.Select;
 using osu.Game.Screens.Select.Filter;
 using osu.Game.Tests.Resources;
@@ -203,6 +206,44 @@ namespace osu.Game.Tests.Visual.SongSelect
             results = await runSorting(SortMode.Artist, beatmapSets);
 
             Assert.That(results.Select(b => b.BeatmapSet!.DateAdded), Is.Ordered.Descending);
+        }
+
+        /// <summary>
+        /// Rewind Trainer: the order to play maps in. The Practice map comes back after every few maps. Those of other modes, or with nothing in them, aren't something to play, so they only show when searching.
+        /// </summary>
+        [Test]
+        public async Task TestPracticeOrder()
+        {
+            var set = TestResources.CreateTestBeatmapSetInfo(3);
+            var practice = TestResources.CreateTestBeatmapSetInfo(3);
+            practice.ID = PracticeMapUpdater.SET_ID;
+
+            for (int i = 0; i < 3; i++)
+            {
+                set.Beatmaps[i].MD5Hash = $"map{i}";
+                set.Beatmaps[i].StarRating = 5 - i;
+                set.Beatmaps[i].LastPlayed = null;
+
+                practice.Beatmaps[i].MD5Hash = $"practice{i}";
+                practice.Beatmaps[i].StarRating = 1;
+                practice.Beatmaps[i].LastPlayed = DateTimeOffset.Now.AddDays(-1);
+                practice.Beatmaps[i].Ruleset = i == 1 ? new TaikoRuleset().RulesetInfo : new OsuRuleset().RulesetInfo;
+                practice.Beatmaps[i].DifficultyName = i == 2 ? "Standard: nothing to learn yet" : "Standard: 5 parts of 2 maps";
+            }
+
+            var criteria = new FilterCriteria { Sort = SortMode.Practice, Ruleset = new OsuRuleset().RulesetInfo };
+            var items = new[] { set, practice }.SelectMany(s => s.Beatmaps.Select(b => new CarouselItem(b))).ToList();
+            var sorted = await new BeatmapCarouselFilterSorting(() => criteria).Run(items, CancellationToken.None);
+
+            // The easiest ones first, for someone who hasn't played yet.
+            var today = new[] { practice.Beatmaps[0], set.Beatmaps[2], set.Beatmaps[1], practice.Beatmaps[0], set.Beatmaps[0], practice.Beatmaps[0] };
+            Assert.That(sorted.Take(6).Select(i => i.Model), Is.EqualTo(today));
+            Assert.That(sorted, Has.Count.EqualTo(6));
+            Assert.That(sorted, Is.Unique, "each has a panel of its own");
+
+            // Someone who searches finds everything.
+            criteria.SearchText = "a";
+            Assert.That((await new BeatmapCarouselFilterSorting(() => criteria).Run(items, CancellationToken.None)).Select(i => i.Model), Is.EqualTo(today.Concat(new[] { practice.Beatmaps[1], practice.Beatmaps[2] })));
         }
 
         private static async Task<IEnumerable<BeatmapInfo>> runSorting(SortMode sort, List<BeatmapSetInfo> beatmapSets)

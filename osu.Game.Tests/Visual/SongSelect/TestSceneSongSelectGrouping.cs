@@ -6,16 +6,21 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using osu.Framework.Allocation;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Platform;
 using osu.Framework.Testing;
 using osu.Framework.Utils;
 using osu.Game.Beatmaps;
 using osu.Game.Collections;
+using osu.Game.Configuration;
+using osu.Game.Database;
 using osu.Game.Extensions;
 using osu.Game.Localisation;
 using osu.Game.Models;
 using osu.Game.Online.API;
 using osu.Game.Online.API.Requests.Responses;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Scoring;
 using osu.Game.Screens.Select;
 using osu.Game.Screens.Select.Filter;
@@ -90,6 +95,109 @@ namespace osu.Game.Tests.Visual.SongSelect
 
         #region Collection grouping
 
+        /// <summary>
+        /// Rewind Trainer: the Practice map comes back after every few maps. Playing it the second time must not lead back to the first, or what's next would be wrong.
+        /// </summary>
+        [Test]
+        public void TestPracticeMapMoreThanOnce()
+        {
+            foreach (double star in new[] { 1.5, 2.5, 3.5 })
+                ImportBeatmapForRuleset(set =>
+                {
+                    foreach (var beatmap in set.Beatmaps)
+                        beatmap.StarRating = star;
+                }, 1, 0);
+
+            ImportBeatmapForRuleset(set =>
+            {
+                set.ID = PracticeMapUpdater.SET_ID;
+                foreach (var beatmap in set.Beatmaps)
+                    beatmap.StarRating = 9;
+            }, 1, 0);
+
+            AddStep("nothing played with a rewind mod yet", () => Dependencies.Get<Storage>().Delete(PracticeLog.FILENAME));
+
+            LoadSongSelect();
+            SortBy(SortMode.Practice);
+            WaitForFiltering();
+            AddAssert("after every two maps", () => shown().Select(m => m.Beatmap.StarRating), () => Is.EqualTo(new[] { 9, 1.5, 2.5, 9, 3.5, 9 }));
+            AddAssert("numbered through", () => shown().Select(m => m.Place), () => Is.EqualTo(new int?[] { 1, 2, 3, 4, 5, 6 }));
+
+            AddStep("select the second one", () => Carousel.ChildrenOfType<PanelBeatmapStandalone>().Single(p => (p.Item?.Model as GroupedBeatmap)?.Place == 4).TriggerClick());
+            AddUntilStep("selected", () => Beatmap.Value.BeatmapInfo.StarRating, () => Is.EqualTo(9));
+            isStillTheSecond();
+            AddAssert("only one is", () => Carousel.ChildrenOfType<PanelBeatmapStandalone>().Count(p => p.Item != null && p.Selected.Value), () => Is.EqualTo(1));
+
+            // It's made again after every play.
+            AddStep("it changes", () => Dependencies.Get<RealmAccess>().Write(r =>
+            {
+                var beatmap = r.Find<BeatmapSetInfo>(PracticeMapUpdater.SET_ID)!.Beatmaps.Single();
+
+                beatmap.DifficultyName = "Standard: 5 parts of 2 maps";
+                beatmap.Hash = beatmap.MD5Hash = "changed";
+            }));
+            AddUntilStep("changed in the list", () => shown().Where(m => m.Beatmap.StarRating == 9).Select(m => m.Beatmap.Hash), () => Is.All.EqualTo("changed"));
+            WaitForFiltering();
+            isStillTheSecond();
+
+            SortBy(SortMode.Difficulty);
+            WaitForFiltering();
+            AddAssert("once in the other orders", () => shown().Count(m => m.Beatmap.StarRating == 9), () => Is.EqualTo(1));
+
+            void isStillTheSecond() => AddUntilStep("still the second", () => (Carousel.CurrentGroupedBeatmap?.Place, Carousel.CurrentGroupedBeatmap?.Round), () => Is.EqualTo(((int?)4, (int?)1)));
+
+            GroupedBeatmap[] shown() => Carousel.GetCarouselItems()!.Select(i => i.Model).OfType<GroupedBeatmap>().ToArray();
+        }
+
+        /// <summary>
+        /// Rewind Trainer: sorted by "Practice", the maps to play are one after the other, with their numbers.
+        /// </summary>
+        [Test]
+        public void TestPracticeOrder()
+        {
+            foreach (double star in new[] { 3.5, 1.5, 2.5 })
+                ImportBeatmapForRuleset(set =>
+                {
+                    foreach (var beatmap in set.Beatmaps)
+                    {
+                        beatmap.StarRating = star;
+                        beatmap.LastPlayed = star > 2 ? DateTimeOffset.Now.AddDays(-star) : null;
+                    }
+                }, 1, 0);
+
+            AddStep("nothing played with a rewind mod yet", () => Dependencies.Get<Storage>().Delete(PracticeLog.FILENAME));
+
+            LoadSongSelect();
+            GroupBy(GroupMode.Difficulty);
+            WaitForFiltering();
+            AddAssert("no numbers", () => numbers(), () => Is.Empty);
+
+            SortBy(SortMode.Practice);
+            WaitForFiltering();
+            AddAssert("one list", () => Config.Get<GroupMode>(OsuSetting.SongSelectGroupMode), () => Is.EqualTo(GroupMode.None));
+            AddAssert("what's new, then what wasn't played for longest", () => shown().Select(m => m.Beatmap.StarRating), () => Is.EqualTo(new[] { 1.5, 3.5, 2.5 }));
+            AddUntilStep("numbered from the first", () => numbers(), () => Is.EqualTo(new[] { "1.", "2.", "3." }));
+
+            AddStep("select the first", () => Beatmap.Value = Beatmaps.GetWorkingBeatmap(shown().First().Beatmap));
+            SortBy(SortMode.Difficulty);
+            WaitForFiltering();
+            AddUntilStep("no numbers", () => numbers(), () => Is.Empty);
+
+            SortBy(SortMode.Practice);
+            WaitForFiltering();
+            AddUntilStep("numbers again", () => numbers(), () => Is.EqualTo(new[] { "1.", "2.", "3." }));
+            AddAssert("still selected", () => Carousel.CurrentGroupedBeatmap?.Beatmap.StarRating, () => Is.EqualTo(1.5));
+
+            GroupBy(GroupMode.Difficulty);
+            WaitForFiltering();
+            AddAssert("groups can be turned on again", () => shown().Select(m => (m.Beatmap.StarRating, m.Place)), () => Is.EqualTo(new (double, int?)[] { (1.5, 1), (2.5, 3), (3.5, 2) }));
+
+            GroupedBeatmap[] shown() => Carousel.GetCarouselItems()!.Select(i => i.Model).OfType<GroupedBeatmap>().ToArray();
+
+            string[] numbers() => Carousel.ChildrenOfType<PanelBeatmapStandalone>().Where(p => p.Item != null).OrderBy(p => p.Item!.CarouselYPosition)
+                                          .Select(p => p.Place.Text.ToString()).Where(t => t.Length > 0).ToArray();
+        }
+
         [Test]
         public void TestCollectionGrouping()
         {
@@ -103,7 +211,7 @@ namespace osu.Game.Tests.Visual.SongSelect
             {
                 beatmapSets = Beatmaps.GetAllUsableBeatmapSets().OrderBy(b => b.OnlineID).ToArray();
 
-                Realm.Write(r =>
+                Dependencies.Get<RealmAccess>().Write(r =>
                 {
                     r.RemoveAll<BeatmapCollection>();
                     r.Add(new BeatmapCollection("My Collection #1", beatmapSets[0].Beatmaps.Select(b => b.MD5Hash).ToList()));
@@ -133,7 +241,7 @@ namespace osu.Game.Tests.Visual.SongSelect
             {
                 beatmapSet = Beatmaps.GetAllUsableBeatmapSets().Single();
 
-                Realm.Write(r =>
+                Dependencies.Get<RealmAccess>().Write(r =>
                 {
                     r.RemoveAll<BeatmapCollection>();
                     r.Add(new BeatmapCollection("My Collection #4"));
@@ -154,7 +262,7 @@ namespace osu.Game.Tests.Visual.SongSelect
 
             AddStep("add beatmap to collection", () =>
             {
-                Realm.Write(r =>
+                Dependencies.Get<RealmAccess>().Write(r =>
                 {
                     var collection = r.All<BeatmapCollection>().Single();
                     collection.BeatmapMD5Hashes.AddRange(beatmapSet.Beatmaps.Select(b => b.MD5Hash));
