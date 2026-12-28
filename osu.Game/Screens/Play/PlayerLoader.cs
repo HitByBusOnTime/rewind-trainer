@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using ManagedBass.Fx;
@@ -171,6 +172,21 @@ namespace osu.Game.Screens.Play
 
         private PlayerLoaderDisclaimer? epilepsyWarning;
 
+        /// <summary>
+        /// Rewind Trainer: the map that's shown.
+        /// </summary>
+        private Guid shownMap;
+
+        /// <summary>
+        /// Rewind Trainer: what's said about the map itself, and goes when another one is played.
+        /// </summary>
+        private readonly List<Drawable> mapDisclaimers = new List<Drawable>();
+
+        /// <summary>
+        /// Rewind Trainer: what's played after the first map, if they're played one after the other.
+        /// </summary>
+        public MapsInOrder? MapsInOrder { get; init; }
+
         protected bool QuickRestart { get; private set; }
 
         private IDisposable? highPerformanceSession;
@@ -206,6 +222,8 @@ namespace osu.Game.Screens.Play
             showStoryboards = config.GetBindable<bool>(OsuSetting.ShowStoryboard);
 
             const float padding = 25;
+
+            shownMap = Beatmap.Value.BeatmapInfo.ID;
 
             InternalChildren = new Drawable[]
             {
@@ -308,9 +326,7 @@ namespace osu.Game.Screens.Play
             };
 
             if (Beatmap.Value.Beatmap.EpilepsyWarning)
-            {
-                disclaimers.Add(epilepsyWarning = new PlayerLoaderDisclaimer(PlayerLoaderStrings.EpilepsyWarningTitle, PlayerLoaderStrings.EpilepsyWarningContent));
-            }
+                addEpilepsyWarning();
 
             if (!string.IsNullOrEmpty(api.ScoreProcessingNoticeUrl))
             {
@@ -324,16 +340,61 @@ namespace osu.Game.Screens.Play
                 });
             }
 
+            addStatusDisclaimer();
+        }
+
+        private void addEpilepsyWarning() => addMapDisclaimer(epilepsyWarning = new PlayerLoaderDisclaimer(PlayerLoaderStrings.EpilepsyWarningTitle, PlayerLoaderStrings.EpilepsyWarningContent));
+
+        private void addStatusDisclaimer()
+        {
             switch (Beatmap.Value.BeatmapInfo.Status)
             {
                 case BeatmapOnlineStatus.Loved:
-                    disclaimers.Add(new PlayerLoaderDisclaimer(PlayerLoaderStrings.LovedBeatmapDisclaimerTitle, PlayerLoaderStrings.LovedBeatmapDisclaimerContent));
+                    addMapDisclaimer(new PlayerLoaderDisclaimer(PlayerLoaderStrings.LovedBeatmapDisclaimerTitle, PlayerLoaderStrings.LovedBeatmapDisclaimerContent));
                     break;
 
                 case BeatmapOnlineStatus.Qualified:
-                    disclaimers.Add(new PlayerLoaderDisclaimer(PlayerLoaderStrings.QualifiedBeatmapDisclaimerTitle, PlayerLoaderStrings.QualifiedBeatmapDisclaimerContent));
+                    addMapDisclaimer(new PlayerLoaderDisclaimer(PlayerLoaderStrings.QualifiedBeatmapDisclaimerTitle, PlayerLoaderStrings.QualifiedBeatmapDisclaimerContent));
                     break;
             }
+        }
+
+        private void addMapDisclaimer(PlayerLoaderDisclaimer disclaimer)
+        {
+            mapDisclaimers.Add(disclaimer);
+            disclaimers.Add(disclaimer);
+        }
+
+        /// <summary>
+        /// Rewind Trainer: shows the map that's played now, where it's another one than before.
+        /// </summary>
+        private void showAnotherMap()
+        {
+            shownMap = Beatmap.Value.BeatmapInfo.ID;
+
+            MetadataInfo.ReleaseLogoFacade();
+            content.Remove(MetadataInfo, true);
+            content.Add(MetadataInfo = new BeatmapMetadataDisplay(Beatmap.Value, Mods, content.LogoFacade)
+            {
+                Anchor = Anchor.Centre,
+                Origin = Anchor.Centre,
+            });
+
+            foreach (var disclaimer in mapDisclaimers)
+                disclaimers.Remove(disclaimer, true);
+
+            mapDisclaimers.Clear();
+            epilepsyWarning = null;
+
+            if (Beatmap.Value.Beatmap.EpilepsyWarning)
+            {
+                addEpilepsyWarning();
+                epilepsyWarning!.Alpha = showStoryboards.Value ? 1 : 0;
+            }
+
+            addStatusDisclaimer();
+
+            ApplyToBackground(b => b.Beatmap = Beatmap.Value);
         }
 
         protected override void LoadComplete()
@@ -403,7 +464,10 @@ namespace osu.Game.Screens.Play
             playerConsumed = false;
             cancelLoad();
 
-            sampleRestart.Play();
+            if (shownMap != Beatmap.Value.BeatmapInfo.ID)
+                showAnotherMap();
+            else
+                sampleRestart.Play();
 
             contentIn();
         }
@@ -556,6 +620,7 @@ namespace osu.Game.Screens.Play
             CurrentPlayer.RestartCount = restartCount++;
             CurrentPlayer.PrepareLoaderForRestart = prepareForRestart;
             CurrentPlayer.ChangeBeatmapForRestart = next => Beatmap.Value = next;
+            CurrentPlayer.MapsInOrder = MapsInOrder;
 
             LoadTask = LoadComponentAsync(CurrentPlayer, _ =>
             {

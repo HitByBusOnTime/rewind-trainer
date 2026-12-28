@@ -71,7 +71,8 @@ namespace osu.Game.Tests.Database
         /// <param name="share">Played in every mode: this mode's share of the map.</param>
         /// <param name="keys">Played in mania with this many keys (a mod of the number of keys).</param>
         /// <param name="other">Another map of the set, by its place among the osu! maps.</param>
-        private void play(bool stuck, int? seed = null, string ruleset = "osu", bool today = false, bool share = false, int? keys = null, int other = 0) => AddStep($"play it in {ruleset}{(keys == null ? "" : $" {keys}K")}, {(stuck ? "getting stuck" : "without a miss")}", () =>
+        /// <param name="seconds">How long it took.</param>
+        private void play(bool stuck, int? seed = null, string ruleset = "osu", bool today = false, bool share = false, int? keys = null, int other = 0, double? seconds = null) => AddStep($"play it in {ruleset}{(keys == null ? "" : $" {keys}K")}, {(stuck ? "getting stuck" : "without a miss")}", () =>
         {
             var source = importedSet.Beatmaps.Where(b => b.Ruleset.OnlineID == 0).ElementAt(other);
             double[] notes = beatmaps.GetWorkingBeatmap(source).Beatmap.HitObjects.Select(o => o.StartTime).ToArray();
@@ -103,7 +104,10 @@ namespace osu.Game.Tests.Database
                 }
             }
 
-            add(new { t = "end", id, reached = notes[^1], finished = true });
+            if (seconds == null)
+                add(new { t = "end", id, reached = notes[^1], finished = true });
+            else
+                add(new { t = "end", id, reached = notes[^1], finished = true, real = seconds });
 
             using (var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Append))
                 stream.Write(Encoding.UTF8.GetBytes(text.ToString()));
@@ -118,7 +122,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             update();
@@ -180,7 +184,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             play(stuck: true, other: 1);
@@ -322,7 +326,7 @@ namespace osu.Game.Tests.Database
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 LocalStorage.Delete(SameDayTrial.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             play(stuck: true, today: true);
@@ -341,7 +345,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             update();
@@ -403,6 +407,64 @@ namespace osu.Game.Tests.Database
         }
 
         /// <summary>
+        /// A Practice map is as long as the player gets through, and then it's over (2026-12-28: "just remove endless from the end of the practice map"). Made again after a part, it's only as long as
+        /// what's left ("when the practice map updates mid map can i actualy finish it or it just keeps adding to it").
+        /// </summary>
+        [Test]
+        public void TestIsOverAlsoWhenMadeAgainAfterParts()
+        {
+            double length = 0;
+            int parts = 0;
+
+            AddStep("choose the half", () => PracticeHalves.InTests = true);
+            AddStep("nothing played yet", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(SameDayTrial.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { WorthMakingAgainInTests = (_, _) => true });
+            });
+
+            update();
+            play(stuck: true, seconds: 100);
+            AddStep("how long the player plays", () =>
+            {
+                var notes = beatmaps.GetWorkingBeatmap(source).Beatmap.HitObjects;
+                length = notes[^1].StartTime - notes[0].StartTime;
+            });
+
+            make();
+            AddAssert("filled up to that length, and no longer", () => working.Beatmap.HitObjects[^1].StartTime, () => Is.InRange(10000, length));
+            AddStep("remember it", () => parts = partsInIt());
+            AddAssert("with more than the two parts", () => parts, () => Is.GreaterThan(2));
+
+            make(() => length - 20000);
+            AddAssert("20 seconds are left: no longer than that", () => working.Beatmap.HitObjects[^1].StartTime, () => Is.LessThanOrEqualTo(20000));
+            AddAssert("with fewer parts", partsInIt, () => Is.InRange(2, parts - 1));
+            AddAssert("may be made again", worthIt, () => Is.True);
+
+            make(() => 20000);
+            AddAssert("those were played too: one part more", partsInIt, () => Is.EqualTo(1));
+            AddAssert("not made again, so it's over after that", worthIt, () => Is.False);
+
+            make();
+            AddAssert("a whole one the next time", partsInIt, () => Is.GreaterThan(2));
+            AddAssert("which may be made again", worthIt, () => Is.True);
+            AddStep("both halves again", () => PracticeHalves.InTests = null);
+
+            int partsInIt() => working.Beatmap.PracticeParts.Count;
+            bool worthIt() => updater.IsWorthMakingAgain(Array.Empty<PracticeMapUpdate.Played>(), 0);
+
+            void make(Func<double>? playedUntil = null)
+            {
+                Task<BeatmapInfo?> made = null!;
+                AddStep(playedUntil == null ? "make it" : "make it again after a part", () => made = updater.NextRound(inOsu.ID, playedUntil: playedUntil?.Invoke()));
+                AddUntilStep("made", () => made.IsCompleted);
+                AddAssert("without an error", () => made.Exception, () => Is.Null);
+            }
+        }
+
+        /// <summary>
         /// Nothing is made while a player loads, plays or shows the results, and what's half made when one comes is let go of. Paused, it held every map it had opened while
         /// the song played (2026-12-19: "its lag in osu on any map actualy", the game at 2-3.5 GB). What's left is made once the player is gone.
         /// </summary>
@@ -421,7 +483,7 @@ namespace osu.Game.Tests.Database
                 Logger.NewEntry += listen;
             });
             play(stuck: true);
-            AddStep("start it", () => Add(running = new RunningUpdater { Endless = false }));
+            AddStep("start it", () => Add(running = new RunningUpdater { FillsUp = false }));
             AddUntilStep("made by itself", () => madeOsu() > 0 && !running!.IsBehind(inOsu.ID));
 
             AddStep("a player comes", () => running!.PlayerComing(player));
@@ -487,7 +549,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             play(stuck: true);
@@ -517,7 +579,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             play(stuck: true);
@@ -554,7 +616,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
             update();
 
@@ -600,7 +662,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             play(stuck: true, ruleset: "mania", share: true);
@@ -612,7 +674,7 @@ namespace osu.Game.Tests.Database
         }
 
         /// <summary>
-        /// After its parts a Practice map goes on with them again, each time with the notes put elsewhere, and the harder ones more often.
+        /// With less to learn than the player gets through, a Practice map is filled up with its parts again, each time with the notes put elsewhere, and the harder ones more often.
         /// </summary>
         [TestCase(true)]
         [TestCase(false)]
@@ -628,9 +690,8 @@ namespace osu.Game.Tests.Database
             });
 
             update();
-            play(stuck: true);
+            play(stuck: true, seconds: 100);
 
-            // As it's the one played: the others go on only as long as the player usually plays.
             Task made = null!;
             AddStep("make osu!'s", () => made = Task.Run(() => updater.Update(practice?.Beatmaps.FirstOrDefault(b => b.Ruleset.ShortName == "osu")?.ID ?? Guid.Empty)));
             AddUntilStep("made", () => made.IsCompleted);
@@ -659,7 +720,7 @@ namespace osu.Game.Tests.Database
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
                 Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             play(stuck: true, seed: 1480379812);
@@ -705,7 +766,7 @@ namespace osu.Game.Tests.Database
             AddStep("make it", () =>
             {
                 LocalStorage.Delete(PracticeLog.FILENAME);
-                Add(updater = new PracticeMapUpdater { Endless = false });
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
             });
 
             update();

@@ -52,6 +52,7 @@ using osu.Game.Screens.Footer;
 using osu.Game.Screens.Menu;
 using osu.Game.Screens.Play;
 using osu.Game.Screens.Ranking;
+using osu.Game.Screens.Select.Filter;
 using osu.Game.Skinning;
 using osu.Game.Utils;
 using osuTK;
@@ -616,6 +617,34 @@ namespace osu.Game.Screens.Select
         #endregion
 
         #region Selection handling
+
+        /// <summary>
+        /// Rewind Trainer: the selected map as it is in the list, and what comes after it there. Null while the list is made, or if it isn't there.
+        /// </summary>
+        protected (GroupedBeatmap selected, IReadOnlyList<GroupedBeatmap> after)? SelectedInOrder()
+        {
+            if (carousel.Criteria?.Sort != SortMode.Practice || carousel.GetCarouselItems() is not IList<CarouselItem> items)
+                return null;
+
+            var maps = items.Select(i => i.Model).OfType<GroupedBeatmap>().ToList();
+
+            // The Practice map is there more than once.
+            int at = carousel.CurrentGroupedBeatmap is GroupedBeatmap selected && selected.Beatmap.Equals(Beatmap.Value.BeatmapInfo) ? maps.IndexOf(selected) : -1;
+
+            if (at < 0)
+                at = maps.FindIndex(m => m.Beatmap.Equals(Beatmap.Value.BeatmapInfo));
+
+            return at < 0 ? null : (maps[at], maps.Skip(at + 1).ToList());
+        }
+
+        /// <summary>
+        /// Rewind Trainer: selects a map at its place in the list, for one that's there more than once.
+        /// </summary>
+        protected void SelectAtPlace(GroupedBeatmap map)
+        {
+            if (map.Beatmap.Equals(Beatmap.Value.BeatmapInfo))
+                carousel.CurrentGroupedBeatmap = map;
+        }
 
         /// <summary>
         /// Finalises selection on the given <see cref="BeatmapInfo"/> and runs the provided action if possible.

@@ -13,9 +13,11 @@ using NUnit.Framework;
 using osu.Framework.Extensions;
 using osu.Framework.Extensions.ObjectExtensions;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Logging;
 using osu.Framework.Screens;
 using osu.Framework.Testing;
 using osu.Game.Beatmaps;
+using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.Graphics.Sprites;
 using osu.Game.Overlays.Notifications;
@@ -23,7 +25,9 @@ using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Screens.Play;
+using osu.Game.Screens.Ranking;
 using osu.Game.Screens.Select;
+using osu.Game.Screens.Select.Filter;
 using osu.Game.Tests.Beatmaps.IO;
 using osuTK;
 using osuTK.Input;
@@ -177,7 +181,8 @@ namespace osu.Game.Tests.Visual.Navigation
                 return current != null && current.IsLoaded && current.ChildrenOfType<OsuSpriteText>().All(t => t.Text.ToString() != "Updating")
                        && (current != player || !current.ChildrenOfType<GameplayClockContainer>().First().IsRunning);
             });
-            AddAssert("the intro can be skipped again", () => Game.ScreenStack.CurrentScreen != player || player.ChildrenOfType<SkipOverlay>().Any(s => s.IsPresent), () => Is.True);
+            // Made from the same record it's the same map, so the same player goes on.
+            AddAssert("an intro can be skipped again", () => !everyMode || Game.ScreenStack.CurrentScreen != player || player.ChildrenOfType<SkipOverlay>().Any(s => s.IsPresent), () => Is.True);
             AddStep("go on", () => ((Player)Game.ScreenStack.CurrentScreen).Resume());
             AddUntilStep("now it plays", () => (Game.ScreenStack.CurrentScreen as Player)?.ChildrenOfType<GameplayClockContainer>().FirstOrDefault()?.IsRunning == true);
         }
@@ -294,6 +299,142 @@ namespace osu.Game.Tests.Visual.Navigation
                 using var reader = new StreamReader(stream.AsNonNull());
                 return reader.ReadToEnd().Split('\n').Where(l => l.Trim().Length > 0).Select(JObject.Parse).ToList();
             }
+        }
+
+        /// <summary>
+        /// With Continuous Play and the songs sorted by Practice, the next map of the list starts when one ends, also after the Practice map (2026-12-28: "it goes to the next map not the practice map
+        /// again for the practice sort"). Leaving selects where they got to: the Practice map is in the list more than once.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TestPlaysTheListOneAfterTheOther(bool leavesAtPractice)
+        {
+            BeatmapSetInfo song = null!;
+            SoloSongSelect songSelect = null!;
+            Player player = null!;
+            GroupedBeatmap[] list = null!;
+            int at = 0;
+
+            AddUntilStep("the updater is there", () => (updater = Game.ChildrenOfType<PracticeMapUpdater>().FirstOrDefault()!)?.IsLoaded == true);
+            AddStep("a map", () => song = BeatmapImportHelper.LoadOszIntoOsu(Game).GetResultSafely());
+            AddUntilStep("its notes are there", () => Game.BeatmapManager.GetWorkingBeatmap(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)).Beatmap.HitObjects.Count, () => Is.GreaterThan(120));
+            AddStep("stuck in the first", () => writePlay(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)));
+
+            AddStep("sorted by Practice", () => Game.LocalConfig.SetValue(OsuSetting.SongSelectSortingMode, SortMode.Practice));
+            PushAndConfirm(() => songSelect = new SoloSongSelect());
+            AddStep("with Continuous Play", () => Game.SelectedMods.Value = new Mod[] { new OsuModNoFail(), new OsuModDoubleTime { SpeedChange = { Value = 2 } }, new OsuModMuted(), new ModContinuousPlay() });
+            update();
+
+            AddUntilStep("a map before the Practice map and one after it", () =>
+            {
+                list = songSelect.IsFiltering ? Array.Empty<GroupedBeatmap>() : carousel().GetCarouselItems()?.Select(i => i.Model).OfType<GroupedBeatmap>().ToArray() ?? Array.Empty<GroupedBeatmap>();
+                at = list.SkipLast(1).ToList().FindLastIndex(m => m.Beatmap.ID == practice.ID);
+                return at > 0;
+            });
+            AddStep("say it", () => Logger.Log(string.Join(", ", list.Select(m => $"{m.Beatmap.DifficultyName} ({m.Round})")) + $"; at {at}"));
+
+            AddStep("select the one before", () => Game.Beatmap.Value = Game.BeatmapManager.GetWorkingBeatmap(list[at - 1].Beatmap));
+            AddUntilStep("it's selected", () => !songSelect.IsFiltering && carousel().CurrentGroupedBeatmap?.Equals(list[at - 1]) == true);
+            AddStep("start it", () => InputManager.Key(Key.Enter));
+
+            plays("it plays", () => list[at - 1]);
+            playThrough();
+            plays("then the Practice map", () => list[at]);
+            AddAssert("with its parts", () => player.GameplayState.Beatmap.PracticeParts, () => Is.Not.Empty);
+
+            if (!leavesAtPractice)
+            {
+                playThrough();
+                plays("then the one after it", () => list[at + 1]);
+            }
+
+            AddUntilStep("leave", () =>
+            {
+                if (Game.ScreenStack.CurrentScreen is Player { IsLoaded: true } playing)
+                {
+                    // Escape in the pause menu goes on.
+                    var pause = playing.ChildrenOfType<PauseOverlay>().Single();
+
+                    if (pause.State.Value == Visibility.Visible)
+                        pause.OnQuit?.Invoke();
+                    else
+                        playing.Pause();
+                }
+
+                return Game.ScreenStack.CurrentScreen == songSelect;
+            });
+            AddAssert("it's where they got to", () => carousel().CurrentGroupedBeatmap, () => Is.EqualTo(list[leavesAtPractice ? at : at + 1]));
+            AddUntilStep("also once it's listed again", () => !songSelect.IsFiltering && carousel().CurrentGroupedBeatmap?.Equals(list[leavesAtPractice ? at : at + 1]) == true);
+            AddAssert("with the mods", () => Game.SelectedMods.Value.OfType<ModContinuousPlay>().Count(), () => Is.EqualTo(1));
+
+            BeatmapCarousel carousel() => songSelect.ChildrenOfType<BeatmapCarousel>().Single();
+
+            void plays(string what, Func<GroupedBeatmap> map)
+            {
+                AddUntilStep(what, () =>
+                {
+                    DismissAnyNotifications();
+                    Assert.That(Game.ScreenStack.CurrentScreen, Is.Not.InstanceOf<ResultsScreen>());
+
+                    if (Game.ScreenStack.CurrentScreen is not Player next || next == player || !next.IsLoaded)
+                        return false;
+
+                    player = next;
+                    return true;
+                });
+                AddAssert("it's that one", () => Game.Beatmap.Value.BeatmapInfo.ID, () => Is.EqualTo(map().Beatmap.ID));
+                AddAssert("the loader showed it", () => ((PlayerLoader)player.GetParentScreen()!).ChildrenOfType<BeatmapMetadataDisplay>().Single().ChildrenOfType<OsuSpriteText>().Select(s => s.Text.ToString()),
+                    () => Does.Contain(Game.Beatmap.Value.BeatmapInfo.DifficultyName));
+                AddUntilStep("its song plays", () => Game.Beatmap.Value.Track.IsRunning);
+            }
+
+            void playThrough()
+            {
+                AddStep("nearly over", () => player.ChildrenOfType<GameplayClockContainer>().First().Seek(Game.Beatmap.Value.Beatmap.HitObjects[^1].StartTime - 1000));
+                AddUntilStep("over", () => player.GameplayState.HasPassed);
+            }
+        }
+
+        /// <summary>
+        /// The Practice map is over after its parts, with its results as any map (2026-12-28: "just remove endless from the end of the practice map").
+        /// </summary>
+        [TestCase("osu")]
+        [TestCase(AllModesRuleset.SHORT_NAME)]
+        public void TestShowsTheResultsAtTheEnd(string mode)
+        {
+            BeatmapSetInfo song = null!;
+            SoloSongSelect songSelect = null!;
+            Player player = null!;
+
+            AddUntilStep("the updater is there", () => (updater = Game.ChildrenOfType<PracticeMapUpdater>().FirstOrDefault()!)?.IsLoaded == true);
+            AddStep("a map", () => song = BeatmapImportHelper.LoadOszIntoOsu(Game).GetResultSafely());
+            AddUntilStep("its notes are there", () => Game.BeatmapManager.GetWorkingBeatmap(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0)).Beatmap.HitObjects.Count, () => Is.GreaterThan(120));
+            AddStep("stuck in it", () => writePlay(song.Beatmaps.First(b => b.Ruleset.OnlineID == 0), song.Beatmaps.First(b => b.Ruleset.OnlineID == 1)));
+            update();
+
+            PushAndConfirm(() => songSelect = new SoloSongSelect());
+            AddUntilStep("songs are listed", () => !songSelect.IsFiltering);
+            AddStep("select Practice", () =>
+            {
+                Game.Ruleset.Value = practiceIn(mode).Ruleset;
+                Game.Beatmap.Value = Game.BeatmapManager.GetWorkingBeatmap(practiceIn(mode));
+            });
+            AddWaitStep("wait", 5);
+            AddUntilStep("songs of that mode are listed", () => !songSelect.IsFiltering);
+            AddAssert("it's selected", () => Game.Beatmap.Value.BeatmapInfo.ID, () => Is.EqualTo(practiceIn(mode).ID));
+            AddStep("nobody can fail", () => Game.SelectedMods.Value = Game.Ruleset.Value.CreateInstance().CreateAllMods().Where(m => m.Acronym == "NF").Take(1).ToArray());
+
+            AddStep("start it", () => InputManager.Key(Key.Enter));
+            AddUntilStep("it plays", () =>
+            {
+                DismissAnyNotifications();
+                return (player = (Game.ScreenStack.CurrentScreen as Player)!)?.IsLoaded == true && Game.Beatmap.Value.Track.IsRunning;
+            });
+            // Not by jumping there: in the map of every mode what's jumped over is never judged, and nobody can do that.
+            AddUntilStep("half of it played", () => player.ChildrenOfType<GameplayClockContainer>().First().CurrentTime, () => Is.GreaterThan(Game.Beatmap.Value.Beatmap.HitObjects[^1].StartTime / 2));
+            AddUntilStep("all of it", () => player.ChildrenOfType<GameplayClockContainer>().First().CurrentTime, () => Is.GreaterThan(Game.Beatmap.Value.Beatmap.HitObjects[^1].StartTime));
+            AddUntilStep("the results show", () => $"{Game.ScreenStack.CurrentScreen.GetType().Name}: {player.GameplayState.ScoreProcessor.JudgedHits} judged, all: {player.GameplayState.ScoreProcessor.HasCompleted.Value}, passed: {player.GameplayState.HasPassed}, failed: {player.GameplayState.HasFailed}, at {player.ChildrenOfType<GameplayClockContainer>().First().CurrentTime:N0}",
+                () => Does.Contain(nameof(ResultsScreen)));
         }
 
         private void writePlay(params BeatmapInfo[] maps)

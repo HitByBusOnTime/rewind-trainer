@@ -79,7 +79,7 @@ namespace osu.Game.Tests.Database
             LocalStorage.Delete(PracticeLog.FILENAME);
             LocalStorage.Delete(PracticeLog.NOTES_FILENAME);
             Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
-            Add(updater = new PracticeMapUpdater { Endless = false });
+            Add(updater = new PracticeMapUpdater { FillsUp = false });
         });
 
         private int playedDays;

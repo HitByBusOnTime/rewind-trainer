@@ -87,6 +87,11 @@ namespace osu.Game.Screens.Play
             this.mods.BindTo(mods);
         }
 
+        /// <summary>
+        /// Rewind Trainer: lets go of the logo's place, so the display of another map can have it.
+        /// </summary>
+        public void ReleaseLogoFacade() => (logoFacade.Parent as FillFlowContainer)?.Remove(logoFacade, false);
+
         private IBindable<StarDifficulty> starDifficulty;
 
         private FillFlowContainer versionFlow;

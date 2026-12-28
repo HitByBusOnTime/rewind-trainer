@@ -722,30 +722,6 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
-        /// The Practice difficulty played last is found by its name in the record, also after it was made again with other parts.
-        /// </summary>
-        [Test]
-        public void TestFindsThePracticeMapPlayedLast()
-        {
-            var osu = new BeatmapInfo { DifficultyName = "osu!: 17 parts of 8 maps" };
-            var keys = new BeatmapInfo { DifficultyName = "7K: 3 parts of 1 map" };
-            var everyMode = new BeatmapInfo { DifficultyName = "all the gamemodes: 25 parts of 12 maps" };
-            var set = new BeatmapSetInfo(new[] { osu, keys, everyMode });
-
-            static string playOf(string title, bool practice) => $"{{\"t\":\"play\",\"title\":\"{title}\"" + (practice ? ",\"parts\":[]}" : "}");
-
-            Assert.That(PracticeMapUpdater.LastPlayed(set, new[] { playOf("song [hard]", false) }), Is.Null);
-            Assert.That(PracticeMapUpdater.LastPlayed(set, new[] { playOf("Rewind Trainer - Practice [7K: 5 parts of 2 maps]", true), playOf("song [hard]", false) }), Is.EqualTo(keys.ID));
-            Assert.That(PracticeMapUpdater.LastPlayed(set, new[]
-            {
-                playOf("Rewind Trainer - Practice [osu!: 166 parts of 42 maps]", true),
-                playOf("Rewind Trainer - Practice [all the gamemodes: 23 parts of 11 maps (osu!mania)]", true)
-            }), Is.EqualTo(everyMode.ID));
-            Assert.That(PracticeMapUpdater.LastPlayed(set, new[] { playOf("Rewind Trainer - Practice [all modes: 23 parts of 11 maps (osu!mania)]", true) }), Is.EqualTo(everyMode.ID),
-                "also by its old name");
-        }
-
-        /// <summary>
         /// After the parts, one new part, then the spot the player is stuck at that it prepares, until there's neither, never the same part twice.
         /// </summary>
         [Test]

@@ -91,7 +91,7 @@ namespace osu.Game.Tests.NonVisual
         {
             Assert.That(gained(played(partsOf("easy3", "easy4", "easy5", "easy0", "easy1", "easy2"), 3), 3), Is.Zero, "nothing was missed");
             Assert.That(gained(played(partsOf("hard0", "hard1", "easy0", "hard0", "hard1", "easy1"), 3, 0, 1), 3), Is.Zero, "what was missed comes again by itself");
-            Assert.That(gained(played(partsOf("hard0", "hard1", "hard2"), 3, 0, 1, 2), 3), Is.Zero, "the map is over, so the next round comes anyway");
+            Assert.That(gained(played(partsOf("hard0", "hard1", "hard2"), 3, 0, 1, 2), 3), Is.Zero, "the map is over");
         }
 
         [Test]

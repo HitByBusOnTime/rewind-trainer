@@ -7,10 +7,12 @@ using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Audio;
 using osu.Framework.Audio.Sample;
+using osu.Framework.Bindables;
 using osu.Framework.Extensions.LocalisationExtensions;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Screens;
 using osu.Game.Beatmaps;
+using osu.Game.Configuration;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Localisation;
 using osu.Game.Online.API;
@@ -19,6 +21,7 @@ using osu.Game.Overlays.Notifications;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Screens.Edit;
 using osu.Game.Screens.Play;
+using osu.Game.Screens.Select.Filter;
 using osu.Game.Users;
 using osu.Game.Utils;
 using WebCommonStrings = osu.Game.Resources.Localisation.Web.CommonStrings;
@@ -52,12 +55,39 @@ namespace osu.Game.Screens.Select
 
         private Sample? sampleConfirmSelection { get; set; }
 
+        private Bindable<SortMode> sorting = null!;
+
+        /// <summary>
+        /// Rewind Trainer: the maps that are played one after the other, since the player started the first.
+        /// </summary>
+        private MapsInOrder? mapsInOrder;
+
         [BackgroundDependencyLoader]
-        private void load(AudioManager audio)
+        private void load(AudioManager audio, OsuConfigManager config)
         {
             sampleConfirmSelection = audio.Samples.Get(@"SongSelect/confirm-selection");
+            sorting = config.GetBindable<SortMode>(OsuSetting.SongSelectSortingMode);
 
             AddInternal(new SongSelectTouchInputDetector());
+        }
+
+        /// <summary>
+        /// Rewind Trainer: with the songs sorted by Practice, Continuous Play goes on to the next one.
+        /// </summary>
+        private bool playsInOrder => sorting.Value == SortMode.Practice && Mods.Value.Any(m => m is ModContinuousPlay);
+
+        private MapsInOrder? findMapsInOrder()
+        {
+            // A replay is watched once.
+            if (!playsInOrder || Mods.Value.Any(m => m is ICreateReplayData) || SelectedInOrder() is not (GroupedBeatmap selected, IReadOnlyList<GroupedBeatmap> after))
+                return null;
+
+            return new MapsInOrder(selected, after, map =>
+            {
+                var id = map.ID;
+                var found = beatmaps.QueryBeatmap(b => b.ID == id);
+                return found?.Hidden == false && found.BeatmapSet?.DeletePending == false ? found : null;
+            });
         }
 
         public override IEnumerable<OsuMenuItem> GetForwardActions(BeatmapInfo beatmap)
@@ -124,7 +154,9 @@ namespace osu.Game.Screens.Select
 
             sampleConfirmSelection?.Play();
 
-            this.Push(playerLoader = new PlayerLoader(createPlayer));
+            mapsInOrder = findMapsInOrder();
+
+            this.Push(playerLoader = new PlayerLoader(createPlayer) { MapsInOrder = mapsInOrder });
 
             Player createPlayer()
             {
@@ -155,6 +187,12 @@ namespace osu.Game.Screens.Select
 
         public override void OnResuming(ScreenTransitionEvent e)
         {
+            // Where they got to in the list.
+            if (mapsInOrder != null)
+                SelectAtPlace(mapsInOrder.Current);
+
+            mapsInOrder = null;
+
             base.OnResuming(e);
             revertMods();
         }

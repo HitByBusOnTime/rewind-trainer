@@ -41,8 +41,8 @@ namespace osu.Game.Beatmaps
     /// <param name="Hidden">Whether it's played with the mod Hidden, as there's a sign that seeing its notes all the way keeps the player from learning them (2026-12-26,
     /// <see cref="Rulesets.Mods.HiddenSigns"/>). False where there's one too, but it's what those are compared with or it's time to see what was learnt. Null where there's none.</param>
     /// <param name="Yesterday">Whether the player got stuck at it the last day they played, and it comes first for that (2026-12-27, <see cref="Rulesets.Mods.PracticeSpots.StuckYesterday"/>).
-    /// <param name="Due">Whether it was missed at the first try earlier that day, and comes back first for that (2026-12-28, <see cref="Rulesets.Mods.SameDayTrial"/>).</param>
     /// False for one of those that's where it would be anyway, to compare them with. Null for all others.</param>
+    /// <param name="Due">Whether it was missed at the first try earlier that day, and comes back first for that (2026-12-28, <see cref="Rulesets.Mods.SameDayTrial"/>).</param>
     public record PracticePart(string Map, double Start, double End, double At, BeatmapDifficulty Difficulty, string? Chosen = null, RandomPlacement? Random = null, int? CountIn = null,
                                double? Predicted = null, bool Timing = false, double UsualNotBest = 0, double? Jumps = null, bool Foundation = false, double? Accuracy = null,
                                bool Sliders = false, bool? Hidden = null, bool Leaving = false, bool? Yesterday = null, bool Due = false)

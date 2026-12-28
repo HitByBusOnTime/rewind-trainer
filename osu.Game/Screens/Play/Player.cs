@@ -110,9 +110,15 @@ namespace osu.Game.Screens.Play
         public Action<bool> PrepareLoaderForRestart;
 
         /// <summary>
-        /// Rewind Trainer: changes what the loader plays after a restart, for the next round of the Practice map of every mode.
+        /// Rewind Trainer: changes what the loader plays after a restart: a Practice map that was made again, or the next map (<see cref="MapsInOrder"/>).
         /// </summary>
         public Action<WorkingBeatmap> ChangeBeatmapForRestart;
+
+        /// <summary>
+        /// Rewind Trainer: what's played after this map. Null if they aren't played one after the other.
+        /// </summary>
+        [CanBeNull]
+        public MapsInOrder MapsInOrder;
 
         [Resolved(CanBeNull = true)]
         private PracticeMapUpdater practiceMapUpdater { get; set; }
@@ -581,7 +587,7 @@ namespace osu.Game.Screens.Play
                         Alpha = 0
                     },
                     DrawableRuleset.ResumeOverlay?.CreateProxy() ?? new Container(),
-                    // Rewind Trainer: "Updating" and "Endless", under the pause menu (2026-12-19: "why its updating above retry").
+                    // Rewind Trainer: "Updating", under the pause menu (2026-12-19: "why its updating above retry").
                     messages = new Container { RelativeSizeAxes = Axes.Both },
                     PauseOverlay = new PauseOverlay
                     {
@@ -986,10 +992,6 @@ namespace osu.Game.Screens.Play
             if (!Configuration.ShowResults)
                 return;
 
-            // Only at the end of the map: skipping to the results goes there.
-            if (withDelay && startNextRound())
-                return;
-
             // Setting this early in the process means that even if something were to go wrong in the order of events following, there
             // is no chance that a user could return to the (already completed) Player instance from a child screen.
             ValidForResume = false;
@@ -1018,7 +1020,7 @@ namespace osu.Game.Screens.Play
 
                 if (playedAgain)
                 {
-                    if (this.IsCurrentScreen())
+                    if (this.IsCurrentScreen() && !playNextInOrder())
                     {
                         Logger.Log("[continuous play] again");
                         Restart(true);
@@ -1045,44 +1047,50 @@ namespace osu.Game.Screens.Play
         }
 
         /// <summary>
-        /// Rewind Trainer: every Practice map goes on without end (2026-12-18: the osu! one too, not only the one of every mode). When all its parts are done the score is kept, and the next round,
-        /// made from the record as it is now with this round in it, starts at once. Esc leaves.
+        /// Rewind Trainer: starts the next map of the list, where they're played one after the other (<see cref="Screens.Play.MapsInOrder"/>). A Practice map is made first, from the record with this play in it.
         /// </summary>
-        /// <returns>Whether a next round comes instead of the results.</returns>
-        private bool startNextRound()
+        /// <returns>Whether there is one.</returns>
+        private bool playNextInOrder()
         {
-            if (practiceMapUpdater == null || ChangeBeatmapForRestart == null || !Configuration.AllowRestart
-                || Beatmap.Value.BeatmapSetInfo?.ID != PracticeMapUpdater.SET_ID)
+            if (ChangeBeatmapForRestart == null || MapsInOrder?.MoveNext() is not BeatmapInfo next)
                 return false;
 
-            prepareAndImportScoreAsync();
-
-            messages.Add(new OsuSpriteText
+            if (!PracticeMapUpdater.IsPracticeMap(next) || practiceMapUpdater?.IsBehind(next.ID) != true)
             {
-                Anchor = Anchor.Centre,
-                Origin = Anchor.Centre,
-                Text = "Endless",
-                Font = OsuFont.Default.With(size: 30),
-            });
+                play(next);
+                return true;
+            }
 
-            Logger.Log("[practice] next round");
+            var updating = sayUpdating();
+            Logger.Log("[continuous play] the Practice map is next: made again first");
 
-            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed()).ContinueWith(t => Schedule(() =>
+            practiceMapUpdater.NextRound(next.ID).ContinueWith(t => Schedule(() =>
             {
-                if (!this.IsCurrentScreen())
-                    return;
+                updating.Expire();
 
-                if (!t.IsCompletedSuccessfully || t.GetResultSafely() is not BeatmapInfo next)
-                {
-                    progressToResults(false);
-                    return;
-                }
-
-                ChangeBeatmapForRestart(roundBeatmaps.GetWorkingBeatmap(next, true));
-                Restart(true);
+                if (this.IsCurrentScreen())
+                    play(t.IsCompletedSuccessfully && t.GetResultSafely() is BeatmapInfo made ? made : next);
             }));
 
             return true;
+
+            void play(BeatmapInfo map)
+            {
+                // Nothing to learn yet: on to what comes after it.
+                if (PracticeMapUpdater.IsPracticeMap(map) && PracticeMapUpdater.IsEmpty(map))
+                {
+                    if (!playNextInOrder())
+                        Restart(true);
+
+                    return;
+                }
+
+                Logger.Log($"[continuous play] next: {map.GetDisplayTitle()}");
+                ChangeBeatmapForRestart(roundBeatmaps.GetWorkingBeatmap(map, true));
+
+                // Not a quick one: the player sees which map it is.
+                Restart();
+            }
         }
 
         /// <summary>
@@ -1538,7 +1546,7 @@ namespace osu.Game.Screens.Play
             DrawableRuleset.FadeOut(250);
             var updating = sayUpdating();
 
-            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed()).ContinueWith(t => Schedule(() =>
+            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed(), DrawableRuleset.FrameStableClock.CurrentTime).ContinueWith(t => Schedule(() =>
             {
                 if (!this.IsCurrentScreen())
                     return;

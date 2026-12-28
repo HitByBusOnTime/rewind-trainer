@@ -80,9 +80,8 @@ namespace osu.Game.Rulesets.Mods
 
             double[] chancesAhead = ahead.Select(p => p.chances.Of(p.part) ?? 0).ToArray();
 
-            // Each as often as the new map would show it, as the ones ahead come more than once too.
-            double[] chancesBack = back.Select(p => p.chances.Of(p.part) ?? 0)
-                                       .SelectMany(chance => Enumerable.Repeat(chance, Math.Min(PracticeMapUpdater.TimesAgain(chance), ahead.Count))).ToArray();
+            // Once each: that's how often they are in the new map.
+            double[] chancesBack = back.Select(p => p.chances.Of(p.part) ?? 0).ToArray();
 
             return PartsGained(chancesAhead, chancesBack) * modes.Max(m => m.Seconds) / played;
         }

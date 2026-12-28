@@ -178,10 +178,13 @@ namespace osu.Game.Database
         /// </summary>
         /// <param name="difficulty">The difficulty played: every mode's own, or the one of every mode.</param>
         /// <param name="played">The parts just played, in order, so the last ones aren't the first again (<see cref="MissedPartsReturn.Arrange"/>).</param>
+        /// <param name="playedUntil">Made again after a part, in the middle of it: how far it was played, in milliseconds of its song. It's only as long as what's left then, or it would never be over
+        /// (2026-12-28: "when the practice map updates mid map can i actualy finish it or it just keeps adding to it").</param>
         /// <returns>Its next round, or null if there's none (everything in it learnt).</returns>
-        public Task<BeatmapInfo?> NextRound(Guid difficulty, IReadOnlyList<PracticePart>? played = null)
+        public Task<BeatmapInfo?> NextRound(Guid difficulty, IReadOnlyList<PracticePart>? played = null, double? playedUntil = null)
         {
             justPlayed = played ?? Array.Empty<PracticePart>();
+            Volatile.Write(ref playedThisTime, playedUntil is double until ? Volatile.Read(ref playedThisTime) + Math.Max(0, until) : 0);
 
             if (!RunsByItself)
             {
@@ -220,6 +223,16 @@ namespace osu.Game.Database
         private volatile IReadOnlyList<PracticePart> justPlayed = Array.Empty<PracticePart>();
 
         /// <summary>
+        /// How much of the map was played this time before it was made again after a part, each time it was, in milliseconds of its song.
+        /// </summary>
+        private double playedThisTime;
+
+        /// <summary>
+        /// Whether the player has played as much of it this time as they get through. Then it isn't made again after a part any more: it's over after what's in it.
+        /// </summary>
+        private volatile bool nothingLeft;
+
+        /// <summary>
         /// How long a player waits for one difficulty to be made on this computer, in seconds: as long as the last one took. Null before any was made, or when the last one couldn't be.
         /// </summary>
         public double? SecondsToMake
@@ -238,6 +251,9 @@ namespace osu.Game.Database
         /// <param name="time">How far it got: the end of a part.</param>
         public bool IsWorthMakingAgain(IReadOnlyList<PracticeMapUpdate.Played> modes, double time)
         {
+            if (nothingLeft)
+                return false;
+
             if (WorthMakingAgainInTests != null)
                 return WorthMakingAgainInTests(modes, time);
 
@@ -323,15 +339,6 @@ namespace osu.Game.Database
             if (!RunsByItself)
                 return;
 
-            selected?.BindValueChanged(v =>
-            {
-                if (v.NewValue?.BeatmapSetInfo?.ID == SET_ID && v.NewValue.BeatmapInfo.ID != playing)
-                {
-                    otherSelected = true;
-                    wake.Set();
-                }
-            });
-
             Task.Factory.StartNew(() =>
             {
                 // Whatever else the computer does is more important.
@@ -378,36 +385,9 @@ namespace osu.Game.Database
                             continue;
                         }
 
-                        // Another one selected, with nothing new in the record: only it is made again, so it goes on for long (2026-12-18: clicking between
-                        // the Practice difficulties made every map of every mode again each time, 35 times in 20 minutes of song select).
-                        if (length == seen && otherSelected && selectedPractice() is Guid chosen)
-                        {
-                            otherSelected = false;
-                            letGoForPlayer = true;
-
-                            try
-                            {
-                                Update(chosen);
-                            }
-                            catch (PlayerCame)
-                            {
-                                otherSelected = true;
-                                throw;
-                            }
-                            finally
-                            {
-                                letGoForPlayer = false;
-                            }
-
-                            builtFrom[chosen] = length;
-                            Schedule(selectLatest);
-                            continue;
-                        }
-
-                        if (length != seen || otherSelected)
+                        if (length != seen)
                         {
                             seen = length;
-                            otherSelected = false;
                             updatingAll = true;
                             letGoForPlayer = true;
                             var took = System.Diagnostics.Stopwatch.StartNew();
@@ -481,15 +461,6 @@ namespace osu.Game.Database
                     Working = true;
                 }
             }, TaskCreationOptions.LongRunning);
-        }
-
-        /// <summary>
-        /// The Practice difficulty selected now, if one is.
-        /// </summary>
-        private Guid? selectedPractice()
-        {
-            var current = selected?.Value;
-            return current?.BeatmapSetInfo?.ID == SET_ID ? current.BeatmapInfo.ID : null;
         }
 
         /// <summary>
@@ -580,15 +551,18 @@ namespace osu.Game.Database
 
             var record = PracticeHistory.AllLines(storage);
 
-            var everyMode = new List<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> endless, double? length, Sources sources)>();
+            var everyMode = new List<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> filling, double? length, Sources sources)>();
             var onlyThis = only == null ? null : set.Beatmaps.FirstOrDefault(b => b.ID == only);
             bool ofEveryMode = onlyThis?.Ruleset.ShortName == AllModesRuleset.SHORT_NAME;
 
-            // The one that's played, or about to be, goes on for long: the one asked for, or selected, or else the one played last (2026-12-18: at the start
-            // nothing was selected, so the first map had no endless part). The others only as long as the player usually plays, so making them takes less.
-            var current = selected?.Value?.BeatmapInfo;
-            playing = only ?? (current?.BeatmapSet?.ID == SET_ID ? (Guid?)current.ID : null) ?? LastPlayed(set, record);
             inRound = only != null;
+
+            // Only what a player waits for in the middle of a map is shorter. Made without anyone waiting, they're whole, and none of them was played yet.
+            if (!inRound && !roundInTests)
+                Volatile.Write(ref playedThisTime, 0);
+
+            alreadyPlayed = Volatile.Read(ref playedThisTime);
+            nothingLeft = alreadyPlayed > 0;
             comesAgainAfter = MissedPartsReturn.After(record);
 
             foreach (var ruleset in rulesets.AvailableRulesets.Where(r => r.OnlineID is >= 0 and <= 3).OrderBy(r => r.OnlineID))
@@ -861,11 +835,6 @@ namespace osu.Game.Database
         }
 
         /// <summary>
-        /// The Practice difficulty that's played, or about to be, while the maps are made.
-        /// </summary>
-        private volatile object? playingNow;
-
-        /// <summary>
         /// Whether only the map played next is made, while the player waits for it: then a shape catalog learnt from an older record will do.
         /// </summary>
         private volatile bool inRound;
@@ -875,48 +844,10 @@ namespace osu.Game.Database
         /// </summary>
         private volatile int comesAgainAfter = MissedPartsReturn.USUAL;
 
-        private Guid? playing
-        {
-            get => playingNow as Guid?;
-            set => playingNow = value;
-        }
-
         /// <summary>
-        /// Set when another Practice difficulty is selected than the one made to go on for long.
+        /// How much of the map that's being made was played already, in milliseconds of its song (<see cref="NextRound"/>).
         /// </summary>
-        private volatile bool otherSelected;
-
-        /// <summary>
-        /// The Practice difficulty played last, by its name in the record ("osu!", "7K", "all the gamemodes", ...).
-        /// </summary>
-        internal static Guid? LastPlayed(BeatmapSetInfo set, IReadOnlyList<string> record)
-        {
-            for (int i = record.Count - 1; i >= 0; i--)
-            {
-                string line = record[i];
-
-                if (!line.StartsWith("{\"t\":\"play\"", StringComparison.Ordinal) || !line.Contains("\"parts\":[", StringComparison.Ordinal))
-                    continue;
-
-                string? title = (string?)JObject.Parse(line)["title"];
-                int open = title?.LastIndexOf('[') ?? -1;
-                int colon = open < 0 ? -1 : title!.IndexOf(':', open);
-
-                if (colon < 0)
-                    return null;
-
-                string name = title![(open + 1)..colon];
-
-                // Played before it was renamed.
-                if (name == Rulesets.AllModes.AllModesRuleset.OLD_NAME)
-                    name = Rulesets.AllModes.AllModesRuleset.NAME;
-
-                name += ":";
-                return set.Beatmaps.FirstOrDefault(b => b.DifficultyName.StartsWith(name, StringComparison.Ordinal))?.ID;
-            }
-
-            return null;
-        }
+        private double alreadyPlayed;
 
         private YesterdayRecord? yesterdays;
 
@@ -926,7 +857,7 @@ namespace osu.Game.Database
         private SameDayTrial sameDay => LazyInitializer.EnsureInitialized(ref sameDayTrial, () => new SameDayTrial(storage));
 
         /// <param name="onlyColumns">The key count of the only map of the ruleset to make (-1 for none), or null for all of them.</param>
-        private (RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> endless, double? length, Sources sources) update(RulesetInfo ruleset, IReadOnlyList<string> record, int? onlyColumns = null)
+        private (RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> filling, double? length, Sources sources) update(RulesetInfo ruleset, IReadOnlyList<string> record, int? onlyColumns = null)
         {
             var instance = ruleset.CreateInstance();
             var sources = new Sources(this, instance, record);
@@ -955,6 +886,15 @@ namespace osu.Game.Database
             var today = PracticeHistory.DayOf(DateTime.UtcNow);
             var found = sameDay.Draw(ruleset.ShortName, today, spots.StuckYesterday(spots.Find(), today));
             double? length = spots.LengthToFinish;
+
+            // Some of it was played already: what's left. Without a length to go by, one part more.
+            if (alreadyPlayed > 0)
+            {
+                length = Math.Max(0, (length ?? 0) - alreadyPlayed);
+
+                if (length > 0)
+                    nothingLeft = false;
+            }
 
             if (found.Any(s => s.Yesterday != null))
             {
@@ -1011,11 +951,10 @@ namespace osu.Game.Database
                 var stuckHere = parts.Select(p => p.Spot).Where(s => s.Chosen == null).ToList();
                 stuckHere.AddRange(timingLeft(parts.Select(p => p.Spot), layouts.SelectMany(c => timing[c])));
                 double taken = parts.Sum(PracticeMapBuilder.LengthOf);
-                double upTo = idOf(ruleset, 0) == playing ? longest_map : Math.Max(length ?? 0, taken);
 
-                update(ruleset, 0, foundationsFor(ruleset, parts, sources), parts.Concat(!Endless ? Enumerable.Empty<PracticeMapBuilder.Source>()
-                                                    : endless(TakeTurns(layouts.Select(c => endlessSpots(ruleset, spots, toLearn[c].ToList(), stuckHere.Where(s => columnsOf(s) == c).ToList(),
-                                                        s => columnsOf(s) == c, chances))), sources, taken, upTo)).ToList(),
+                update(ruleset, 0, foundationsFor(ruleset, parts, sources), parts.Concat(!FillsUp ? Enumerable.Empty<PracticeMapBuilder.Source>()
+                                                    : filling(TakeTurns(layouts.Select(c => fillingSpots(ruleset, spots, toLearn[c].ToList(), stuckHere.Where(s => columnsOf(s) == c).ToList(),
+                                                        s => columnsOf(s) == c, chances))), sources, taken, length)).ToList(),
                     found.ToList(), sources, chances.Chooses);
             }
 
@@ -1030,11 +969,10 @@ namespace osu.Game.Database
                 var stuckHere = parts.Select(p => p.Spot).Where(s => s.Chosen == null).ToList();
                 stuckHere.AddRange(timingLeft(parts.Select(p => p.Spot), timing[columns]));
                 double taken = parts.Sum(PracticeMapBuilder.LengthOf);
-                double upTo = idOf(ruleset, columns) == playing ? longest_map : Math.Max(length ?? 0, taken);
 
-                update(ruleset, columns, foundationsFor(ruleset, parts, sources), parts.Concat(!Endless ? Enumerable.Empty<PracticeMapBuilder.Source>()
-                                                          : endless(endlessSpots(ruleset, spots, toLearn[columns].ToList(), stuckHere, s => ruleset.OnlineID != 3 || columnsOf(s) == columns, chances),
-                                                              sources, taken, upTo)).ToList(),
+                update(ruleset, columns, foundationsFor(ruleset, parts, sources), parts.Concat(!FillsUp ? Enumerable.Empty<PracticeMapBuilder.Source>()
+                                                          : filling(fillingSpots(ruleset, spots, toLearn[columns].ToList(), stuckHere, s => ruleset.OnlineID != 3 || columnsOf(s) == columns, chances),
+                                                              sources, taken, length)).ToList(),
                     toLearn[columns].ToList(), sources, chances.Chooses);
             }
 
@@ -1044,7 +982,7 @@ namespace osu.Game.Database
             // first try the last time. A mode with nothing stuck still has those parts, so no round is of one mode only.
             var stuckOf = layouts.ToDictionary(c => c, c => (hardest.GetValueOrDefault(c) ?? new List<PracticeMapBuilder.Source>()).Select(s => s.Spot).ToList());
             var forEveryMode = new List<PracticeSpots.Spot>();
-            var endlessOfEveryMode = Enumerable.Empty<PracticeSpots.Spot>();
+            var fillingOfEveryMode = Enumerable.Empty<PracticeSpots.Spot>();
 
             // The parts chosen by their note shapes first, as in each mode's own map: they're missed most (2026-12-20, "the objective its perfect prediction": in the record
             // they were passed at the first try 14% of the time in osu!, the spots stuck at 33%). A spot passed at the first try the last time isn't there (see PracticeSpots.Hardest).
@@ -1059,17 +997,17 @@ namespace osu.Game.Database
 
             forEveryMode = backFirst(forEveryMode, s => s).ToList();
 
-            // Then the places for timing, as in each mode's own map, and they come back in its endless part as the spots do.
+            // Then the places for timing, as in each mode's own map, and they come back in what fills it up as the spots do.
             var timingOfEveryMode = layouts.ToDictionary(c => c, c => timingLeft(forEveryMode, timing[c]).ToList());
             forEveryMode.AddRange(TakeTurns(layouts.Select(c => timingOfEveryMode[c])));
 
             foreach (int c in layouts)
                 stuckOf[c].AddRange(timingOfEveryMode[c]);
 
-            if (Endless)
-                endlessOfEveryMode = TakeTurns(layouts.Select(c => endlessSpots(ruleset, spots, toLearn[c].ToList(), stuckOf[c], s => ruleset.OnlineID != 3 || columnsOf(s) == c, chances)));
+            if (FillsUp)
+                fillingOfEveryMode = TakeTurns(layouts.Select(c => fillingSpots(ruleset, spots, toLearn[c].ToList(), stuckOf[c], s => ruleset.OnlineID != 3 || columnsOf(s) == c, chances)));
 
-            return (ruleset, forEveryMode, endlessOfEveryMode, length, sources);
+            return (ruleset, forEveryMode, fillingOfEveryMode, length, sources);
 
             int columnsOf(PracticeSpots.Spot spot) => PracticeMapUpdater.columnsOf(sources.Open(spot.Map)!.Playable);
 
@@ -1087,7 +1025,7 @@ namespace osu.Game.Database
             List<PracticeMapBuilder.Source> withTiming(List<PracticeMapBuilder.Source> before, IEnumerable<PracticeSpots.Spot> timingSpots)
                 => thatFit(before.Concat(timingLeft(before.Select(p => p.Spot), timingSpots).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()));
 
-            // The places for timing that aren't in a map, nor where one of its parts is: they come in its endless part.
+            // The places for timing that aren't in a map, nor where one of its parts is: they come in what fills it up.
             static IEnumerable<PracticeSpots.Spot> timingLeft(IEnumerable<PracticeSpots.Spot> inMap, IEnumerable<PracticeSpots.Spot> timingSpots)
             {
                 var there = inMap.ToList();
@@ -1118,23 +1056,19 @@ namespace osu.Game.Database
         }
 
         /// <summary>
-        /// The longest a Practice map gets with its endless part: its song is written out whole (about 10 MB a minute).
+        /// Whether a Practice map with less to learn than the player gets through is filled up (<see cref="filling"/>). Off only in tests that look at the parts alone.
         /// </summary>
-        private const double longest_map = 15 * 60_000;
+        public bool FillsUp { get; init; } = true;
 
         /// <summary>
-        /// Whether the Practice maps go on after their parts (<see cref="endless"/>). Off only in tests that look at the parts alone.
-        /// </summary>
-        public bool Endless { get; init; } = true;
-
-        /// <summary>
-        /// What comes after the parts, so the map goes on (2026-12-18: "use the data we have to generate paterns that are made to maximum learning",
+        /// What comes after the parts when they're less than the player gets through, up to that length (2026-12-28: "just remove endless from the end of the practice map", it went on for 15 minutes).
+        /// Chosen as it was for that (2026-12-18: "use the data we have to generate paterns that are made to maximum learning",
         /// and then "the part just repeats", "it should not chose based on labels but actual patern"): new parts of the player's own maps, never the same twice,
         /// made of the shapes of notes they miss most beyond what the speed explains (<see cref="ShapeCatalog"/>). Between them, the parts they're stuck at come back,
         /// as many times as they miss them for each pass. Every one with the notes put somewhere else by the mod Random, so it's the skill and never notes to remember.
         /// </summary>
-        /// <param name="upTo">How long the map gets, in milliseconds of its song.</param>
-        private IEnumerable<PracticeMapBuilder.Source> endless(IEnumerable<PracticeSpots.Spot> spots, Sources sources, double taken, double upTo)
+        /// <param name="upTo">How long the map gets, in milliseconds of its song. Nothing comes after the parts without it.</param>
+        private IEnumerable<PracticeMapBuilder.Source> filling(IEnumerable<PracticeSpots.Spot> spots, Sources sources, double taken, double? upTo)
         {
             foreach (var spot in spots)
             {
@@ -1145,21 +1079,21 @@ namespace osu.Game.Database
 
                 taken += PracticeMapBuilder.LengthOf(source);
 
-                if (taken > upTo)
+                if (upTo == null || taken > upTo)
                     yield break;
 
                 yield return source;
             }
         }
 
-        /// <inheritdoc cref="endless"/>
+        /// <inheritdoc cref="filling"/>
         /// <param name="ruleset">The ruleset.</param>
         /// <param name="spots">What the player has to learn.</param>
         /// <param name="found">All of that.</param>
         /// <param name="stuck">The spots in the map.</param>
         /// <param name="fits">Whether a part of another map fits in it, like by its number of keys.</param>
         /// <param name="chances">How likely each part is missed at its first try (<see cref="PartPrediction"/>).</param>
-        private IEnumerable<PracticeSpots.Spot> endlessSpots(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, IReadOnlyList<PracticeSpots.Spot> stuck,
+        private IEnumerable<PracticeSpots.Spot> fillingSpots(RulesetInfo ruleset, PracticeSpots spots, IReadOnlyList<PracticeSpots.Spot> found, IReadOnlyList<PracticeSpots.Spot> stuck,
                                                              Func<PracticeSpots.Spot, bool> fits, PartPrediction.Chances? chances = null)
         {
             var used = new List<PracticeSpots.Spot>();
@@ -1408,35 +1342,30 @@ namespace osu.Game.Database
         /// The map of every mode: the hardest parts of each, taking turns, as long as the player usually plays.
         /// What's in it is chosen only by what's hard for the player in that mode, never by a kind of mistake.
         /// </summary>
-        private void updateAllModes(RulesetInfo allModes, IReadOnlyList<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> endless, double? length, Sources sources)> modes)
+        private void updateAllModes(RulesetInfo allModes, IReadOnlyList<(RulesetInfo ruleset, List<PracticeSpots.Spot> hardest, IEnumerable<PracticeSpots.Spot> filling, double? length, Sources sources)> modes)
         {
             double? length = modes.Select(m => m.length).Where(l => l != null).DefaultIfEmpty(null).Max();
             var parts = new List<(PracticeMapBuilder.Source source, RulesetInfo ruleset)>();
             var foundations = new List<(PracticeMapBuilder.Source source, PracticeSpots.Spot before, RulesetInfo ruleset)>();
             double taken = 0;
 
-            // As long as the player usually plays, and then the endless part: long if it's the one played, otherwise none.
-            double? upTo = !Endless ? length : idOf(allModes, 0) == playing ? longest_map : length;
-
-            // One of each mode in turn, the hardest first, until there's no more room. Then their endless parts, also taking turns.
+            // One of each mode in turn, the hardest first, until there's no more room. Then what fills it up, also taking turns.
             var queues = modes.Select(m => (mode: m, spots: m.hardest.AsEnumerable().GetEnumerator())).ToList();
-            var endlessTurns = modes.Select(m => (mode: m, spots: m.endless.GetEnumerator())).ToList();
+            var fillingTurns = modes.Select(m => (mode: m, spots: m.filling.GetEnumerator())).ToList();
 
             try
             {
-                foreach (var turns in new[] { queues, endlessTurns })
+                foreach (var turns in new[] { queues, fillingTurns })
                 {
                     // What's in it is known then: each mode's parts, where that mode's turns are, so that each comes after what prepares it.
-                    if (turns == endlessTurns)
+                    if (turns == fillingTurns)
                     {
                         inChains();
                         findFoundations();
                     }
 
-                    double? room = turns == queues ? length : upTo;
-
-                    // Endless parts only with something to end at.
-                    if (turns == endlessTurns && room == null)
+                    // Only filled up with something to end at.
+                    if (turns == fillingTurns && length == null)
                         break;
 
                     while (turns.Count > 0)
@@ -1456,12 +1385,12 @@ namespace osu.Game.Database
 
                             double takes = PracticeMapBuilder.LengthOf(source);
 
-                            if (parts.Count > 0 && taken + takes > room)
+                            if (parts.Count > 0 && taken + takes > length)
                             {
-                                if (turns == endlessTurns)
+                                if (turns == fillingTurns)
                                     goto full;
 
-                                // On to the endless part.
+                                // On to what fills it up.
                                 turns.Clear();
                                 break;
                             }
@@ -1474,7 +1403,7 @@ namespace osu.Game.Database
             }
             finally
             {
-                foreach (var queue in queues.Concat(endlessTurns))
+                foreach (var queue in queues.Concat(fillingTurns))
                     queue.spots.Dispose();
             }
 
