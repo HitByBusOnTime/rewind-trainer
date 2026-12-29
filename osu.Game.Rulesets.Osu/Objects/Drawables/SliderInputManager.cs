@@ -24,6 +24,12 @@ namespace osu.Game.Rulesets.Osu.Objects.Drawables
         /// </summary>
         public bool Tracking { get; private set; }
 
+        /// <summary>
+        /// Rewind Trainer: whether it isn't tracked because no button that counts was held, as it stopped or, if it never was, now. Else the cursor was too far away. It can't be told afterwards:
+        /// a slider is missed a frame later, and by then the cursor is often back over the edge it had just gone past (2026-12-29: one in ten marks said "let go too early" with the button down).
+        /// </summary>
+        public bool IsLetGo { get; private set; }
+
         [Resolved]
         private IGameplayClock? gameplayClock { get; set; }
 
@@ -268,6 +274,10 @@ namespace osu.Game.Rulesets.Osu.Objects.Drawables
                 && isValidTrackingPosition
                 // valid action
                 && validTrackingAction;
+
+            // Its first entry says that it wasn't tracked before it began.
+            if (wasTracking || Tracking || slider.Result.TrackingHistory.Count <= 1)
+                IsLetGo = !validTrackingAction;
 
             if (wasTracking != Tracking)
                 slider.Result.TrackingHistory.Push((Time.Current, Tracking));

@@ -1953,13 +1953,12 @@ namespace osu.Game.Rulesets.Mods
 
             // The whole plate.
             if (rulesetId == 2)
-                return accuracy.Level(predicted, notes.Length, 1, hidden: hidden);
+                return accuracy.Level(predicted, notes.Length, 1, hidden);
 
             var all = windowsOf(map);
             var windows = notes.Select(i => all[i]).OfType<HitWindows>().ToList();
 
-            return windows.Count == 0 ? null : accuracy.Level(predicted, windows.Count, windows.Min(w => windowOf(w, HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect)),
-                windows.Max(w => windowOf(w, HitResult.Perfect, HitResult.Great)), hidden);
+            return windows.Count == 0 ? null : accuracy.Level(predicted, windows.Count, windows.Min(w => windowOf(w, HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect)), hidden);
 
             static double windowOf(HitWindows windows, params HitResult[] firstOf)
                 => firstOf.Where(windows.IsHitResultAllowed).Select(windows.WindowFor).DefaultIfEmpty(0).First();

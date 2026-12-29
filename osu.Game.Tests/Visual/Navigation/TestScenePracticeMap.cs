@@ -310,9 +310,12 @@ namespace osu.Game.Tests.Visual.Navigation
         /// again for the practice sort"). Leaving selects where they got to: the Practice map is in the list more than once.
         /// </summary>
         [TestCase(LeavesAt.TheUpdate)]
+        [TestCase(LeavesAt.ThePracticeMap, PausedAtTheUpdate.UntilItsMade)]
+        [TestCase(LeavesAt.ThePracticeMap, PausedAtTheUpdate.Shortly)]
+        [TestCase(LeavesAt.ThePracticeMap, PausedAtTheUpdate.ToRetry)]
         [TestCase(LeavesAt.ThePracticeMap)]
         [TestCase(LeavesAt.TheOneAfterIt)]
-        public void TestPlaysTheListOneAfterTheOther(LeavesAt leaves)
+        public void TestPlaysTheListOneAfterTheOther(LeavesAt leaves, PausedAtTheUpdate paused = PausedAtTheUpdate.Never)
         {
             BeatmapSetInfo song = null!;
             SoloSongSelect songSelect = null!;
@@ -355,19 +358,52 @@ namespace osu.Game.Tests.Visual.Navigation
 
             if (leaves == LeavesAt.TheUpdate)
             {
-                AddStep("quit", () => player.ChildrenOfType<HoldForMenuButton>().Single().Action());
-                AddUntilStep("the results of the one before", () => Game.ScreenStack.CurrentScreen is ResultsScreen { IsLoaded: true });
+                // 2026-12-29: "if i press esc on the updating while its uses continious play on practice it goes to this screen", the results.
+                pauseThere();
+                AddStep("quit", () => menu().OnQuit!.Invoke());
+                AddUntilStep("song select", () => Game.ScreenStack.CurrentScreen == songSelect);
                 itsMade();
-                AddWaitStep("a while", 20);
-                AddAssert("still the results", () => Game.ScreenStack.CurrentScreen, Is.InstanceOf<ResultsScreen>);
                 // It would go on without the game otherwise, and the next test fail by that.
                 AddUntilStep("the Practice map is made", () => updater.MakesARoundInTests, () => Is.False);
-                AddStep("leave", () => ((ResultsScreen)Game.ScreenStack.CurrentScreen).Exit());
-                AddUntilStep("song select", () => Game.ScreenStack.CurrentScreen == songSelect);
+                AddWaitStep("a while", 20);
+                AddAssert("still song select", () => Game.ScreenStack.CurrentScreen == songSelect);
+                AddUntilStep("at the map that ended", () => !songSelect.IsFiltering && carousel().CurrentGroupedBeatmap?.Beatmap.Equals(list[at - 1].Beatmap) == true);
                 return;
             }
 
-            itsMade();
+            if (paused != PausedAtTheUpdate.Never)
+                pauseThere();
+
+            switch (paused)
+            {
+                case PausedAtTheUpdate.UntilItsMade:
+                    itsMade();
+                    AddUntilStep("the Practice map is made", () => updater.MakesARoundInTests, () => Is.False);
+                    AddUntilStep("it doesn't say it's updating any more", saysUpdating, () => Is.False);
+                    AddWaitStep("a while", 20);
+                    AddAssert("still paused", () => Game.ScreenStack.CurrentScreen == player && menu().State.Value == Visibility.Visible);
+                    AddStep("go on", () => menu().OnResume!.Invoke());
+                    break;
+
+                case PausedAtTheUpdate.Shortly:
+                    AddStep("go on", () => menu().OnResume!.Invoke());
+                    AddUntilStep("the menu is gone", () => menu().State.Value, () => Is.EqualTo(Visibility.Hidden));
+                    AddWaitStep("a while", 10);
+                    AddAssert("still updating", saysUpdating, () => Is.True);
+                    AddAssert("the song stays off", () => Game.Beatmap.Value.Track.IsRunning, () => Is.False);
+                    break;
+
+                case PausedAtTheUpdate.ToRetry:
+                    AddStep("retry", () => menu().OnRetry!.Invoke());
+                    plays("the one before again", () => list[at - 1]);
+                    playThrough();
+                    AddUntilStep("updating again", saysUpdating, () => Is.True);
+                    break;
+            }
+
+            if (paused != PausedAtTheUpdate.UntilItsMade)
+                itsMade();
+
             plays("then the Practice map", () => list[at]);
             AddAssert("with its parts", () => player.GameplayState.Beatmap.PracticeParts, () => Is.Not.Empty);
 
@@ -397,6 +433,18 @@ namespace osu.Game.Tests.Visual.Navigation
             AddAssert("with the mods", () => Game.SelectedMods.Value.OfType<ModContinuousPlay>().Count(), () => Is.EqualTo(1));
 
             BeatmapCarousel carousel() => songSelect.ChildrenOfType<BeatmapCarousel>().Single();
+
+            PauseOverlay menu() => player.ChildrenOfType<PauseOverlay>().Single();
+
+            bool saysUpdating() => player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating" && t.IsPresent);
+
+            void pauseThere()
+            {
+                AddStep("escape", () => InputManager.PressKey(Key.Escape));
+                AddUntilStep("the pause menu", () => menu().State.Value, () => Is.EqualTo(Visibility.Visible));
+                AddStep("let go of it", () => InputManager.ReleaseKey(Key.Escape));
+                AddAssert("not the results", () => Game.ScreenStack.CurrentScreen == player);
+            }
 
             void plays(string what, Func<GroupedBeatmap> map)
             {
@@ -444,9 +492,26 @@ namespace osu.Game.Tests.Visual.Navigation
 
                 AddWaitStep("a while", 10);
                 AddAssert("the song stays off", () => Game.Beatmap.Value.Track.IsRunning, () => Is.False);
-                AddAssert("still updating", () => player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating" && t.IsPresent), () => Is.True);
+                AddAssert("still updating", saysUpdating, () => Is.True);
                 AddAssert("quitting is still there", () => player.ChildrenOfType<HoldForMenuButton>().Single().IsPresent, () => Is.True);
             }
+        }
+
+        public enum PausedAtTheUpdate
+        {
+            Never,
+
+            /// <summary>
+            /// Nothing starts behind the menu.
+            /// </summary>
+            UntilItsMade,
+
+            Shortly,
+
+            /// <summary>
+            /// The map that ended is played again, and the Practice map still comes after it.
+            /// </summary>
+            ToRetry,
         }
 
         public enum LeavesAt

@@ -89,9 +89,33 @@ namespace osu.Game.Tests.NonVisual
         }
 
         [Test]
-        public void TestNoStricterThanTheBestHit()
+        public void TestAnyNumber()
         {
-            Assert.That(player(hits(10)).Level(0.5, 8, window, 60), Is.EqualTo(0.5));
+            // "why should it not be 11% or some shit" (2026-12-29)
+            double[] levels = Enumerable.Range(0, 60).Select(i => player(hits(60 + i)).Level(0.6, 8, window)).OfType<double>().ToArray();
+
+            Assert.That(levels, Has.Length.GreaterThan(55).And.Ordered.Descending.And.Unique);
+            Assert.That(levels.Select(PracticeAccuracy.Shown).Distinct().Count(), Is.GreaterThan(20), "not only a few of them");
+            Assert.That(levels, Has.Some.LessThan(0.1), "a small one is one too");
+            Assert.That(levels, Has.All.GreaterThanOrEqualTo(0.005), "but not one that says 0%");
+        }
+
+        /// <summary>
+        /// A steady player gets more than the best hits of an easy map ask for.
+        /// </summary>
+        [Test]
+        public void TestNoLimit() => Assert.That(player(hits(10)).Level(0.5, 8, window), Is.InRange(0.9, 0.99));
+
+        /// <summary>
+        /// One hit in thirty may be too far off where the part is passed half of the time or more, and it's as exact as that.
+        /// </summary>
+        [Test]
+        public void TestExact()
+        {
+            double[] offs = hits();
+            double level = player(offs, 0).Level(null, 30, window)!.Value;
+
+            Assert.That(offs.Count(o => PracticeAccuracy.IsTooFarOff(level, o / window)) / (double)offs.Length, Is.EqualTo(1 / 30d).Within(0.001));
         }
 
         /// <summary>
@@ -114,7 +138,7 @@ namespace osu.Game.Tests.NonVisual
         [Test]
         public void TestMilderWithHiddenWhenItsHarder()
         {
-            double? level(bool hidden, params (double, bool)[] withHidden) => new PracticeAccuracy(hits(), 0.05, Array.Empty<(double, bool)>(), 30, withHidden).Level(0.3, 6, window, 0, hidden);
+            double? level(bool hidden, params (double, bool)[] withHidden) => new PracticeAccuracy(hits(), 0.05, Array.Empty<(double, bool)>(), 30, withHidden).Level(0.3, 6, window, hidden);
 
             var missedMore = Enumerable.Range(0, 20).Select(i => (0.3, i < 14)).ToArray();
 
@@ -129,8 +153,10 @@ namespace osu.Game.Tests.NonVisual
         [TestCase(0.35, null, false)]
         public void TestTooFarOff(double? level, double? off, bool expected) => Assert.That(PracticeAccuracy.IsTooFarOff(level, off), Is.EqualTo(expected));
 
-        [Test]
-        public void TestSaidInWords() => Assert.That(PracticeAccuracy.Describe(0.35), Is.EqualTo("Accuracy 35%"));
+        [TestCase(0.35, "Accuracy 35%")]
+        [TestCase(0.11111030904, "Accuracy 11%")]
+        [TestCase(0.006, "Accuracy 1%")]
+        public void TestSaidInWords(double level, string says) => Assert.That(PracticeAccuracy.Describe(level), Is.EqualTo(says));
 
         /// <summary>
         /// The whole way: from the player's record to the level of a part, kept in the map.
@@ -168,7 +194,7 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(level, Is.InRange(0.3, 0.6));
             Assert.That(spots.AccuracyIn(accuracy, easy with { Predicted = 0.95 }, beatmap), Is.LessThan(level));
             Assert.That(spots.AccuracyIn(accuracy, easy with { Foundation = true }, beatmap), Is.Null, "that needs an SS");
-            Assert.That(PracticePart.Decode(new PracticePart("song", 1000, 2500, 5000, new BeatmapDifficulty(), Accuracy: level).Encode()).Accuracy, Is.EqualTo(level));
+            Assert.That(PracticePart.Decode(new PracticePart("song", 1000, 2500, 5000, new BeatmapDifficulty(), Accuracy: level).Encode()).Accuracy, Is.EqualTo(level), "kept exactly");
         }
     }
 }

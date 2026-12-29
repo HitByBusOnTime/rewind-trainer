@@ -284,7 +284,7 @@ namespace osu.Game.Rulesets.Osu.UI
                         return TIMING;
 
                     // It can also be let go of with the other button still down from before, which doesn't count for this slider.
-                    bool letGo = !relax && (!anyHeld() || isFollowing(result.HitObject));
+                    bool letGo = !relax && isLetGo(result.HitObject);
                     rememberSlider(result, letGo);
                     return letGo ? TIMING : AIM;
 
@@ -599,12 +599,15 @@ namespace osu.Game.Rulesets.Osu.UI
         }
 
         /// <summary>
-        /// Whether the cursor is where a slider is followed from. With strict tracking it's missed the moment that stops, else the cursor may have left it and come back
-        /// near it, but on the ball it would be followed again.
+        /// Whether a slider was let go of, rather than left with the cursor (<see cref="SliderInputManager.IsLetGo"/>).
         /// </summary>
-        private bool isFollowing(HitObject partOfSlider) => sliderOf(partOfSlider) is Slider slider
-                                                            && Vector2.Distance(cursor, ballAt(slider, Math.Clamp(Time.Current, slider.StartTime, slider.EndTime)))
-                                                            <= (float)slider.Radius * (ruleset.Mods.Any(m => m is OsuModStrictTracking) ? DrawableSliderBall.FOLLOW_AREA : 1);
+        private bool isLetGo(HitObject partOfSlider)
+        {
+            var slider = sliderOf(partOfSlider);
+            var drawable = ruleset.Playfield.HitObjectContainer.AliveObjects.OfType<DrawableSlider>().FirstOrDefault(d => d.HitObject == slider);
+
+            return drawable?.SliderInputManager.IsLetGo ?? !anyHeld();
+        }
 
         /// <summary>
         /// A slider left with a button held: where the ball was and where the cursor was, the way being the ball's (behind it is short, ahead past).

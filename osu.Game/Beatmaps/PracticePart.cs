@@ -71,7 +71,7 @@ namespace osu.Game.Beatmaps
                                  + (Timing ? ";t" + (UsualNotBest > 0 ? UsualNotBest.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty) : string.Empty)
                                  + (Jumps is double jumps ? ";j" + jumps.ToString("0.#", CultureInfo.InvariantCulture) : string.Empty)
                                  + (Foundation ? ";c" : string.Empty)
-                                 + (Accuracy is double accuracy ? ";a" + accuracy.ToString("0.##", CultureInfo.InvariantCulture) : string.Empty)
+                                 + (Accuracy is double accuracy ? ";a" + number(accuracy) : string.Empty)
                                  + (Sliders ? ";s" : string.Empty)
                                  + (Leaving ? ";l" : string.Empty)
                                  + (Hidden is bool hidden ? hidden ? ";h1" : ";h0" : string.Empty)

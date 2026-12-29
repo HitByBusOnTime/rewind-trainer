@@ -1572,10 +1572,13 @@ namespace osu.Game.Database
                 levels[part] = accuracy == null ? null : sources.Spots!.AccuracyIn(accuracy, part.Spot with { Hidden = hidden.GetValueOrDefault(part) }, part.Playable);
             }
 
+            // Every play changes them a tiny bit, which nobody could tell.
+            static int? shown(double? level) => level is double l ? PracticeAccuracy.Shown(l) : null;
+
             PracticeSpots.Spot withLevel(PracticeMapBuilder.Source part) => part.Spot with { Accuracy = levels.GetValueOrDefault(part), Hidden = hidden.GetValueOrDefault(part) };
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, p.Accuracy, p.Sliders, p.Hidden, p.Leaving, p.Yesterday, p.Due)).ToHashSet()
-                                            .SetEquals(parts.Select(withLevel).Concat(foundations.Select(f => withLevel(f.source))).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, s.Accuracy, s.Sliders, s.Hidden, s.Leaving, s.Yesterday, s.Due))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, shown(p.Accuracy), p.Sliders, p.Hidden, p.Leaving, p.Yesterday, p.Due)).ToHashSet()
+                                            .SetEquals(parts.Select(withLevel).Concat(foundations.Select(f => withLevel(f.source))).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, shown(s.Accuracy), s.Sliders, s.Hidden, s.Leaving, s.Yesterday, s.Due))))
                 return;
 
             // Catch has no Random, so a part that comes again there is the same as before.

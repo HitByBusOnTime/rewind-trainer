@@ -15,14 +15,13 @@ namespace osu.Game.Rulesets.Mods
     /// In the record this was made on, notes that were hit far off were only a little more likely to be missed the next time (osu! 5% against 4%), but they were off again (47 ms against 25). So it's for
     /// the timing itself, and not worth making a part much harder that isn't passed yet: there only hits count as misses that the player hardly ever makes. What they can pass gets stricter,
     /// until they pass it half of the time, when a try says and teaches the most.
+    /// <para>
+    /// There are no steps and no limits (2026-12-29: "why should it not be 11%", up to then it was 10%, 15%, 20%...): it's exactly as far as the player's own hits say. Hits on notes as close to each
+    /// other as the part's told no better how far off they'd be there than all of the latest ones.
+    /// </para>
     /// </remarks>
     public class PracticeAccuracy
     {
-        /// <summary>
-        /// Levels go up in steps of this, so they can be read and remembered.
-        /// </summary>
-        public const double STEP = 0.05;
-
         /// <summary>
         /// As likely to be passed as not.
         /// </summary>
@@ -102,9 +101,8 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="predicted"><inheritdoc cref="PassedAt"/></param>
         /// <param name="notes">How many notes it has that are hit in time.</param>
         /// <param name="window">How far off a note there can be hit.</param>
-        /// <param name="best">How far off the best hit there is can be: nothing closer is asked for.</param>
         /// <param name="hidden">Whether it's played with Hidden.</param>
-        public double? Level(double? predicted, int notes, double window, double best = 0, bool hidden = false)
+        public double? Level(double? predicted, int notes, double window, bool hidden = false)
         {
             if (notes == 0 || window <= 0)
                 return null;
@@ -124,12 +122,13 @@ namespace osu.Game.Rulesets.Mods
             if (offs.Length * tooFar < 1)
                 return null;
 
-            double within = Math.Max(best, offs[Math.Clamp((int)Math.Ceiling(offs.Length * (1 - tooFar)) - 1, 0, offs.Length - 1)]);
-            // Never stricter than that, which adds up over a long part.
-            double level = Math.Round(Math.Floor((1 - within / window) / STEP + 1e-6) * STEP, 2);
+            // Between the two hits that share is between.
+            double place = Math.Max(0, offs.Length * (1 - tooFar) - 0.5);
+            int before = (int)place;
+            double within = offs[before] + (offs[Math.Min(before + 1, offs.Length - 1)] - offs[before]) * (place - before);
+            double level = 1 - within / window;
 
-            // One step is only a few milliseconds, which nobody could play by.
-            return level > STEP * 1.5 ? level : null;
+            return Shown(level) > 0 ? level : null;
         }
 
         /// <summary>
@@ -140,8 +139,13 @@ namespace osu.Game.Rulesets.Mods
         public static bool IsTooFarOff(double? level, double? off) => level is double l && off is double o && o > 1 - l + 1e-6;
 
         /// <summary>
+        /// A level in whole percent, as the player reads it.
+        /// </summary>
+        public static int Shown(double level) => (int)Math.Round(level * 100, MidpointRounding.AwayFromZero);
+
+        /// <summary>
         /// The level in words, as it's said where a part with one starts.
         /// </summary>
-        public static string Describe(double level) => $"Accuracy {level * 100:0}%";
+        public static string Describe(double level) => $"Accuracy {Shown(level)}%";
     }
 }

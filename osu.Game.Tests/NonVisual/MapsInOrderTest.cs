@@ -36,5 +36,25 @@ namespace osu.Game.Tests.NonVisual
             Assert.That(order.MoveNext(), Is.Null);
             Assert.That(order.Current, Is.SameAs(maps[3]), "still at the last one");
         }
+
+        /// <summary>
+        /// When a map is played again after the next one was already gone on to.
+        /// </summary>
+        [Test]
+        public void TestGoesBack()
+        {
+            var maps = Enumerable.Range(0, 3).Select(i => new GroupedBeatmap(null, new BeatmapInfo { DifficultyName = $"{i}" }) { Place = i + 1 }).ToArray();
+            var order = new MapsInOrder(maps[0], maps.Skip(1), map => map);
+
+            order.MoveBack();
+            Assert.That(order.Current, Is.SameAs(maps[0]), "nothing to go back from");
+
+            order.MoveNext();
+            order.MoveNext();
+            order.MoveBack();
+            Assert.That(order.Current, Is.SameAs(maps[1]));
+            Assert.That(order.HasNext, Is.True);
+            Assert.That(order.MoveNext(), Is.SameAs(maps[2].Beatmap));
+        }
     }
 }

@@ -644,7 +644,8 @@ namespace osu.Game.Screens.Play
 
         private void updatePauseOnFocusLostState()
         {
-            if (!PauseOnFocusLost || !pausingSupportedByCurrentState || breakTracker.IsBreakTime.Value)
+            // While the next map is made there's nothing to lose, and it should start by itself.
+            if (!PauseOnFocusLost || !pausingSupportedByCurrentState || breakTracker.IsBreakTime.Value || waitingForNextMap)
                 return;
 
             if (gameActive.Value == false)
@@ -761,7 +762,8 @@ namespace osu.Game.Screens.Play
         {
             // Matching osu!stable behaviour, if the results screen is pending and the user requests an exit,
             // show the results instead.
-            if (GameplayState.HasPassed && !isRestarting)
+            // Rewind Trainer: not from "Updating", once the next map is up. The results of the one before have been left out already.
+            if (GameplayState.HasPassed && !isRestarting && !waitingForNextMap)
             {
                 // Rewind Trainer: the same for spots that are still to be come back to after the map. Esc pauses there first, and this is quitting from that menu.
                 leavingSpots = true;
@@ -860,6 +862,10 @@ namespace osu.Game.Screens.Play
                 return false;
 
             isRestarting = true;
+
+            // Rewind Trainer: the map that just ended is played again, so what comes after it still does.
+            if (waitingForNextMap)
+                MapsInOrder?.MoveBack();
 
             // at the point of restarting the track should either already be paused or the volume should be zero.
             // stopping here is to ensure music doesn't become audible after exiting back to PlayerLoader.
@@ -1047,6 +1053,18 @@ namespace osu.Game.Screens.Play
         }
 
         /// <summary>
+        /// Rewind Trainer: whether this map is over and the next one is being made. Esc pauses there, as while a Practice map is made before it starts, and quitting from that menu goes to song select
+        /// (2026-12-29: "if i press esc on the updating ... it goes to this screen", the results).
+        /// </summary>
+        private bool waitingForNextMap;
+
+        /// <summary>
+        /// Rewind Trainer: the next map was made while they paused, so going on starts it.
+        /// </summary>
+        [CanBeNull]
+        private Action playNextWhenResumed;
+
+        /// <summary>
         /// Rewind Trainer: starts the next map of the list, where they're played one after the other (<see cref="Screens.Play.MapsInOrder"/>). A Practice map is made first, from the record with this play in it.
         /// </summary>
         /// <returns>Whether there is one.</returns>
@@ -1068,19 +1086,29 @@ namespace osu.Game.Screens.Play
 
             var updating = sayUpdating();
             Logger.Log("[continuous play] the Practice map is next: made again first");
+            waitingForNextMap = true;
 
             practiceMapUpdater.NextRound(next.ID).ContinueWith(t => Schedule(() =>
             {
                 updating.Expire();
 
-                if (this.IsCurrentScreen())
-                    play(t.IsCompletedSuccessfully && t.GetResultSafely() is BeatmapInfo made ? made : next);
+                if (!this.IsCurrentScreen())
+                    return;
+
+                var map = t.IsCompletedSuccessfully && t.GetResultSafely() is BeatmapInfo made ? made : next;
+
+                if (PauseOverlay.State.Value == Visibility.Visible)
+                    playNextWhenResumed = () => play(map);
+                else
+                    play(map);
             }));
 
             return true;
 
             void play(BeatmapInfo map)
             {
+                waitingForNextMap = false;
+
                 // Nothing to learn yet: on to what comes after it.
                 if (PracticeMapUpdater.IsPracticeMap(map) && PracticeMapUpdater.IsEmpty(map))
                 {
@@ -1257,7 +1285,7 @@ namespace osu.Game.Screens.Play
         /// </summary>
         private bool pausingSupportedByCurrentState =>
             // must pass basic screen conditions (beatmap loaded, instance allows pause)
-            LoadedBeatmapSuccessfully && Configuration.AllowPause && (ValidForResume || comesBackToSpots)
+            LoadedBeatmapSuccessfully && Configuration.AllowPause && (ValidForResume || comesBackToSpots || waitingForNextMap)
             // replays cannot be paused and exit immediately
             && !DrawableRuleset.HasReplayLoaded.Value
             // cannot pause if we are already in a fail state
@@ -1303,6 +1331,13 @@ namespace osu.Game.Screens.Play
             if (waitingForPracticeMap)
             {
                 PauseOverlay.Hide();
+                return;
+            }
+
+            if (waitingForNextMap)
+            {
+                PauseOverlay.Hide();
+                playNextWhenResumed?.Invoke();
                 return;
             }
 

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using osu.Game.Beatmaps;
 using osu.Game.Screens.Select;
 
@@ -22,9 +23,17 @@ namespace osu.Game.Screens.Play
         /// <summary>
         /// Whether anything comes after it.
         /// </summary>
-        public bool HasNext => next.Count > 0;
+        public bool HasNext => at < next.Length;
 
-        private readonly Queue<GroupedBeatmap> next;
+        private readonly GroupedBeatmap[] next;
+
+        /// <summary>
+        /// What comes next, in <see cref="next"/>.
+        /// </summary>
+        private int at;
+
+        private (GroupedBeatmap Current, int At) before;
+
         private readonly Func<BeatmapInfo, BeatmapInfo?> find;
 
         /// <param name="current">The map played first.</param>
@@ -33,8 +42,9 @@ namespace osu.Game.Screens.Play
         public MapsInOrder(GroupedBeatmap current, IEnumerable<GroupedBeatmap> next, Func<BeatmapInfo, BeatmapInfo?> find)
         {
             Current = current;
-            this.next = new Queue<GroupedBeatmap>(next);
+            this.next = next.ToArray();
             this.find = find;
+            before = (current, 0);
         }
 
         /// <summary>
@@ -43,8 +53,12 @@ namespace osu.Game.Screens.Play
         /// <returns>The map, or null at the end of the list.</returns>
         public BeatmapInfo? MoveNext()
         {
-            while (next.TryDequeue(out var map))
+            before = (Current, at);
+
+            while (HasNext)
             {
+                var map = next[at++];
+
                 if (find(map.Beatmap) is not BeatmapInfo found)
                     continue;
 
@@ -54,5 +68,10 @@ namespace osu.Game.Screens.Play
 
             return null;
         }
+
+        /// <summary>
+        /// Goes back to where it was before the last <see cref="MoveNext"/>.
+        /// </summary>
+        public void MoveBack() => (Current, at) = before;
     }
 }

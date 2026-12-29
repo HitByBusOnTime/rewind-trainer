@@ -32,6 +32,7 @@ using osu.Game.Rulesets.Objects.Types;
 using osu.Game.Rulesets.Osu;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Osu.Objects;
+using osu.Game.Rulesets.Osu.Objects.Drawables;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Taiko;
 using osu.Game.Rulesets.Taiko.Mods;
@@ -783,6 +784,7 @@ namespace osu.Game.Tests.Visual.Gameplay
         [TestCase("osu, slider let go of", "let go too early")]
         [TestCase("osu, slider let go of with strict tracking", "let go too early")]
         [TestCase("osu, slider let go of with the other button down", "let go too early")]
+        [TestCase("osu, slider left for a moment with strict tracking", "left the slider")]
         [TestCase("osu, spinner", "not spun enough")]
         [TestCase("osu, hit early for SS", "not perfect, too early")]
         [TestCase("osu, hit late for SS", "not perfect, too late")]
@@ -878,6 +880,26 @@ namespace osu.Game.Tests.Visual.Gameplay
                     // Pressed somewhere else first: on the slider that would be the button it's followed with.
                     mistakeSays(new OsuRuleset(), slider, new Mod[] { new OsuModRewindOnMiss(), new OsuModStrictTracking() }, says,
                         (1500, () => press(next, Key.X)), (2500, () => press(place, Key.Z)), (2600, () => release(Key.Z)));
+                    break;
+
+                case "osu, slider left for a moment with strict tracking":
+                    // Over the edge and back on it before the game says it's missed, a frame later. The button is down all the time (2026-12-29: it said "let go too early").
+                    mistakeSays(new OsuRuleset(), slider, new Mod[] { new OsuModRewindOnMiss(), new OsuModStrictTracking() }, says, (2500, () => press(place, Key.Z)), (2560, () =>
+                    {
+                        var followed = Player.ChildrenOfType<DrawableSlider>().Single(s => s.HitObject.StartTime == 2500);
+                        double left = 0;
+                        // After it has seen where the cursor is. What's moved here counts from the next frame on.
+                        followed.SliderInputManager.OnUpdate += _ =>
+                        {
+                            double now = Player.DrawableRuleset.FrameStableClock.CurrentTime;
+
+                            if (left == 0 && !followed.SliderInputManager.Tracking)
+                                left = now;
+
+                            move(followed.HitObject.StackedPositionAt(Math.Clamp((now - 2500) / followed.HitObject.Duration, 0, 1)) + new Vector2(0, left == 0 ? 190 : 0));
+                        };
+                    }));
+                    AddAssert("aim", () => (string?)rewindLine()["cause"], () => Is.EqualTo(MissCauses.AIM));
                     break;
 
                 case "osu, spinner":
