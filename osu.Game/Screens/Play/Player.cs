@@ -633,14 +633,14 @@ namespace osu.Game.Screens.Play
 
         private void updateSampleDisabledState()
         {
-            samplePlaybackDisabled.Value = behindResults || DrawableRuleset.FrameStableClock.IsCatchingUp.Value || GameplayClockContainer.IsPaused.Value;
+            samplePlaybackDisabled.Value = songOver || DrawableRuleset.FrameStableClock.IsCatchingUp.Value || GameplayClockContainer.IsPaused.Value;
         }
 
         /// <summary>
-        /// Rewind Trainer: the results are up. The map's clock is held there without a pause (<see cref="GameplayClockContainer.HoldClock"/>), so a slider that was
+        /// Rewind Trainer: the results are up, or the next map is being made. The map's clock is held there without a pause (<see cref="GameplayClockContainer.HoldClock"/>), so a slider that was
         /// still held when they came kept its looping sound going on the results screen (2026-12-21: "in this meniu i can hear the slider hold sound").
         /// </summary>
-        private bool behindResults;
+        private bool songOver;
 
         private void updatePauseOnFocusLostState()
         {
@@ -1060,6 +1060,11 @@ namespace osu.Game.Screens.Play
                 play(next);
                 return true;
             }
+
+            // This map would go on behind it (2026-12-29: "i can hear the music from the previous map").
+            fadeOutSong();
+            DrawableRuleset.FadeOut(250);
+            HUDOverlay.HideForNextMap();
 
             var updating = sayUpdating();
             Logger.Log("[continuous play] the Practice map is next: made again first");
@@ -1544,6 +1549,7 @@ namespace osu.Game.Screens.Play
                 rewind.EndRecordForUpdate();
 
             DrawableRuleset.FadeOut(250);
+            HUDOverlay.HideForNextMap();
             var updating = sayUpdating();
 
             practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed(), DrawableRuleset.FrameStableClock.CurrentTime).ContinueWith(t => Schedule(() =>
@@ -1691,19 +1697,27 @@ namespace osu.Game.Screens.Play
             retryOverlay?.RemoveAndDisposeImmediately();
             exitOverlay?.RemoveAndDisposeImmediately();
 
-            behindResults = true;
-            updateSampleDisabledState();
-
             // Rewind Trainer: the song can go on for long after the map. Song select goes on with it from there.
-            if (GameplayClockContainer is MasterGameplayClockContainer)
-                songFadingOut = musicController.FadeOutAndStop(song_fade_out, () => GameplayClockContainer.HoldClock());
+            fadeOutSong();
 
             fadeOut();
             base.OnSuspending(e);
         }
 
         /// <summary>
-        /// Rewind Trainer: how long the song takes to fade out once the results show, in milliseconds.
+        /// Rewind Trainer: the map is over, and nothing of it is heard any more.
+        /// </summary>
+        private void fadeOutSong()
+        {
+            songOver = true;
+            updateSampleDisabledState();
+
+            if (GameplayClockContainer is MasterGameplayClockContainer)
+                songFadingOut ??= musicController.FadeOutAndStop(song_fade_out, () => GameplayClockContainer.HoldClock());
+        }
+
+        /// <summary>
+        /// Rewind Trainer: how long that takes, in milliseconds.
         /// </summary>
         private const double song_fade_out = 1000;
 

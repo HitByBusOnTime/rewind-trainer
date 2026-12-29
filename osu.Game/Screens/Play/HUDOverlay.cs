@@ -102,6 +102,8 @@ namespace osu.Game.Screens.Play
 
         private readonly List<Drawable> hideTargets;
 
+        private readonly Drawable lowHealth;
+
         /// <summary>
         /// The container for skin components attached to <see cref="GlobalSkinnableContainers.Playfield"/>
         /// </summary>
@@ -117,7 +119,7 @@ namespace osu.Game.Screens.Play
 
             Children = new[]
             {
-                new Container
+                lowHealth = new Container
                 {
                     RelativeSizeAxes = Axes.Both,
                     Alpha = configuration.ShowFailingOverlay ? 1 : 0,
@@ -212,6 +214,22 @@ namespace osu.Game.Screens.Play
 
         public override void Hide() =>
             throw new InvalidOperationException($"{nameof(HUDOverlay)} should not be hidden as it will remove the ability of a user to quit. Use {nameof(ShowHud)} instead.");
+
+        /// <summary>
+        /// Rewind Trainer: the map is over and the next one is still being made. What this one left goes, also the red of low health
+        /// (2026-12-29: "it got to the practice map and its all red"). Quitting still works.
+        /// </summary>
+        public void HideForNextMap()
+        {
+            lowHealth.FadeOut(FADE_DURATION, FADE_EASING);
+            PlayfieldSkinLayer.FadeOut(FADE_DURATION, FADE_EASING);
+
+            if (ShowHud.Disabled)
+                return;
+
+            ShowHud.Value = false;
+            ShowHud.Disabled = true;
+        }
 
         protected override void LoadComplete()
         {

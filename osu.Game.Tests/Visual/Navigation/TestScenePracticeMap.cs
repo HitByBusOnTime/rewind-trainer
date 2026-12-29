@@ -12,10 +12,12 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Extensions;
 using osu.Framework.Extensions.ObjectExtensions;
+using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Logging;
 using osu.Framework.Screens;
 using osu.Framework.Testing;
+using osu.Game.Audio;
 using osu.Game.Beatmaps;
 using osu.Game.Configuration;
 using osu.Game.Database;
@@ -24,7 +26,9 @@ using osu.Game.Overlays.Notifications;
 using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu.Mods;
+using osu.Game.Rulesets.UI;
 using osu.Game.Screens.Play;
+using osu.Game.Screens.Play.HUD;
 using osu.Game.Screens.Ranking;
 using osu.Game.Screens.Select;
 using osu.Game.Screens.Select.Filter;
@@ -305,15 +309,17 @@ namespace osu.Game.Tests.Visual.Navigation
         /// With Continuous Play and the songs sorted by Practice, the next map of the list starts when one ends, also after the Practice map (2026-12-28: "it goes to the next map not the practice map
         /// again for the practice sort"). Leaving selects where they got to: the Practice map is in the list more than once.
         /// </summary>
-        [TestCase(false)]
-        [TestCase(true)]
-        public void TestPlaysTheListOneAfterTheOther(bool leavesAtPractice)
+        [TestCase(LeavesAt.TheUpdate)]
+        [TestCase(LeavesAt.ThePracticeMap)]
+        [TestCase(LeavesAt.TheOneAfterIt)]
+        public void TestPlaysTheListOneAfterTheOther(LeavesAt leaves)
         {
             BeatmapSetInfo song = null!;
             SoloSongSelect songSelect = null!;
             Player player = null!;
             GroupedBeatmap[] list = null!;
             int at = 0;
+            var made = new TaskCompletionSource();
 
             AddUntilStep("the updater is there", () => (updater = Game.ChildrenOfType<PracticeMapUpdater>().FirstOrDefault()!)?.IsLoaded == true);
             AddStep("a map", () => song = BeatmapImportHelper.LoadOszIntoOsu(Game).GetResultSafely());
@@ -338,11 +344,34 @@ namespace osu.Game.Tests.Visual.Navigation
             AddStep("start it", () => InputManager.Key(Key.Enter));
 
             plays("it plays", () => list[at - 1]);
+            AddStep("the Practice map is made again first, and it takes a while", () =>
+            {
+                updater.BehindInTests = true;
+                updater.RoundsWaitFor = made.Task;
+            });
             playThrough();
+            AddUntilStep("it says it's updating", () => player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating"));
+            nothingIsLeftOfIt();
+
+            if (leaves == LeavesAt.TheUpdate)
+            {
+                AddStep("quit", () => player.ChildrenOfType<HoldForMenuButton>().Single().Action());
+                AddUntilStep("the results of the one before", () => Game.ScreenStack.CurrentScreen is ResultsScreen { IsLoaded: true });
+                itsMade();
+                AddWaitStep("a while", 20);
+                AddAssert("still the results", () => Game.ScreenStack.CurrentScreen, Is.InstanceOf<ResultsScreen>);
+                // It would go on without the game otherwise, and the next test fail by that.
+                AddUntilStep("the Practice map is made", () => updater.MakesARoundInTests, () => Is.False);
+                AddStep("leave", () => ((ResultsScreen)Game.ScreenStack.CurrentScreen).Exit());
+                AddUntilStep("song select", () => Game.ScreenStack.CurrentScreen == songSelect);
+                return;
+            }
+
+            itsMade();
             plays("then the Practice map", () => list[at]);
             AddAssert("with its parts", () => player.GameplayState.Beatmap.PracticeParts, () => Is.Not.Empty);
 
-            if (!leavesAtPractice)
+            if (leaves == LeavesAt.TheOneAfterIt)
             {
                 playThrough();
                 plays("then the one after it", () => list[at + 1]);
@@ -363,8 +392,8 @@ namespace osu.Game.Tests.Visual.Navigation
 
                 return Game.ScreenStack.CurrentScreen == songSelect;
             });
-            AddAssert("it's where they got to", () => carousel().CurrentGroupedBeatmap, () => Is.EqualTo(list[leavesAtPractice ? at : at + 1]));
-            AddUntilStep("also once it's listed again", () => !songSelect.IsFiltering && carousel().CurrentGroupedBeatmap?.Equals(list[leavesAtPractice ? at : at + 1]) == true);
+            AddAssert("it's where they got to", () => carousel().CurrentGroupedBeatmap, () => Is.EqualTo(list[leaves == LeavesAt.ThePracticeMap ? at : at + 1]));
+            AddUntilStep("also once it's listed again", () => !songSelect.IsFiltering && carousel().CurrentGroupedBeatmap?.Equals(list[leaves == LeavesAt.ThePracticeMap ? at : at + 1]) == true);
             AddAssert("with the mods", () => Game.SelectedMods.Value.OfType<ModContinuousPlay>().Count(), () => Is.EqualTo(1));
 
             BeatmapCarousel carousel() => songSelect.ChildrenOfType<BeatmapCarousel>().Single();
@@ -393,6 +422,38 @@ namespace osu.Game.Tests.Visual.Navigation
                 AddStep("nearly over", () => player.ChildrenOfType<GameplayClockContainer>().First().Seek(Game.Beatmap.Value.Beatmap.HitObjects[^1].StartTime - 1000));
                 AddUntilStep("over", () => player.GameplayState.HasPassed);
             }
+
+            void itsMade() => AddStep("it's made", () =>
+            {
+                updater.BehindInTests = false;
+                made.SetResult();
+            });
+
+            // 2026-12-29: "it got to the practice map and its all red and i can hear the music from the previous map".
+            void nothingIsLeftOfIt()
+            {
+                AddUntilStep("its song stops", () => Game.Beatmap.Value.Track.IsRunning, () => Is.False);
+                AddAssert("before its end", () => Game.Beatmap.Value.Track.CurrentTime, () => Is.LessThan(Game.Beatmap.Value.Track.Length - 1000));
+                AddAssert("no slider goes on being heard", () => ((ISamplePlaybackDisabler)player).SamplePlaybackDisabled.Value, () => Is.True);
+
+                AddStep("no health left", () => player.GameplayState.HealthProcessor.Health.Value = 0);
+                AddUntilStep("so it would be red", () => player.ChildrenOfType<FailingLayer>().Single().ChildrenOfType<Container>().First().Alpha, () => Is.GreaterThan(0.3f));
+                AddUntilStep("but it isn't", () => player.ChildrenOfType<FailingLayer>().Single().Parent!.Alpha, () => Is.Zero);
+                AddUntilStep("no score, combo or health bar", () => player.ChildrenOfType<HUDOverlay>().Single().ShowHud.Value, () => Is.False);
+                AddUntilStep("no playfield", () => player.ChildrenOfType<DrawableRuleset>().Single().Alpha, () => Is.Zero);
+
+                AddWaitStep("a while", 10);
+                AddAssert("the song stays off", () => Game.Beatmap.Value.Track.IsRunning, () => Is.False);
+                AddAssert("still updating", () => player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating" && t.IsPresent), () => Is.True);
+                AddAssert("quitting is still there", () => player.ChildrenOfType<HoldForMenuButton>().Single().IsPresent, () => Is.True);
+            }
+        }
+
+        public enum LeavesAt
+        {
+            TheUpdate,
+            ThePracticeMap,
+            TheOneAfterIt,
         }
 
         /// <summary>

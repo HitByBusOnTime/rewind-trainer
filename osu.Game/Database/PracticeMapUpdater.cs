@@ -284,6 +284,11 @@ namespace osu.Game.Database
         private volatile bool roundInTests;
 
         /// <summary>
+        /// Tests: whether a round is being made right now.
+        /// </summary>
+        internal bool MakesARoundInTests => roundInTests;
+
+        /// <summary>
         /// The difficulty of the round asked for first, if any.
         /// </summary>
         private Guid? waitingFor()
