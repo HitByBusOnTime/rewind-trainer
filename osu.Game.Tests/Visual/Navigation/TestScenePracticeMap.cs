@@ -149,6 +149,7 @@ namespace osu.Game.Tests.Visual.Navigation
                                                          && player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating"));
 
             AddWaitStep("a while", 5);
+            AddAssert("the player waits for it", () => updater.WaitedForInTests, () => Is.True);
             AddAssert("an intro to skip once it plays", () => player.ChildrenOfType<GameplayClockContainer>().First().GameplayStartTime > MasterGameplayClockContainer.MINIMUM_SKIP_TIME, () => Is.EqualTo(everyMode));
             AddAssert("nothing plays while it updates", () => player.ChildrenOfType<GameplayClockContainer>().First().IsRunning, () => Is.False);
             AddAssert("not paused either", () => player.ChildrenOfType<GameplayClockContainer>().First().IsPaused.Value, () => Is.True);
@@ -251,6 +252,7 @@ namespace osu.Game.Tests.Visual.Navigation
                 partIsOver();
             });
             AddUntilStep("it says it's updating", () => updating(player));
+            AddAssert("the player waits for it", () => updater.WaitedForInTests, () => Is.True);
             AddAssert("nothing plays", () => clockOf(player).IsRunning, () => Is.False);
             AddAssert("the play's record is over", () => (string?)record()[^1]["t"] == "end" && (bool?)record()[^1]["update"] == true);
             AddStep("another part can't start a second one", partIsOver);
@@ -355,6 +357,7 @@ namespace osu.Game.Tests.Visual.Navigation
             playThrough();
             AddUntilStep("it says it's updating", () => player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating"));
             nothingIsLeftOfIt();
+            AddAssert("the player waits for it", () => updater.WaitedForInTests, () => Is.True);
 
             if (leaves == LeavesAt.TheUpdate)
             {
@@ -362,6 +365,8 @@ namespace osu.Game.Tests.Visual.Navigation
                 pauseThere();
                 AddStep("quit", () => menu().OnQuit!.Invoke());
                 AddUntilStep("song select", () => Game.ScreenStack.CurrentScreen == songSelect);
+                // 2026-12-29: "the map was updating and i left it and entered another map and i have lag".
+                AddAssert("nobody waits for it any more", () => updater.WaitedForInTests, () => Is.False);
                 itsMade();
                 // It would go on without the game otherwise, and the next test fail by that.
                 AddUntilStep("the Practice map is made", () => updater.MakesARoundInTests, () => Is.False);

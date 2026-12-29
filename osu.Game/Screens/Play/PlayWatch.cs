@@ -34,12 +34,12 @@ namespace osu.Game.Screens.Play
         private int[]? collectionsAtStart;
         private TimeSpan pausedAtStart;
 
-        public PlayWatch(GameplayClockContainer gameplay, PracticeMapUpdater? updater)
+        public PlayWatch(GameplayClockContainer gameplay, PracticeMapUpdater? updater, Guid map)
         {
             this.gameplay = gameplay;
             this.updater = updater;
 
-            updater?.PlayerComing(this);
+            updater?.PlayerComing(this, map);
         }
 
         protected override void Update()

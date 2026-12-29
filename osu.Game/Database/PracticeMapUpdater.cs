@@ -80,26 +80,27 @@ namespace osu.Game.Database
         private readonly CancellationTokenSource disposed = new CancellationTokenSource();
 
         /// <summary>
-        /// Rounds of a Practice map waiting to be made: which difficulty, from the record up to this length.
+        /// Rounds of a Practice map a player waits for: which difficulty, from the record up to this length, and who waits.
         /// </summary>
-        private readonly List<(long length, Guid difficulty, TaskCompletionSource<BeatmapInfo?> done)> rounds = new List<(long, Guid, TaskCompletionSource<BeatmapInfo?>)>();
+        private readonly List<(long length, Guid difficulty, object? player, TaskCompletionSource<BeatmapInfo?> done)> rounds = new List<(long, Guid, object?, TaskCompletionSource<BeatmapInfo?>)>();
 
         private readonly AutoResetEvent wake = new AutoResetEvent(false);
 
         /// <summary>
-        /// The players loading, playing, or showing their results: nothing is made then but a round one of them waits for. Weak, so one that's never let go of doesn't stop it for good.
+        /// The players loading, playing, or showing their results, each with its map: nothing is made then but a round one of them waits for. Weak, so one that's never let go of doesn't stop it for good.
         /// </summary>
-        private readonly List<WeakReference<object>> players = new List<WeakReference<object>>();
+        private readonly List<(WeakReference<object> player, Guid? map)> players = new List<(WeakReference<object>, Guid?)>();
 
         /// <summary>
         /// A player starts loading. What's half made is let go of before its song starts (2026-12-19: "its lag in osu on any map actualy": maps were made after every play,
         /// and when the next song started the making only paused, holding every map it had opened, 2-3.5 GB).
         /// </summary>
         /// <param name="player">What stands for the player, and says when it's gone.</param>
-        public void PlayerComing(object player)
+        /// <param name="map">The difficulty it plays. If that's the one being made, it goes on: this player will wait for it.</param>
+        public void PlayerComing(object player, Guid? map = null)
         {
             lock (players)
-                players.Add(new WeakReference<object>(player));
+                players.Add((new WeakReference<object>(player), map));
         }
 
         /// <summary>
@@ -108,9 +109,38 @@ namespace osu.Game.Database
         public void PlayerGone(object player)
         {
             lock (players)
-                players.RemoveAll(p => !p.TryGetTarget(out var o) || o == player);
+                players.RemoveAll(p => !p.player.TryGetTarget(out var o) || o == player);
 
+            PlayerLeft(player);
             wake.Set();
+        }
+
+        /// <summary>
+        /// A player leaves. If it waited for a round, nobody does any more, so that's let go of when another map is started. It went on as if they still waited, at normal priority and holding
+        /// every map it had opened, through the map they left it for (2026-12-29: "the map was updating and i left it and entered another map and i have lag", 45 s of it at 4.6 GB).
+        /// While nothing is played it goes on, so it's there sooner if they come back to it.
+        /// </summary>
+        public void PlayerLeft(object player)
+        {
+            List<TaskCompletionSource<BeatmapInfo?>> left;
+
+            lock (rounds)
+                left = rounds.Where(r => r.player == player).Select(r => r.done).ToList();
+
+            if (left.Count == 0)
+                return;
+
+            // First, or the round would be let go of for the player that's leaving.
+            lock (players)
+                players.RemoveAll(p => !p.player.TryGetTarget(out var o) || o == player);
+
+            lock (rounds)
+                rounds.RemoveAll(r => r.player == player);
+
+            foreach (var done in left)
+                done.TrySetCanceled();
+
+            Logger.Log("[practice] the player left the round they waited for");
         }
 
         private bool playerAhead()
@@ -121,8 +151,8 @@ namespace osu.Game.Database
 
             lock (players)
             {
-                players.RemoveAll(p => !p.TryGetTarget(out _));
-                return players.Count > 0;
+                players.RemoveAll(p => !p.player.TryGetTarget(out _));
+                return players.Any(p => making == null || p.map != making);
             }
         }
 
@@ -139,6 +169,11 @@ namespace osu.Game.Database
         private class PlayerCame : OperationCanceledException
         {
         }
+
+        /// <summary>
+        /// The difficulty of the round being made now. Only for the thread that makes it.
+        /// </summary>
+        private Guid? making;
 
         /// <summary>
         /// The memory of what was let go of, given back while the song is still loading, so the game doesn't stop for it while it's played.
@@ -180,11 +215,17 @@ namespace osu.Game.Database
         /// <param name="played">The parts just played, in order, so the last ones aren't the first again (<see cref="MissedPartsReturn.Arrange"/>).</param>
         /// <param name="playedUntil">Made again after a part, in the middle of it: how far it was played, in milliseconds of its song. It's only as long as what's left then, or it would never be over
         /// (2026-12-28: "when the practice map updates mid map can i actualy finish it or it just keeps adding to it").</param>
+        /// <param name="player">Who waits for it, as given to <see cref="PlayerComing"/>. It's cancelled when they leave (<see cref="PlayerLeft"/>).</param>
         /// <returns>Its next round, or null if there's none (everything in it learnt).</returns>
-        public Task<BeatmapInfo?> NextRound(Guid difficulty, IReadOnlyList<PracticePart>? played = null, double? playedUntil = null)
+        public Task<BeatmapInfo?> NextRound(Guid difficulty, IReadOnlyList<PracticePart>? played = null, double? playedUntil = null, object? player = null)
         {
             justPlayed = played ?? Array.Empty<PracticePart>();
             Volatile.Write(ref playedThisTime, playedUntil is double until ? Volatile.Read(ref playedThisTime) + Math.Max(0, until) : 0);
+
+            var done = new TaskCompletionSource<BeatmapInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            lock (rounds)
+                rounds.Add((recordLength(), difficulty, player, done));
 
             if (!RunsByItself)
             {
@@ -202,16 +243,14 @@ namespace osu.Game.Database
                     finally
                     {
                         roundInTests = false;
+
+                        lock (rounds)
+                            rounds.RemoveAll(r => r.done == done);
                     }
 
                     return difficultyOf(difficulty);
                 });
             }
-
-            var done = new TaskCompletionSource<BeatmapInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            lock (rounds)
-                rounds.Add((recordLength(), difficulty, done));
 
             wake.Set();
             return done.Task;
@@ -289,6 +328,18 @@ namespace osu.Game.Database
         internal bool MakesARoundInTests => roundInTests;
 
         /// <summary>
+        /// Tests: whether a player waits for a round.
+        /// </summary>
+        internal bool WaitedForInTests
+        {
+            get
+            {
+                lock (rounds)
+                    return rounds.Any(r => r.player != null);
+            }
+        }
+
+        /// <summary>
         /// The difficulty of the round asked for first, if any.
         /// </summary>
         private Guid? waitingFor()
@@ -298,11 +349,20 @@ namespace osu.Game.Database
         }
 
         /// <summary>
+        /// Whether a player still waits for the round being made.
+        /// </summary>
+        private bool makingIsWaitedFor()
+        {
+            lock (rounds)
+                return rounds.Any(r => r.difficulty == making);
+        }
+
+        /// <summary>
         /// The rounds of one difficulty, once it's made from the record up to this length.
         /// </summary>
         private void finishRounds(long seen, Guid difficulty)
         {
-            List<(long length, Guid difficulty, TaskCompletionSource<BeatmapInfo?> done)> done;
+            List<(long length, Guid difficulty, object? player, TaskCompletionSource<BeatmapInfo?> done)> done;
 
             lock (rounds)
             {
@@ -316,7 +376,7 @@ namespace osu.Game.Database
 
         private void finishRounds(long? seen)
         {
-            List<(long length, Guid difficulty, TaskCompletionSource<BeatmapInfo?> done)> done;
+            List<(long length, Guid difficulty, object? player, TaskCompletionSource<BeatmapInfo?> done)> done;
 
             lock (rounds)
             {
@@ -367,6 +427,9 @@ namespace osu.Game.Database
                         {
                             Thread.CurrentThread.Priority = ThreadPriority.Normal;
                             var took = System.Diagnostics.Stopwatch.StartNew();
+                            bool waited;
+
+                            making = difficulty;
 
                             try
                             {
@@ -375,12 +438,17 @@ namespace osu.Game.Database
                             }
                             finally
                             {
+                                waited = makingIsWaitedFor();
+                                making = null;
                                 Thread.CurrentThread.Priority = ThreadPriority.Lowest;
                             }
 
                             // The player waits for it, so nothing is played yet (2026-12-19: 1.7 s of 3 s stopped for memory clean-ups while one was made).
-                            cleanUp("round made", true);
-                            SecondsToMake = took.Elapsed.TotalSeconds;
+                            cleanUp("round made", waited);
+
+                            // It takes longer once nobody waits for it.
+                            if (waited)
+                                SecondsToMake = took.Elapsed.TotalSeconds;
 
                             // What the player waits for, measured: the time to make it, and the most memory the game took so far.
                             using (var game = System.Diagnostics.Process.GetCurrentProcess())
@@ -492,6 +560,8 @@ namespace osu.Game.Database
             if (roundInTests)
                 return;
 
+            bool lookedTwice = false;
+
             while (playerAhead() || (localUserPlayInfo != null && localUserPlayInfo.PlayingState.Value != LocalUserPlayingState.NotPlaying))
             {
                 // The player waits for a map, so nothing is played.
@@ -505,11 +575,25 @@ namespace osu.Game.Database
                 if (letGoForPlayer)
                     throw new PlayerCame();
 
+                // A round whoever waited for it has left, and now another map is played. A player only just there may still ask for it, and one only just gone may still count as playing.
+                if (making != null)
+                {
+                    if (lookedTwice)
+                        throw new PlayerCame();
+
+                    lookedTwice = true;
+                    disposed.Token.WaitHandle.WaitOne(250);
+                    continue;
+                }
+
                 Working = false;
                 disposed.Token.WaitHandle.WaitOne(1000);
                 disposed.Token.ThrowIfCancellationRequested();
                 Working = true;
             }
+
+            if (making != null)
+                Thread.CurrentThread.Priority = makingIsWaitedFor() ? ThreadPriority.Normal : ThreadPriority.Lowest;
         }
 
         /// <summary>
@@ -519,10 +603,11 @@ namespace osu.Game.Database
 
         /// <summary>
         /// Stops making every difficulty when a player waits for a round: it went on first, at the lowest priority, so the round waited 76 s (2026-12-18).
+        /// The same for a round nobody waits for any more, when one of another difficulty is waited for.
         /// </summary>
         private void giveWayToRound()
         {
-            if (updatingAll && waitingFor() != null)
+            if (waitingFor() != null && (updatingAll || making != null && !makingIsWaitedFor()))
                 throw new RoundAskedFor();
         }
 

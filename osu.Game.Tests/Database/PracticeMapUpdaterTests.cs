@@ -370,19 +370,19 @@ namespace osu.Game.Tests.Database
         private readonly List<string> logged = new List<string>();
 
         /// <summary>
-        /// A player that comes once the osu! map is being made.
+        /// What happens once the osu! map is being made.
         /// </summary>
-        private volatile Container? comesWhileMaking;
+        private volatile Action? whileMaking;
 
         private void listen(LogEntry entry)
         {
             lock (logged)
                 logged.Add(entry.Message);
 
-            if (comesWhileMaking is Container player && entry.Message.StartsWith("[practice] osu!: parts start", StringComparison.Ordinal))
+            if (whileMaking is Action action && entry.Message.StartsWith("[practice] osu!: parts start", StringComparison.Ordinal))
             {
-                comesWhileMaking = null;
-                running?.PlayerComing(player);
+                whileMaking = null;
+                action();
             }
         }
 
@@ -390,6 +390,7 @@ namespace osu.Game.Tests.Database
         public void StopRunning()
         {
             Logger.NewEntry -= listen;
+            whileMaking = null;
             running?.Expire();
             running = null;
         }
@@ -400,10 +401,12 @@ namespace osu.Game.Tests.Database
                 return logged.Count(l => l.StartsWith("[practice] osu!: ", StringComparison.Ordinal) && !l.Contains("parts start", StringComparison.Ordinal));
         }
 
-        private bool saidLetGo()
+        private bool saidLetGo() => said("[practice] a song starts: what was half made is let go of") > 0;
+
+        private int said(string start)
         {
             lock (logged)
-                return logged.Any(l => l.StartsWith("[practice] a song starts: what was half made is let go of", StringComparison.Ordinal));
+                return logged.Count(l => l.StartsWith(start, StringComparison.Ordinal));
         }
 
         /// <summary>
@@ -494,7 +497,7 @@ namespace osu.Game.Tests.Database
             AddStep("the player is gone", () => running!.PlayerGone(player));
             madeAgain();
 
-            AddStep("a player comes while it's being made", () => comesWhileMaking = later);
+            AddStep("a player comes while it's being made", () => whileMaking = () => running!.PlayerComing(later));
             play(stuck: true, today: true);
             AddUntilStep("what was half made is let go of", saidLetGo);
             AddAssert("so it isn't made", () => running!.IsBehind(inOsu.ID));
@@ -506,6 +509,122 @@ namespace osu.Game.Tests.Database
 
             AddStep("that player is gone too", () => running!.PlayerGone(later));
             madeAgain();
+        }
+
+        /// <summary>
+        /// A player leaves while the round they wait for is being made. It went on as if they still waited, through the map they played instead
+        /// (2026-12-29: "the map was updating and i left it and entered another map and i have lag").
+        /// </summary>
+        [TestCase(LeavesFor.AnotherMap)]
+        [TestCase(LeavesFor.TheSameAgain)]
+        [TestCase(LeavesFor.SongSelect)]
+        [TestCase(LeavesFor.AnotherPracticeMap)]
+        public void TestLeavingARoundWhileItsMade(LeavesFor where)
+        {
+            var player = new Container();
+            var later = new Container();
+            Task<BeatmapInfo?> round = null!;
+            Task<BeatmapInfo?>? again = null;
+            Guid taiko = Guid.Empty;
+
+            AddStep("played, and it runs by itself", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Logger.NewEntry += listen;
+            });
+            play(stuck: true);
+            AddStep("start it", () => Add(running = new RunningUpdater { FillsUp = false }));
+            for (int i = 0; i < 5; i++)
+                AddUntilStep("made by itself", () => practice != null && !running!.IsBehind(inOsu.ID) || waited(9000));
+            AddAssert("made", () => running!.IsBehind(inOsu.ID), () => Is.False);
+            AddStep("the taiko one", () => taiko = practice!.Beatmaps.Single(b => b.Ruleset.OnlineID == 1).ID);
+
+            // The map that ended still counts as this player's.
+            AddStep("a player comes", () => running!.PlayerComing(player, source.ID));
+            play(stuck: true, today: true);
+            AddStep("waits for the Practice map, and leaves while it's made", () =>
+            {
+                lock (logged)
+                    logged.Clear();
+
+                whileMaking = () =>
+                {
+                    running!.PlayerLeft(player);
+
+                    switch (where)
+                    {
+                        case LeavesFor.AnotherMap:
+                            running.PlayerComing(later, source.ID);
+                            break;
+
+                        case LeavesFor.TheSameAgain:
+                            running.PlayerComing(later, inOsu.ID);
+                            break;
+
+                        case LeavesFor.AnotherPracticeMap:
+                            running.PlayerComing(later, taiko);
+                            again = running.NextRound(taiko, player: later);
+                            break;
+                    }
+                };
+
+                round = running!.NextRound(inOsu.ID, player: player);
+            });
+            for (int i = 0; i < 5; i++)
+                AddUntilStep("it doesn't wait any more", () => round.IsCompleted || waited(9000));
+            AddAssert("without a map", () => round.IsCanceled, () => Is.True);
+
+            switch (where)
+            {
+                case LeavesFor.AnotherMap:
+                    AddUntilStep("what was half made is let go of", saidLetGo);
+                    AddAssert("so it isn't made", () => running!.IsBehind(inOsu.ID));
+                    AddUntilStep("3 s go by, longer than it waits between looks", () => waited(3000));
+                    AddAssert("nothing is made while that map plays", () => said("[practice] osu!: parts start"), () => Is.EqualTo(1));
+                    AddStep("that player is gone too", () => running!.PlayerGone(later));
+                    break;
+
+                case LeavesFor.TheSameAgain:
+                    AddUntilStep("it loads for a second", () => waited(1000));
+                    AddStep("and waits for what isn't made yet", () => again = running!.IsBehind(inOsu.ID) ? running.NextRound(inOsu.ID, player: later) : Task.FromResult<BeatmapInfo?>(inOsu));
+                    getsIt();
+                    AddAssert("nothing was let go of", saidLetGo, () => Is.False);
+                    AddAssert("it was made once", () => said("[practice] osu!: parts start"), () => Is.EqualTo(1));
+                    AddStep("that player is gone too", () => running!.PlayerGone(later));
+                    break;
+
+                case LeavesFor.AnotherPracticeMap:
+                    getsIt();
+                    AddAssert("that one first", () => said("[practice] a round is waited for"), () => Is.EqualTo(1));
+                    AddAssert("the one they left isn't made", () => running!.IsBehind(inOsu.ID));
+                    AddStep("that player is gone too", () => running!.PlayerGone(later));
+                    break;
+            }
+
+            madeAgain();
+
+            if (where == LeavesFor.SongSelect)
+            {
+                AddUntilStep("the round was made", () => said("[practice] round made in"), () => Is.EqualTo(1));
+                AddAssert("nothing was let go of", saidLetGo, () => Is.False);
+            }
+
+            void getsIt()
+            {
+                for (int i = 0; i < 5; i++)
+                    AddUntilStep("it's made", () => again?.IsCompleted == true || waited(9000));
+
+                AddAssert("the player gets it", () => again?.IsCompletedSuccessfully == true && again.GetResultSafely() != null);
+            }
+        }
+
+        public enum LeavesFor
+        {
+            AnotherMap,
+            TheSameAgain,
+            SongSelect,
+            AnotherPracticeMap,
         }
 
         /// <summary>

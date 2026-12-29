@@ -123,6 +123,11 @@ namespace osu.Game.Screens.Play
         [Resolved(CanBeNull = true)]
         private PracticeMapUpdater practiceMapUpdater { get; set; }
 
+        /// <summary>
+        /// Rewind Trainer: stands for this player where the Practice maps are made.
+        /// </summary>
+        private PlayWatch playWatch;
+
         [Resolved]
         private BeatmapManager roundBeatmaps { get; set; }
 
@@ -318,7 +323,7 @@ namespace osu.Game.Screens.Play
             AddInternal(screenSuspension = new ScreenSuspensionHandler(GameplayClockContainer));
 
             // Rewind Trainer: nothing is made for the Practice map while this loads and plays, and how smoothly it played goes to the log.
-            AddInternal(new PlayWatch(GameplayClockContainer, practiceMapUpdater));
+            AddInternal(playWatch = new PlayWatch(GameplayClockContainer, practiceMapUpdater, Beatmap.Value.BeatmapInfo.ID));
 
             // Rewind Trainer: a play without a rewind mod is recorded too (the rewind mods record their own), so the Practice map learns from every play.
             if (!gameplayMods.OfType<ModRewind>().Any() && !gameplayMods.OfType<Rulesets.AllModes.IHasModeMods>().SelectMany(m => m.ModeMods).OfType<ModRewind>().Any())
@@ -1088,7 +1093,7 @@ namespace osu.Game.Screens.Play
             Logger.Log("[continuous play] the Practice map is next: made again first");
             waitingForNextMap = true;
 
-            practiceMapUpdater.NextRound(next.ID).ContinueWith(t => Schedule(() =>
+            practiceMapUpdater.NextRound(next.ID, player: playWatch).ContinueWith(t => Schedule(() =>
             {
                 updating.Expire();
 
@@ -1467,7 +1472,7 @@ namespace osu.Game.Screens.Play
 
             string hash = Beatmap.Value.BeatmapInfo.Hash;
 
-            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID).ContinueWith(t => Schedule(() =>
+            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, player: playWatch).ContinueWith(t => Schedule(() =>
             {
                 if (!this.IsCurrentScreen())
                     return;
@@ -1587,7 +1592,7 @@ namespace osu.Game.Screens.Play
             HUDOverlay.HideForNextMap();
             var updating = sayUpdating();
 
-            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed(), DrawableRuleset.FrameStableClock.CurrentTime).ContinueWith(t => Schedule(() =>
+            practiceMapUpdater.NextRound(Beatmap.Value.BeatmapInfo.ID, practicePartsPlayed(), DrawableRuleset.FrameStableClock.CurrentTime, playWatch).ContinueWith(t => Schedule(() =>
             {
                 if (!this.IsCurrentScreen())
                     return;
@@ -1762,6 +1767,10 @@ namespace osu.Game.Screens.Play
         {
             screenSuspension?.RemoveAndDisposeImmediately();
             songFadingOut?.Dispose();
+
+            // Rewind Trainer: the Practice map isn't waited for any more, so making it doesn't slow down what they play instead.
+            if (playWatch != null)
+                practiceMapUpdater?.PlayerLeft(playWatch);
 
             // Eagerly clean these up as disposal of child components is asynchronous and may leave sounds playing beyond user expectations.
             failAnimationContainer?.Stop();
