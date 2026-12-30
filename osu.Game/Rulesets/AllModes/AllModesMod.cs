@@ -75,7 +75,7 @@ namespace osu.Game.Rulesets.AllModes
                 if (mod == null)
                     return Array.Empty<Mod>();
 
-                // A mode's own last part isn't the end of the map.
+                // A mode's own last part isn't the end of the map. Where parts take turns it goes back once all of them are over (ComingBackInTurn).
                 if (mod is ModRewind rewind)
                     rewind.MayLeaveSpots = false;
 

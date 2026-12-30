@@ -9,6 +9,8 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
+using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Sprites;
 using osu.Framework.Testing;
 using osu.Game.Audio;
 using osu.Game.Beatmaps;
@@ -25,7 +27,9 @@ using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Objects.Legacy;
 using osu.Game.Rulesets.Objects.Types;
+using osu.Game.Scoring;
 using osu.Game.Screens.Play;
+using osu.Game.Screens.Ranking;
 using osu.Game.Tests.NonVisual;
 using osu.Game.Tests.Resources;
 using osu.Game.Tests.Visual;
@@ -81,6 +85,8 @@ namespace osu.Game.Tests.Visual.Gameplay
 
         // Set by a test that goes from part to part itself.
         private bool startPaused;
+
+        private bool showResults;
 
         protected override TestPlayer CreatePlayer(Ruleset ruleset) => new WatchingPlayer(this);
 
@@ -237,6 +243,222 @@ namespace osu.Game.Tests.Visual.Gameplay
             }
         }
 
+        /// <summary>
+        /// "make it go back to hard spots in all gamemodes too" (2026-12-30): once the whole map is over, not after a mode's own last part, and the latest first whichever mode it's in. The results wait for all.
+        /// </summary>
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        [TestCase(false, false)]
+        public void TestGoesBackToHardSpotsOfEveryMode(bool hard, bool quits)
+        {
+            osu.Framework.Threading.ScheduledDelegate? play = null;
+            var said = new List<string>();
+            var backIn = new List<string>();
+            double lastPress = 0, furthest = 0, leftUntil = 0;
+            bool backBeforeTheEnd = false, skipped = false, leftBehind = false;
+            int rewindsAtTheEnd = 0;
+            long score = 0;
+
+            AddStep("taiko, then catch, then taiko, with a hard spot in the first two", () =>
+            {
+                startPaused = false;
+                showResults = true;
+                FrameStabilityContainer.StrictClockJumpsInTests = true;
+                said.Clear();
+                backIn.Clear();
+                lastPress = double.NegativeInfinity;
+                furthest = leftUntil = 0;
+                backBeforeTheEnd = skipped = leftBehind = false;
+
+                RulesetInfo catchRuleset = PracticeMapBuilderTest.RulesetFor(2).RulesetInfo, taikoRuleset = PracticeMapBuilderTest.RulesetFor(1).RulesetInfo;
+
+                ownMap = ruleset => PracticeMapBuilder.BuildAllModes(new[]
+                {
+                    (source(taikoRuleset, 400, 2000, t => new osu.Game.Rulesets.Taiko.Objects.Hit { StartTime = t }), taikoRuleset),
+                    (source(catchRuleset, 600, 2000, t => new Fruit { StartTime = t, X = 256 }, true), catchRuleset),
+                    (source(taikoRuleset, 400, 20000, t => new osu.Game.Rulesets.Taiko.Objects.Hit { StartTime = t }, countIn: 4), taikoRuleset),
+                }, ruleset).beatmap;
+
+                // Eight notes, a beat apart.
+                PracticeMapBuilder.Source source(RulesetInfo of, double beat, double from, Func<double, HitObject> note, bool? hidden = null, int countIn = 1)
+                {
+                    var map = new Beatmap { BeatmapInfo = { Ruleset = of, MD5Hash = $"{of.ShortName} {from}" } };
+                    map.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = beat });
+                    map.HitObjects.AddRange(Enumerable.Range(0, 8).Select(i => note(from + i * beat)));
+                    return new PracticeMapBuilder.Source(new PracticeSpots.Spot($"{of.ShortName} {from}", from, from + 7 * beat, default, Accuracy: hidden == true ? 0.3 : null, Hidden: hidden, AccurateAfterMiss: hidden), new FlatWorkingBeatmap(map).GetPlayableBeatmap(of), CountIn: countIn);
+                }
+
+                // Both were left for the end in an earlier play and still not learnt, so they're repeated from the first miss, and left again.
+                LocalStorage.Delete(PracticeLog.FILENAME);
+
+                using (var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Create))
+                using (var writer = new StreamWriter(stream))
+                {
+                    foreach (var (mode, start, end) in new[] { ("taiko", 2900, 3500), ("fruits", 3500, 4100) })
+                    {
+                        writer.Write($"{{\"t\":\"play\",\"v\":9,\"id\":\"earlier {mode}\",\"ruleset\":\"{mode}\",\"mod\":\"RO\",\"mods\":[{{\"acronym\":\"RO\"}}],\"map\":\"{mode} 2000\",\"start\":2000,\"end\":6200}}\n"
+                                     + $"{{\"t\":\"section\",\"id\":\"earlier {mode}\",\"start\":{start},\"end\":{end},\"later\":true}}\n"
+                                     + $"{{\"t\":\"left\",\"id\":\"earlier {mode}\",\"start\":{start},\"end\":{end}}}\n"
+                                     + $"{{\"t\":\"end\",\"id\":\"earlier {mode}\",\"reached\":6200,\"finished\":true,\"mapSpeed\":1,\"usualSpeed\":1,\"topSpeed\":1}}\n"
+                                     + $"{{\"t\":\"backDone\",\"id\":\"earlier {mode}\",\"start\":{start},\"end\":{end},\"learnt\":false}}\n");
+                    }
+                }
+            });
+            AddStep("load the player with Rewind Overload", () => LoadPlayer(new Mod[] { new AllModesModRewindOverloadOnMiss() }));
+            AddUntilStep("player loaded", () => Player.IsLoaded && Player.Alpha == 1);
+            AddStep(hard ? "miss the fourth note of the first two parts nine times, then hit everything" : "hit everything", () =>
+            {
+                var player = Player;
+                play = Scheduler.AddDelayed(() =>
+                {
+                    if (Player != player || Player.GameplayClockContainer == null)
+                        return;
+
+                    double t = Player.GameplayClockContainer.CurrentTime;
+                    string playing = drawable.Modes[drawable.Playing.Value].Ruleset.ShortName;
+
+                    furthest = Math.Max(furthest, t);
+
+                    if (modeRewinds.Any(m => m.ComesBack.Value == ModRewind.ComingBack.Now))
+                    {
+                        if (score == 0)
+                        {
+                            score = Player.ScoreProcessor.TotalScore.Value;
+                            rewindsAtTheEnd = modeRewinds.Sum(m => m.Rewinds);
+                        }
+
+                        backBeforeTheEnd |= furthest < drawable.Objects.Max(o => o.StartTime);
+
+                        // Once both lines are fully there.
+                        string[] words = drawable.Modes[drawable.Playing.Value].Overlays.ChildrenOfType<CompositeDrawable>().Where(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal))
+                                                 .SelectMany(d => d.ChildrenOfType<SpriteText>()).Where(text => text.Alpha > 0.7f && text.Text.ToString().Length > 0).Select(text => text.Text.ToString()).ToArray();
+
+                        if (words.Length == 2 && !said.Contains(string.Join(" | ", words)))
+                            said.Add(string.Join(" | ", words));
+
+                        if (Player.GameplayClockContainer.IsRunning && t < leftUntil && backIn.LastOrDefault() != playing)
+                            backIn.Add(playing);
+
+                        leftUntil = furthest - 1000;
+                    }
+
+                    var area = modeOf("fruits").ChildrenOfType<osu.Game.Rulesets.Catch.UI.CatcherArea>().Single();
+                    area.SetCatcherPosition(hard && rewindsOf("Catch").Rewinds < 9 && Math.Abs(t - modeOf("fruits").Objects.ElementAt(3).StartTime) < 250 ? 60 : 256);
+
+                    if (t < lastPress - 100)
+                        lastPress = double.NegativeInfinity;
+
+                    if (playing != "taiko" || !Player.GameplayClockContainer.IsRunning)
+                        return;
+
+                    // In the music before the last part. Catch stands still from there on, as its time only goes on a little at a time.
+                    if (!skipped && t > drawable.TurnList[^1].from + 100 && t < drawable.TurnList[^1].from + 400)
+                    {
+                        skipped = true;
+                        modeOf("taiko").FrameStablePlayback = false;
+                        Player.GameplayClockContainer.Seek(t + 700);
+                        Scheduler.Add(() => modeOf("taiko").FrameStablePlayback = true, false);
+                        return;
+                    }
+
+                    leftBehind |= skipped && score == 0 && t > drawable.TurnList[^1].from + 1200 && modeOf("fruits").FrameStableClock.CurrentTime < drawable.TurnList[^1].from + 500;
+
+                    // What it plays by.
+                    t = modeOf("taiko").FrameStableClock.CurrentTime;
+
+                    int index = 0;
+
+                    foreach (var hit in modeOf("taiko").Objects)
+                    {
+                        if (t < hit.StartTime - 30 || t > hit.StartTime + 60 || lastPress >= hit.StartTime - 30 || (hard && index == 3 && rewindsOf("Taiko").Rewinds < 9))
+                        {
+                            index++;
+                            continue;
+                        }
+
+                        lastPress = t;
+                        InputManager.Key(osuTK.Input.Key.J);
+                        break;
+                    }
+                }, 0, true);
+            });
+
+            if (!hard)
+            {
+                AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+                AddUntilStep("the results", () => ((WatchingPlayer)Player).ScoreOnResults, () => Is.Not.Null);
+                AddStep("stop", () => play?.Cancel());
+                AddAssert("nothing came back", () => said.Concat(backIn), () => Is.Empty);
+                return;
+            }
+
+            // A step may only take ten seconds.
+            foreach (int times in new[] { 2, 4, 6, 8, 9 })
+                AddUntilStep($"missed {times} times in taiko", () => rewindsOf("Taiko").Rewinds, () => Is.GreaterThanOrEqualTo(times));
+
+            AddUntilStep("taiko's was left", () => rewindsOf("Taiko").ComesBack.Value, () => Is.EqualTo(ModRewind.ComingBack.AfterTheMap));
+
+            foreach (int times in new[] { 2, 4, 6, 8, 9 })
+                AddUntilStep($"missed {times} times in catch", () => rewindsOf("Catch").Rewinds, () => Is.GreaterThanOrEqualTo(times));
+
+            AddUntilStep("catch's was left", () => rewindsOf("Catch").ComesBack.Value, () => Is.EqualTo(ModRewind.ComingBack.AfterTheMap));
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddAssert("with catch left behind", () => leftBehind);
+            AddUntilStep("goes back to catch", () => backIn, () => Is.EqualTo(new[] { "fruits" }));
+
+            if (quits)
+            {
+                PauseOverlay menu() => Player.ChildrenOfType<PauseOverlay>().Single();
+
+                AddUntilStep("escape pauses", () =>
+                {
+                    if (!Player.GameplayClockContainer.IsPaused.Value)
+                        InputManager.Key(osuTK.Input.Key.Escape);
+
+                    return menu().State.Value == Visibility.Visible;
+                });
+                AddAssert("no results", () => ((WatchingPlayer)Player).ScoreOnResults, () => Is.Null);
+                AddStep("quit", () => menu().OnQuit!());
+                AddUntilStep("the results", () => ((WatchingPlayer)Player).ScoreOnResults, () => Is.Not.Null);
+                AddStep("stop", () => play?.Cancel());
+                AddAssert("with the score from the end of the map", () => ((WatchingPlayer)Player).ScoreOnResults!.TotalScore, () => Is.EqualTo(score));
+                AddAssert("nothing is come back to any more", () => modeRewinds.Select(m => m.ComesBack.Value), () => Is.All.EqualTo(ModRewind.ComingBack.Nothing));
+                return;
+            }
+
+            foreach (string mode in new[] { "fruits", "taiko" })
+            {
+                foreach (int times in new[] { 1, 2 })
+                    AddUntilStep($"played in {mode} {times} times", () => lines(mode, "backDone").Any() || lines(mode, "backClean").Count() >= times);
+
+                AddUntilStep($"done in {mode}", () => lines(mode, "backDone").Count(), () => Is.EqualTo(1));
+
+                if (mode == "fruits")
+                    AddAssert("no results yet", () => ((WatchingPlayer)Player).ScoreOnResults, () => Is.Null);
+            }
+
+            AddUntilStep("the results", () => ((WatchingPlayer)Player).ScoreOnResults, () => Is.Not.Null);
+            AddStep("stop", () => play?.Cancel());
+            AddAssert("only once all of it was over", () => backBeforeTheEnd, () => Is.False);
+            AddAssert("the latest first, each in its mode", () => backIn, () => Is.EqualTo(new[] { "fruits", "taiko" }));
+            AddAssert("says where it is", () => said, () => Is.EqualTo(new[] { "Back to a hard spot, 1 of 2 | osu!catch Accuracy 30% Hidden", "Back to a hard spot, 2 of 2 | osu!taiko" }));
+            AddAssert("nothing else went back", () => modeRewinds.Sum(m => m.Rewinds), () => Is.EqualTo(rewindsAtTheEnd));
+            AddAssert("with the score from the end of the map", () => ((WatchingPlayer)Player).ScoreOnResults!.TotalScore, () => Is.EqualTo(score));
+            AddAssert("without a miss", () => ((WatchingPlayer)Player).ScoreOnResults!.Statistics.GetValueOrDefault(HitResult.Miss), () => Is.Zero);
+
+            DrawableRuleset modeOf(string mode) => drawable.Modes.Single(m => m.Ruleset.ShortName == mode);
+            ModRewind rewindsOf(string mode) => modeRewinds.Single(m => m.GetType().Namespace!.Contains(mode));
+
+            IEnumerable<JObject> lines(string mode, string type)
+            {
+                using var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Read, FileMode.Open);
+                using var reader = new StreamReader(stream);
+                var all = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(JObject.Parse).ToList();
+                var ids = all.Where(l => (string?)l["t"] == "play" && (string?)l["ruleset"] == mode).Select(l => (string?)l["id"]).ToHashSet();
+                return all.Where(l => (string?)l["t"] == type && ids.Contains((string?)l["id"])).ToList();
+            }
+        }
+
         private ModRewind catches => modeRewinds.Single(m => m.GetType().Namespace!.Contains("Catch"));
 
         private IEnumerable<ModRewind> modeRewinds => rewindsIn(Player.GameplayState);
@@ -275,10 +497,18 @@ namespace osu.Game.Tests.Visual.Gameplay
         {
             private readonly TestSceneAllModesPlayer test;
 
+            public ScoreInfo? ScoreOnResults { get; private set; }
+
             public WatchingPlayer(TestSceneAllModesPlayer test)
-                : base(false, false, true)
+                : base(test.showResults, test.showResults, !test.showResults)
             {
                 this.test = test;
+            }
+
+            protected override ResultsScreen CreateResults(ScoreInfo score)
+            {
+                ScoreOnResults = score;
+                return base.CreateResults(score);
             }
 
             protected override void StartGameplay()
@@ -934,7 +1164,11 @@ namespace osu.Game.Tests.Visual.Gameplay
         }
 
         [TearDown]
-        public void LooseClockJumpsAgain() => FrameStabilityContainer.StrictClockJumpsInTests = false;
+        public void LooseClockJumpsAgain()
+        {
+            FrameStabilityContainer.StrictClockJumpsInTests = false;
+            showResults = false;
+        }
 
         private int legacyDrawablesIn(int mode) => drawable.Modes[mode].ChildrenOfType<Drawable>().Count(d => d.GetType().Namespace?.EndsWith(".Skinning.Legacy", StringComparison.Ordinal) == true);
 

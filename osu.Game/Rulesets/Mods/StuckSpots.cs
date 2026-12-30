@@ -281,6 +281,11 @@ namespace osu.Game.Rulesets.Mods
         public int LeftForLater => left.Count;
 
         /// <summary>
+        /// When the one that's next to come back to starts, or null if there's none.
+        /// </summary>
+        public double? LatestLeft => left.Count == 0 ? null : left.Max(s => s.Start);
+
+        /// <summary>
         /// The speed to play at now, where 1 is the music's normal speed.
         /// </summary>
         public double Speed => !Repeating ? 1 : atFullSpeed ? FullSpeed : share * whole;

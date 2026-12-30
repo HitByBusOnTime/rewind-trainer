@@ -183,7 +183,7 @@ namespace osu.Game.Rulesets.Mods
             write(new
             {
                 t = "play",
-                v = 29,
+                v = 30,
                 id,
                 at = DateTimeOffset.UtcNow,
                 ruleset = ruleset.ShortName,
@@ -201,7 +201,7 @@ namespace osu.Game.Rulesets.Mods
                 // How many notes there should be between misses.
                 between = notesBetweenMisses,
                 // Where each part of a map made of other maps comes from, so what happens counts there too.
-                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, sliders = p.Sliders ? true : (bool?)null, leaving = p.Leaving ? true : (bool?)null, hidden = hidesParts ? p.Hidden : null, yesterday = p.Yesterday, due = p.Due ? true : (bool?)null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
+                parts = beatmap.PracticeParts.Count == 0 ? null : beatmap.PracticeParts.Select(p => new { map = p.Map, start = p.Start, end = p.End, at = p.At, shape = p.Chosen, countIn = p.CountIn, predicted = p.Predicted, timing = p.Timing ? true : (bool?)null, foundation = p.Foundation ? true : (bool?)null, accuracy = p.Accuracy, accurateAfterMiss = p.AccurateAfterMiss, sliders = p.Sliders ? true : (bool?)null, leaving = p.Leaving ? true : (bool?)null, hidden = hidesParts ? p.Hidden : null, yesterday = p.Yesterday, due = p.Due ? true : (bool?)null, random = p.Random == null ? null : new { map = p.Random.Map, settings = new JRaw(p.Random.Settings) } }).ToArray(),
             });
         }
 
@@ -246,11 +246,18 @@ namespace osu.Game.Rulesets.Mods
 
             if ((!first || repeating) && result.Judgement.MaxResult.IsBasic())
             {
-                triedAgain.Add(new[]
+                bool inTime = HitEventExtensions.AffectsUnstableRate(hitObject, result.Type);
+
+                var again = new List<double?>
                 {
-                    round(hitObject.StartTime), HitEventExtensions.AffectsUnstableRate(hitObject, result.Type) ? round(result.TimeOffset / speed) : (double?)null,
-                    !result.IsHit || ModRewind.MissesTheBest(beatmap, result) ? 1 : 0, Math.Round(speed, 4),
-                });
+                    round(hitObject.StartTime), inTime ? round(result.TimeOffset / speed) : null, !result.IsHit || ModRewind.MissesTheBest(beatmap, result) ? 1 : 0, Math.Round(speed, 4),
+                };
+
+                // In catch, how far from the middle of the plate.
+                if (!inTime && offBy is double by)
+                    again.Add(Math.Round(by, 3));
+
+                triedAgain.Add(again.ToArray());
             }
 
             if (!first)
@@ -728,7 +735,7 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="stricter">For a miss, whether it's only one because the part is stricter than others. What isn't about one miss is, as long as nothing else was missed there.</param>
         private void writeAt(double place, object line, bool missed = false, bool? stricter = null)
         {
-            bool onlyAccuracy = beatmap.PracticeParts.PartAt(place) is { Accuracy: not null } part && (stricter ?? !partsMissed.Contains(part));
+            bool onlyAccuracy = beatmap.PracticeParts.PartAt(place) is { Accuracy: not null } part && (stricter ?? (part.AccurateAfterMiss != true && !partsMissed.Contains(part)));
 
             if (missed || (foundationAt(place) == null && !onlyAccuracy))
             {

@@ -35,7 +35,7 @@ namespace osu.Game.Tests.NonVisual
         {
             var accuracy = player();
 
-            double?[] levels = new[] { 0.95, 0.7, 0.3, 0.05 }.Select(predicted => accuracy.Level(predicted, 6, window)).ToArray();
+            double?[] levels = new[] { 0.5, 0.45, 0.3, 0.05 }.Select(predicted => accuracy.Level(predicted, 6, window)).ToArray();
 
             Assert.That(levels, Has.All.Not.Null.And.All.InRange(0.05, 0.6));
             Assert.That(levels, Is.Ordered);
@@ -43,7 +43,88 @@ namespace osu.Game.Tests.NonVisual
         }
 
         /// <summary>
-        /// No part gets so strict that they can't get through any more, however long it is, and one that's hard already is hardly any harder than it was.
+        /// Where they don't get through half of the time any hit will do until something is missed (2026-12-30: "at 7% accuracy i find it that i dont do no mistakes because of accuracy").
+        /// </summary>
+        [Test]
+        public void TestAnyHitWillDoWhereItsHard()
+        {
+            var accuracy = player();
+
+            foreach (double predicted in new[] { 0.51, 0.7, 0.85, 1 })
+            {
+                Assert.That(accuracy.IsHard(predicted, 8));
+                Assert.That(accuracy.Level(predicted, 8, window), Is.Null);
+            }
+
+            Assert.That(accuracy.IsHard(0.4, 8), Is.False);
+            Assert.That(accuracy.IsHard(null, 40), Is.False, "one that's for their timing, however long");
+            Assert.That(accuracy.Level(null, 40, window), Is.Not.Null);
+        }
+
+        private static PracticeAccuracy after(params double[] worstInPasses) => new PracticeAccuracy(hits(), 0.05, Array.Empty<(double, bool)>(), 30, worstInPasses: worstInPasses);
+
+        /// <summary>
+        /// Getting past what was missed takes a pass as close as half of theirs are, whatever that is for them.
+        /// </summary>
+        [TestCase(0.5)]
+        [TestCase(1)]
+        [TestCase(1.5)]
+        public void TestHalfOfTheirPassesAreCloseEnough(double howFar)
+        {
+            double[] worst = Enumerable.Range(1, 60).Select(i => 20 + i * howFar).Reverse().ToArray();
+            double level = after(worst).AfterMiss(window)!.Value;
+
+            Assert.That(worst.Count(w => !PracticeAccuracy.IsTooFarOff(level, w / window)), Is.InRange(29, 32));
+        }
+
+        [Test]
+        public void TestAFewPassesDontMakeItStrict()
+        {
+            Assert.That(after().AfterMiss(window), Is.Null, "nothing known");
+            Assert.That(after(30).AfterMiss(window), Is.LessThan(after(30, 30, 30, 30).AfterMiss(window)));
+            Assert.That(after(30, 30, 30, 30).AfterMiss(window), Is.EqualTo(1 - 30 / window).Within(1e-9));
+            Assert.That(after(200, 180, 150).AfterMiss(window), Is.Null, "they need the whole window");
+            Assert.That(after(30).AfterMiss(0), Is.Null, "nothing to hit in time");
+        }
+
+        /// <summary>
+        /// It's for the notes up to what was missed, or for all of a spot when the pass can be its last one, and asks for less each time it wasn't enough.
+        /// </summary>
+        [Test]
+        public void TestThePassThatGetsPastIt()
+        {
+            var pass = new AccuratePass();
+
+            Assert.That(pass.Counts(1000, null), Is.False, "nothing was missed");
+
+            pass.Missed(2000);
+            Assert.That(pass.Counts(1000, null));
+            Assert.That(pass.Counts(2000, null));
+            Assert.That(pass.Counts(2300, null), Is.False, "not tried before");
+            Assert.That(pass.Now(0.6), Is.EqualTo(0.6));
+
+            pass.TooFarOff();
+            Assert.That(pass.Now(0.6), Is.EqualTo(0.3));
+            pass.Hit(2000, false);
+            Assert.That(pass.Now(0.6), Is.EqualTo(0.3), "still on it");
+            pass.TooFarOff();
+            Assert.That(pass.Now(0.6), Is.EqualTo(0.15).Within(1e-9));
+
+            pass.Missed(1500);
+            Assert.That(pass.Counts(2000, null), "missed before it: that one isn't got past either");
+
+            Assert.That(pass.Counts(1000, false), Is.False, "a spot that's still slow");
+            Assert.That(pass.Counts(2300, true), "all of its last pass");
+            pass.Hit(2300, true);
+            Assert.That(pass.Counts(1000, null), "the spot isn't done yet");
+
+            pass.Hit(2300, false);
+            Assert.That(pass.Counts(1000, null), Is.False, "got past it");
+            Assert.That(pass.Now(0.6), Is.EqualTo(0.6), "the next one starts anew");
+        }
+
+        /// <summary>
+        /// No part gets so strict that they can't get through any more, however long it is.
         /// </summary>
         [Test]
         public void TestStillPassable()
@@ -64,9 +145,6 @@ namespace osu.Game.Tests.NonVisual
 
                     Assert.That(now, Is.GreaterThan(passed * 0.35), $"{predicted}, {notes} notes: {level}");
                     Assert.That(within, Is.GreaterThan(0.75));
-
-                    if (passed < 0.1)
-                        Assert.That(now, Is.GreaterThan(passed * 0.75));
                 }
             }
         }
@@ -84,7 +162,7 @@ namespace osu.Game.Tests.NonVisual
         {
             Assert.That(player(Array.Empty<double>()).Level(0.5, 8, window), Is.Null, "nothing known");
             Assert.That(player(hits(count: 10)).Level(0.5, 8, window), Is.Null, "too little");
-            Assert.That(player(hits(200)).Level(0.9, 8, window), Is.Null, "they use the whole window");
+            Assert.That(player(hits(200)).Level(0.5, 8, window), Is.Null, "they use the whole window");
             Assert.That(player().Level(0.5, 0, window), Is.Null, "nothing to hit in time");
         }
 
@@ -92,7 +170,7 @@ namespace osu.Game.Tests.NonVisual
         public void TestAnyNumber()
         {
             // "why should it not be 11% or some shit" (2026-12-29)
-            double[] levels = Enumerable.Range(0, 60).Select(i => player(hits(60 + i)).Level(0.6, 8, window)).OfType<double>().ToArray();
+            double[] levels = Enumerable.Range(0, 60).Select(i => player(hits(60 + i)).Level(0.5, 8, window)).OfType<double>().ToArray();
 
             Assert.That(levels, Has.Length.GreaterThan(55).And.Ordered.Descending.And.Unique);
             Assert.That(levels.Select(PracticeAccuracy.Shown).Distinct().Count(), Is.GreaterThan(20), "not only a few of them");
@@ -159,10 +237,25 @@ namespace osu.Game.Tests.NonVisual
         public void TestSaidInWords(double level, string says) => Assert.That(PracticeAccuracy.Describe(level), Is.EqualTo(says));
 
         /// <summary>
-        /// The whole way: from the player's record to the level of a part, kept in the map.
+        /// The whole way: from the player's record to the level of a part, kept in the map. By chance half of the hard ones have one for after a miss.
         /// </summary>
-        [Test]
-        public void TestFromTheRecord()
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestFromTheRecord(bool half)
+        {
+            PracticeHalves.InTests = half;
+
+            try
+            {
+                fromTheRecord(half);
+            }
+            finally
+            {
+                PracticeHalves.InTests = null;
+            }
+        }
+
+        private static void fromTheRecord(bool half)
         {
             var beatmap = new Beatmap
             {
@@ -181,6 +274,13 @@ namespace osu.Game.Tests.NonVisual
                     t = "notes", id = "a", ruleset = "osu",
                     // At a slower speed, and as often early as late. In the song's time they're up to 100 ms off.
                     tries = hits().Select((off, i) => new object?[] { 1000 + i * 300, off * (i % 2 == 0 ? 2 : -2), 0, 0.5 }),
+                    // Passes over notes played before, the worst hit 60 ms off, in the song's time. The first note after going back was further off, and what was missed or is too short says nothing.
+                    again = Enumerable.Repeat(new[]
+                    {
+                        new object?[] { 1000, 280, 0, 0.5 }, new object?[] { 1300, 40, 0, 0.5 }, new object?[] { 1600, -120, 0, 0.5 }, new object?[] { 1900, 20, 0, 0.5 },
+                        new object?[] { 1000, 0, 0, 0.5 }, new object?[] { 1300, 10, 0, 0.5 }, new object?[] { 1600, 10, 0, 0.5 }, new object?[] { 1900, null, 1, 0.5 },
+                        new object?[] { 1600, 0, 0, 0.5 }, new object?[] { 1900, 10, 0, 0.5 },
+                    }, 5).SelectMany(p => p),
                 }),
             };
 
@@ -188,12 +288,25 @@ namespace osu.Game.Tests.NonVisual
             var accuracy = spots.Accuracy(noteLines);
             var easy = new PracticeSpots.Spot("song", 1000, 2500, default, Predicted: 0.1);
 
-            double level = spots.AccuracyIn(accuracy, easy, beatmap)!.Value;
+            var (found, afterMiss) = spots.AccuracyIn(accuracy, easy, beatmap);
+            double level = found!.Value;
+            Assert.That(afterMiss, Is.Null, "from the start");
 
             // A 50 can be 150 ms off there.
             Assert.That(level, Is.InRange(0.3, 0.6));
-            Assert.That(spots.AccuracyIn(accuracy, easy with { Predicted = 0.95 }, beatmap), Is.LessThan(level));
-            Assert.That(spots.AccuracyIn(accuracy, easy with { Foundation = true }, beatmap), Is.Null, "that needs an SS");
+            Assert.That(spots.AccuracyIn(accuracy, easy with { Predicted = 0.2 }, beatmap).level, Is.LessThan(level));
+            Assert.That(spots.AccuracyIn(accuracy, easy with { Foundation = true }, beatmap), Is.EqualTo(((double?)null, (bool?)null)), "that needs an SS");
+
+            var hard = spots.AccuracyIn(accuracy, easy with { Predicted = 0.95 }, beatmap);
+            Assert.That(hard.afterMiss, Is.EqualTo(half));
+
+            if (half)
+                Assert.That(hard.level, Is.EqualTo(1 - 60 / 150d).Within(0.01));
+            else
+                Assert.That(hard.level, Is.Null);
+
+            var part = new PracticePart("song", 1000, 2500, 5000, new BeatmapDifficulty(), Accuracy: hard.level, AccurateAfterMiss: hard.afterMiss);
+            Assert.That((PracticePart.Decode(part.Encode()).Accuracy, PracticePart.Decode(part.Encode()).AccurateAfterMiss), Is.EqualTo((hard.level, hard.afterMiss)));
             Assert.That(PracticePart.Decode(new PracticePart("song", 1000, 2500, 5000, new BeatmapDifficulty(), Accuracy: level).Encode()).Accuracy, Is.EqualTo(level), "kept exactly");
         }
     }

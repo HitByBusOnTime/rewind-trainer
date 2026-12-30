@@ -28,6 +28,7 @@ using osu.Game.Extensions;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.Sprites;
+using osu.Game.Graphics.UserInterface;
 using osu.Game.IO.Archives;
 using osu.Game.Online.API;
 using osu.Game.Overlays;
@@ -910,10 +911,15 @@ namespace osu.Game.Screens.Play
 
         private void onComesBackChanged(ModRewind.ComingBack state)
         {
-            breakTracker.PlaysOn = state == ModRewind.ComingBack.Now;
+            // In a map of several modes, each has its own spots.
+            var modes = ModRewind.In(GameplayState.Mods).Select(m => m.ComesBack.Value).ToList();
+            breakTracker.PlaysOn = modes.Contains(ModRewind.ComingBack.Now);
 
             switch (state)
             {
+                case ModRewind.ComingBack.Now when scoreIsFinal:
+                    break;
+
                 case ModRewind.ComingBack.Now:
                     scoreIsFinal = true;
                     ScoreProcessor.Finish();
@@ -921,6 +927,10 @@ namespace osu.Game.Screens.Play
                     // Already now, so the score is safe whatever happens from here, and nothing more is recorded into its replay.
                     // This comes from the middle of gameplay updating, where the recorder can't just be taken away.
                     Schedule(() => prepareAndImportScoreAsync());
+                    break;
+
+                case ModRewind.ComingBack.Nothing when scoreIsFinal && modes.Any(m => m != ModRewind.ComingBack.Nothing):
+                    // Another mode still has some.
                     break;
 
                 case ModRewind.ComingBack.Nothing when scoreIsFinal && this.IsCurrentScreen():
@@ -1506,17 +1516,32 @@ namespace osu.Game.Screens.Play
             return true;
         }
 
-        private OsuSpriteText sayUpdating()
+        /// <summary>
+        /// Rewind Trainer: "Updating", with the game's own loading circle below it (2026-12-30: "to show that its working").
+        /// </summary>
+        /// <returns>Both, to take away again.</returns>
+        private Drawable sayUpdating()
         {
-            var updating = new OsuSpriteText
+            LoadingSpinner circle;
+
+            var updating = new Container
             {
-                Anchor = Anchor.Centre,
-                Origin = Anchor.Centre,
-                Text = "Updating",
-                Font = OsuFont.Default.With(size: 30),
+                RelativeSizeAxes = Axes.Both,
+                Children = new Drawable[]
+                {
+                    new OsuSpriteText
+                    {
+                        Anchor = Anchor.Centre,
+                        Origin = Anchor.Centre,
+                        Text = "Updating",
+                        Font = OsuFont.Default.With(size: 30),
+                    },
+                    circle = new LoadingSpinner { Y = 65 },
+                },
             };
 
             messages.Add(updating);
+            circle.Show();
             return updating;
         }
 

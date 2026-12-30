@@ -14,6 +14,8 @@ using osu.Framework.Extensions;
 using osu.Framework.Extensions.ObjectExtensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Primitives;
+using osu.Framework.Graphics.Sprites;
 using osu.Framework.Logging;
 using osu.Framework.Screens;
 using osu.Framework.Testing;
@@ -22,6 +24,7 @@ using osu.Game.Beatmaps;
 using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.Graphics.Sprites;
+using osu.Game.Graphics.UserInterface;
 using osu.Game.Overlays.Notifications;
 using osu.Game.Rulesets.AllModes;
 using osu.Game.Rulesets.Mods;
@@ -148,7 +151,7 @@ namespace osu.Game.Tests.Visual.Navigation
             AddUntilStep("it says it's updating", () => (player = (Game.ScreenStack.CurrentScreen as Player)!)?.IsLoaded == true
                                                          && player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating"));
 
-            AddWaitStep("a while", 5);
+            loadingCircleTurns(() => player);
             AddAssert("the player waits for it", () => updater.WaitedForInTests, () => Is.True);
             AddAssert("an intro to skip once it plays", () => player.ChildrenOfType<GameplayClockContainer>().First().GameplayStartTime > MasterGameplayClockContainer.MINIMUM_SKIP_TIME, () => Is.EqualTo(everyMode));
             AddAssert("nothing plays while it updates", () => player.ChildrenOfType<GameplayClockContainer>().First().IsRunning, () => Is.False);
@@ -169,6 +172,7 @@ namespace osu.Game.Tests.Visual.Navigation
                 var layer = (Container)pause.Parent!;
                 return layer.IndexOf(layer.Children.Single(c => c == updating || c.ChildrenOfType<OsuSpriteText>().Contains(updating))) < layer.IndexOf(pause);
             });
+            loadingCircleTurns(() => player);
             AddStep("go on", () => player.Resume());
             AddUntilStep("the pause menu is gone", () => player.ChildrenOfType<PauseOverlay>().Single().State.Value, () => Is.EqualTo(Visibility.Hidden));
             AddWaitStep("a while", 10);
@@ -183,13 +187,38 @@ namespace osu.Game.Tests.Visual.Navigation
             AddUntilStep("it doesn't play under the pause menu", () =>
             {
                 var current = Game.ScreenStack.CurrentScreen as Player;
-                return current != null && current.IsLoaded && current.ChildrenOfType<OsuSpriteText>().All(t => t.Text.ToString() != "Updating")
+                return current != null && current.IsLoaded && current.ChildrenOfType<OsuSpriteText>().All(t => t.Text.ToString() != "Updating") && !loadingCircles(current).Any()
                        && (current != player || !current.ChildrenOfType<GameplayClockContainer>().First().IsRunning);
             });
             // Made from the same record it's the same map, so the same player goes on.
             AddAssert("an intro can be skipped again", () => !everyMode || Game.ScreenStack.CurrentScreen != player || player.ChildrenOfType<SkipOverlay>().Any(s => s.IsPresent), () => Is.True);
             AddStep("go on", () => ((Player)Game.ScreenStack.CurrentScreen).Resume());
             AddUntilStep("now it plays", () => (Game.ScreenStack.CurrentScreen as Player)?.ChildrenOfType<GameplayClockContainer>().FirstOrDefault()?.IsRunning == true);
+        }
+
+        private static IEnumerable<LoadingSpinner> loadingCircles(Player player) => player.ChildrenOfType<LoadingSpinner>().Where(c => c.IsPresent);
+
+        /// <summary>
+        /// The game's loading circle is below "Updating" and turns, though the song and its clock stand still (2026-12-30: "add a loading circle below the upating to show that its working").
+        /// </summary>
+        private void loadingCircleTurns(Func<Player> player)
+        {
+            float before = 0;
+
+            AddUntilStep("a loading circle below it", () =>
+            {
+                var updating = player().ChildrenOfType<OsuSpriteText>().Single(t => t.Text.ToString() == "Updating").ScreenSpaceDrawQuad;
+                return loadingCircles(player()).SingleOrDefault(c => c.Alpha > 0.9f)?.ScreenSpaceDrawQuad is Quad circle
+                       && circle.TopLeft.Y >= updating.BottomLeft.Y && Math.Abs(circle.Centre.X - updating.Centre.X) < 1;
+            });
+
+            for (int i = 0; i < 3; i++)
+            {
+                AddStep("look at it", () => before = turned());
+                AddUntilStep("it turns", turned, () => Is.Not.EqualTo(before).Within(5));
+            }
+
+            float turned() => loadingCircles(player()).Single().ChildrenOfType<SpriteIcon>().Single().Rotation;
         }
 
         /// <summary>
@@ -252,6 +281,7 @@ namespace osu.Game.Tests.Visual.Navigation
                 partIsOver();
             });
             AddUntilStep("it says it's updating", () => updating(player));
+            loadingCircleTurns(() => player);
             AddAssert("the player waits for it", () => updater.WaitedForInTests, () => Is.True);
             AddAssert("nothing plays", () => clockOf(player).IsRunning, () => Is.False);
             AddAssert("the play's record is over", () => (string?)record()[^1]["t"] == "end" && (bool?)record()[^1]["update"] == true);
@@ -357,6 +387,7 @@ namespace osu.Game.Tests.Visual.Navigation
             playThrough();
             AddUntilStep("it says it's updating", () => player.ChildrenOfType<OsuSpriteText>().Any(t => t.Text.ToString() == "Updating"));
             nothingIsLeftOfIt();
+            loadingCircleTurns(() => player);
             AddAssert("the player waits for it", () => updater.WaitedForInTests, () => Is.True);
 
             if (leaves == LeavesAt.TheUpdate)

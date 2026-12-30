@@ -910,6 +910,34 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         }
 
         /// <summary>
+        /// In a Practice map it says again what's different in that part, as at its start (2026-12-30: "it says as well for practice the accuracy , SS ,hiden").
+        /// </summary>
+        [TestCase(0.11, true, "Accuracy 11% Hidden")]
+        [TestCase(0.11, false, "Accuracy 11%")]
+        [TestCase(null, true, "Hidden")]
+        [TestCase(null, false, null)]
+        public void TestSaysWhatThePartAsksForWhenItComesBack(double? accuracy, bool hidden, string? says)
+        {
+            AddStep("a practice map", () => parts = new[] { new PracticePart(string.Empty, 1200, 8100, 1200, new BeatmapDifficulty(), Accuracy: accuracy, Hidden: hidden) });
+
+            leaveASpotAndFinish();
+
+            AddUntilStep("it says where it goes", () => shown().Select(t => t.Text.ToString()), () => Is.EqualTo(new[] { "Back to a hard spot, 1 of 1", says }.OfType<string>()));
+            AddAssert("one below the other", () => shown().Zip(shown().Skip(1), (over, under) => under.ScreenSpaceDrawQuad.TopLeft.Y - over.ScreenSpaceDrawQuad.BottomLeft.Y), () => Has.All.GreaterThan(0));
+            AddAssert("before anything has to be played", () => Player.GameplayClockContainer.IsRunning, () => Is.False);
+
+            AddStep("hit it", () => hitting = true);
+            AddUntilStep("playing there", () => Player.GameplayClockContainer.IsRunning && Player.DrawableRuleset.FrameStableClock.CurrentTime < stuck_at);
+            AddUntilStep("nothing is said any more", () => shown(), () => Is.Empty);
+            AddUntilStep("enough of it", () => readRecord()?.Any(l => (string?)l["t"] == "backDone") == true);
+            AddUntilStep("the results", () => resultsPlayer.ScoreOnResults, () => Is.Not.Null);
+
+            // Fully there, not still coming up.
+            SpriteText[] shown() => Player.ChildrenOfType<CompositeDrawable>().Where(d => d.GetType().Name.StartsWith("RewindOverlay", StringComparison.Ordinal))
+                                          .SelectMany(d => d.ChildrenOfType<SpriteText>()).Where(t => t.Alpha > 0.7f && t.Text.ToString().Length > 0).ToArray();
+        }
+
+        /// <summary>
         /// While it goes back to spots after the map, the score stays as it was, but health still counts the hits: it drains as the song plays, and the screen went red
         /// while they were hit (2026-12-20: "on endless apeared with red").
         /// </summary>

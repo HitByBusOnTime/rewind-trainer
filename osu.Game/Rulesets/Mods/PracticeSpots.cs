@@ -90,10 +90,11 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="TimesOnLastDay">How many plays got to it on that day.</param>
         /// <param name="SameDay">Whether it comes back the same day when it was missed at the first try, or waits for the next one (<see cref="SameDayTrial"/>). Null if nothing was drawn for it.</param>
         /// <param name="Due">Whether it was missed today, comes back today, and hasn't yet (<see cref="SameDayTrial"/>).</param>
+        /// <param name="AccurateAfterMiss">Whether <paramref name="Accuracy"/> is for getting past what was missed (<see cref="Beatmaps.PracticePart.AccurateAfterMiss"/>).</param>
         public record Spot(string Map, double Start, double End, DateTime LastTried, int Tries = 0, int Passed = 0, string? Chosen = null, RandomPlacement? Random = null,
                            DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0, bool NewLayout = false,
                            double? Jumps = null, bool Foundation = false, double? Accuracy = null, bool Sliders = false, bool? Hidden = null, bool Leaving = false, bool? Yesterday = null, int TimesOnLastDay = 0, bool? SameDay = null,
-                           bool Due = false)
+                           bool Due = false, bool? AccurateAfterMiss = null)
         {
             /// <summary>
             /// What comes first in a Practice map: 0 is back from the day before (<see cref="StuckYesterday"/>), then 1 is back from earlier today (<see cref="SameDayTrial"/>), and 2 is all the others.
@@ -1927,7 +1928,47 @@ namespace osu.Game.Rulesets.Mods
             }
 
             return new PracticeAccuracy(offs, latest.Count == 0 ? 0 : latest.Count(t => t.Missed && t.Offset == null) / (double)latest.Count, predictions.TakeLast(parts_recent).ToList(), notes_between_misses,
-                hidden.TakeLast(parts_recent).ToList());
+                hidden.TakeLast(parts_recent).ToList(), worstInPasses(notes).TakeLast(parts_recent));
+        }
+
+        /// <summary>
+        /// How far off the worst hit was in each pass without a miss over notes that were tried before, as in <see cref="Accuracy"/>. Without the first note, as going back can be why that one is off.
+        /// </summary>
+        private IEnumerable<double> worstInPasses(IEnumerable<string> notes)
+        {
+            var ids = plays.Select(p => (string?)p.start["id"]).OfType<string>().ToHashSet();
+
+            foreach (string line in notes)
+            {
+                if (!ids.Contains(PracticeHistory.IdOf(line)) || !line.StartsWith("{\"t\":\"notes\"", StringComparison.Ordinal) || PracticeHistory.Parse(line)?["again"] is not JArray again)
+                    continue;
+
+                var pass = new List<(double time, double? off, bool missed)>();
+
+                foreach (var t in again.OfType<JArray>())
+                {
+                    if (t.Count < 4 || (double?)t[0] is not double time)
+                        continue;
+
+                    // It went back.
+                    if (pass.Count > 0 && time <= pass[^1].time)
+                    {
+                        if (worst(pass) is double before)
+                            yield return before;
+
+                        pass.Clear();
+                    }
+
+                    // Real milliseconds, but the windows are in the song's. In catch, how far from the middle of the plate.
+                    pass.Add((time, t.Count > 4 ? (double?)t[4] : Math.Abs((double?)t[1] ?? double.NaN) * ((double?)t[3] ?? 1), (int?)t[2] == 1));
+                }
+
+                if (worst(pass) is double last)
+                    yield return last;
+            }
+
+            static double? worst(List<(double time, double? off, bool missed)> pass)
+                => pass.Count < run_up || pass.Any(n => n.missed) ? null : pass.Skip(1).Select(n => n.off).OfType<double>().Where(double.IsFinite).Select(o => (double?)o).DefaultIfEmpty(null).Max();
         }
 
         /// <summary>
@@ -1938,13 +1979,15 @@ namespace osu.Game.Rulesets.Mods
         /// <summary>
         /// How accurate the player has to be in a part (<see cref="PracticePart.Accuracy"/>), or null if any hit will do. One that needs an SS says so itself.
         /// </summary>
+        /// <returns>With whether that's only for getting past what they missed there (<see cref="PracticePart.AccurateAfterMiss"/>). Half of the hard parts have that, by chance, and the others don't,
+        /// so the record can tell whether it helps on later days.</returns>
         /// <param name="accuracy">How accurate they usually are.</param>
         /// <param name="spot">The part.</param>
         /// <param name="playable">Its map, as it will be played.</param>
-        public double? AccuracyIn(PracticeAccuracy accuracy, Spot spot, IBeatmap playable)
+        public (double? level, bool? afterMiss) AccuracyIn(PracticeAccuracy accuracy, Spot spot, IBeatmap playable)
         {
             if (spot.Foundation)
-                return null;
+                return (null, null);
 
             var map = new Map(playable, playable);
             int[] notes = Enumerable.Range(0, map.Starts.Length).Where(i => map.Starts[i] >= spot.Start - 1 && map.Starts[i] <= spot.End + 1).ToArray();
@@ -1953,12 +1996,23 @@ namespace osu.Game.Rulesets.Mods
 
             // The whole plate.
             if (rulesetId == 2)
-                return accuracy.Level(predicted, notes.Length, 1, hidden);
+                return levelOf(notes.Length, 1);
 
             var all = windowsOf(map);
             var windows = notes.Select(i => all[i]).OfType<HitWindows>().ToList();
 
-            return windows.Count == 0 ? null : accuracy.Level(predicted, windows.Count, windows.Min(w => windowOf(w, HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect)), hidden);
+            return windows.Count == 0 ? (null, null) : levelOf(windows.Count, windows.Min(w => windowOf(w, HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect)));
+
+            (double?, bool?) levelOf(int count, double window)
+            {
+                if (!accuracy.IsHard(predicted, count, hidden))
+                    return (accuracy.Level(predicted, count, window, hidden), null);
+
+                if (accuracy.AfterMiss(window) is not double close)
+                    return (null, null);
+
+                return PracticeHalves.Has("accurate", spot.Map, spot.Start) ? (close, true) : (null, false);
+            }
 
             static double windowOf(HitWindows windows, params HitResult[] firstOf)
                 => firstOf.Where(windows.IsHitResultAllowed).Select(windows.WindowFor).DefaultIfEmpty(0).First();

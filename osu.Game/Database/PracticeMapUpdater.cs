@@ -1510,12 +1510,12 @@ namespace osu.Game.Database
 
             foreach (var mode in modes)
             {
-                var hidden = hiddenIn(mode.ruleset, parts.Where(p => p.ruleset.Equals(mode.ruleset)).Select(p => p.source).ToList(), mode.sources);
+                var asked = askedIn(mode.ruleset, parts.Where(p => p.ruleset.Equals(mode.ruleset)).Select(p => p.source).ToList(), mode.sources);
 
                 for (int i = 0; i < parts.Count; i++)
                 {
-                    if (hidden.GetValueOrDefault(parts[i].source) is bool isHidden)
-                        parts[i] = (parts[i].source with { Spot = parts[i].source.Spot with { Hidden = isHidden } }, parts[i].ruleset);
+                    if (asked.TryGetValue(parts[i].source, out var spot))
+                        parts[i] = (parts[i].source with { Spot = spot }, parts[i].ruleset);
                 }
             }
 
@@ -1550,7 +1550,8 @@ namespace osu.Game.Database
             var difficulty = currentSet()!.Beatmaps.FirstOrDefault(b => b.ID == idOf(allModes, 0));
             var before = partsOf(difficulty);
 
-            if (difficulty != null && before.Select(p => (p.Map, p.Start, p.Foundation, p.Hidden, p.Yesterday, p.Due)).ToHashSet().SetEquals(parts.Select(p => (p.source.Spot.Map, p.source.Spot.Start, p.source.Spot.Foundation, p.source.Spot.Hidden, p.source.Spot.Yesterday, p.source.Spot.Due))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Start, p.Foundation, shown(p.Accuracy), p.Hidden, p.Yesterday, p.Due, p.AccurateAfterMiss)).ToHashSet()
+                                            .SetEquals(parts.Select(p => p.source.Spot).Select(s => (s.Map, s.Start, s.Foundation, shown(s.Accuracy), s.Hidden, s.Yesterday, s.Due, s.AccurateAfterMiss))))
                 return;
 
             var (beatmap, clips, total) = PracticeMapBuilder.BuildAllModes(parts, allModes);
@@ -1628,6 +1629,33 @@ namespace osu.Game.Database
         }
 
         /// <summary>
+        /// What's asked for in each part: with the mod Hidden or not (<see cref="hiddenIn"/>), and how accurate they have to be. Also in the map of every mode
+        /// (2026-12-30: "its the hidden and accuracy for all the gamemodes as well", "then make it part of it").
+        /// </summary>
+        private IReadOnlyDictionary<PracticeMapBuilder.Source, PracticeSpots.Spot> askedIn(RulesetInfo ruleset, IReadOnlyList<PracticeMapBuilder.Source> parts, Sources sources)
+        {
+            var hidden = hiddenIn(ruleset, parts, sources);
+            var accuracy = parts.Count == 0 ? null : sources.Spots?.Accuracy(PracticeSpots.NotesOf(storage, ruleset.ShortName));
+            var result = new Dictionary<PracticeMapBuilder.Source, PracticeSpots.Spot>(ReferenceEqualityComparer.Instance);
+
+            foreach (var part in parts)
+            {
+                waitWhilePlaying();
+
+                var spot = part.Spot with { Hidden = hidden.GetValueOrDefault(part) };
+                var (level, afterMiss) = accuracy == null ? (null, null) : sources.Spots!.AccuracyIn(accuracy, spot, part.Playable);
+                result[part] = spot with { Accuracy = level, AccurateAfterMiss = afterMiss };
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Every play changes the levels a tiny bit, which nobody could tell.
+        /// </summary>
+        private static int? shown(double? level) => level is double l ? PracticeAccuracy.Shown(l) : null;
+
+        /// <summary>
         /// What the player just played, in a round they go straight on to.
         /// </summary>
         private IReadOnlyList<PracticePart> playedBefore => inRound || roundInTests ? justPlayed : Array.Empty<PracticePart>();
@@ -1646,24 +1674,10 @@ namespace osu.Game.Database
             var difficulty = currentSet()!.Beatmaps.FirstOrDefault(b => b.ID == idOf(ruleset, columns));
             var before = partsOf(difficulty);
 
-            // How accurate they have to be in each. Not in the map of every mode (2026-12-24: "im not thalkin all the gamemods gamemode").
-            var accuracy = sources.Spots?.Accuracy(PracticeSpots.NotesOf(storage, ruleset.ShortName));
-            var levels = new Dictionary<PracticeMapBuilder.Source, double?>(ReferenceEqualityComparer.Instance);
-            var hidden = hiddenIn(ruleset, parts.Concat(foundations.Select(f => f.source)).ToList(), sources);
+            var asked = askedIn(ruleset, parts.Concat(foundations.Select(f => f.source)).ToList(), sources);
 
-            foreach (var part in parts)
-            {
-                waitWhilePlaying();
-                levels[part] = accuracy == null ? null : sources.Spots!.AccuracyIn(accuracy, part.Spot with { Hidden = hidden.GetValueOrDefault(part) }, part.Playable);
-            }
-
-            // Every play changes them a tiny bit, which nobody could tell.
-            static int? shown(double? level) => level is double l ? PracticeAccuracy.Shown(l) : null;
-
-            PracticeSpots.Spot withLevel(PracticeMapBuilder.Source part) => part.Spot with { Accuracy = levels.GetValueOrDefault(part), Hidden = hidden.GetValueOrDefault(part) };
-
-            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, shown(p.Accuracy), p.Sliders, p.Hidden, p.Leaving, p.Yesterday, p.Due)).ToHashSet()
-                                            .SetEquals(parts.Select(withLevel).Concat(foundations.Select(f => withLevel(f.source))).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, shown(s.Accuracy), s.Sliders, s.Hidden, s.Leaving, s.Yesterday, s.Due))))
+            if (difficulty != null && before.Select(p => (p.Map, p.Chosen, p.Start, p.Random, p.Timing, p.Jumps, p.Foundation, shown(p.Accuracy), p.Sliders, p.Hidden, p.Leaving, p.Yesterday, p.Due, p.AccurateAfterMiss)).ToHashSet()
+                                            .SetEquals(parts.Concat(foundations.Select(f => f.source)).Select(p => asked[p]).Select(s => (s.Map, s.Chosen, s.Start, s.Random, s.Timing, s.Jumps, s.Foundation, shown(s.Accuracy), s.Sliders, s.Hidden, s.Leaving, s.Yesterday, s.Due, s.AccurateAfterMiss))))
                 return;
 
             // Catch has no Random, so a part that comes again there is the same as before.
@@ -1680,7 +1694,7 @@ namespace osu.Game.Database
             foreach (var (source, comesBefore) in foundations)
                 arranged.Insert(Math.Max(0, arranged.FindIndex(p => p.Spot == comesBefore)), source);
 
-            arranged = arranged.Select(p => p with { Spot = withLevel(p) }).ToList();
+            arranged = arranged.Select(p => p with { Spot = asked[p] }).ToList();
 
             // Parts with different numbers of keys: a map for each, which it switches between.
             var (beatmap, clips, total) = arranged.Select(p => PracticeMapBuilder.KeysOf(p.Playable, ruleset)).Distinct().Count() > 1

@@ -54,15 +54,20 @@ namespace osu.Game.Rulesets.Mods
             signs = says.Where(s => s.text != null).OrderBy(s => s.part.At).Select(s => (StartOf(beatmap, s.part), s.part.At, s.text!)).ToArray();
             RelativeSizeAxes = Axes.Both;
 
-            InternalChild = text = new OsuSpriteText
-            {
-                Anchor = Anchor.Centre,
-                Origin = Anchor.Centre,
-                Y = 60,
-                Font = OsuFont.Default.With(size: 40, weight: FontWeight.Bold),
-                Alpha = 0,
-            };
+            InternalChild = text = CreateText();
         }
+
+        /// <summary>
+        /// Where and how it's said, also when a hard spot comes back after the map.
+        /// </summary>
+        public static OsuSpriteText CreateText() => new OsuSpriteText
+        {
+            Anchor = Anchor.Centre,
+            Origin = Anchor.Centre,
+            Y = 60,
+            Font = OsuFont.Default.With(size: 40, weight: FontWeight.Bold),
+            Alpha = 0,
+        };
 
         /// <summary>
         /// What's said about a part, or null if there's nothing to say.

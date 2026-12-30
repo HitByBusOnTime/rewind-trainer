@@ -366,6 +366,56 @@ namespace osu.Game.Tests.Database
             AddAssert("with notes", () => ofEveryMode.HitObjects.Count, () => Is.GreaterThanOrEqualTo(30));
         }
 
+        /// <summary>
+        /// "its the hidden and accuracy for all the gamemodes as well", "then make it part of it" (2026-12-30): a part asks for the same there as in the map of its own mode.
+        /// </summary>
+        [Test]
+        public void TestMapOfEveryModeAsksForAccuracyToo()
+        {
+            string before = string.Empty;
+
+            AddStep("nothing played yet", () =>
+            {
+                // Every place is in the half where it's tried.
+                PracticeHalves.InTests = true;
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(PracticeLog.NOTES_FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
+            });
+
+            play(stuck: true);
+            play(stuck: true, ruleset: "taiko");
+            AddStep("with twenty passes that were never more than 20 ms off", () =>
+            {
+                using var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Read, FileMode.Open);
+                using var reader = new StreamReader(stream);
+                using var notes = LocalStorage.GetStream(PracticeLog.NOTES_FILENAME, FileAccess.Write, FileMode.Create);
+                using var writer = new StreamWriter(notes);
+
+                foreach (var line in reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(JObject.Parse).Where(l => (string?)l["t"] == "play"))
+                {
+                    writer.Write(JsonConvert.SerializeObject(new
+                    {
+                        t = "notes", id = (string)line["id"]!, ruleset = (string)line["ruleset"]!, tries = Array.Empty<double[]>(),
+                        again = Enumerable.Range(0, 20).SelectMany(_ => Enumerable.Range(0, 6).Select(i => new[] { 1000 + i * 300, i % 2 == 0 ? 20 : -20, 0, 1d })),
+                    }) + "\n");
+                }
+            });
+            update();
+
+            AddAssert("two parts of osu! and two of taiko", () => ofEveryMode.ModeBeatmaps.Select(m => m.PracticeParts.Count), () => Is.EqualTo(new[] { 2, 2 }));
+            AddAssert("all have to be accurate after a miss", () => ofEveryMode.ModeBeatmaps.SelectMany(m => m.PracticeParts).Select(p => p.Accuracy > 0.2 && p.AccurateAfterMiss == true), () => Is.All.True);
+            AddAssert("as in the map of that mode", () => ofEveryMode.ModeBeatmaps.SelectMany(m => m.PracticeParts.Select(asked)).Order(),
+                () => Is.EqualTo(new[] { 0, 1 }.SelectMany(mode => beatmaps.GetWorkingBeatmap(practice!.Beatmaps.Single(b => b.Ruleset.OnlineID == mode), true).Beatmap.PracticeParts.Select(asked)).Order()));
+
+            AddStep("remember it", () => before = practice!.Beatmaps.Single(b => b.Ruleset.ShortName == AllModesRuleset.SHORT_NAME).MD5Hash);
+            update();
+            AddAssert("nothing new, so it's the same", () => practice!.Beatmaps.Single(b => b.Ruleset.ShortName == AllModesRuleset.SHORT_NAME).MD5Hash, () => Is.EqualTo(before));
+
+            string asked(PracticePart part) => $"{part.Map} {part.Start:0} {part.Accuracy:0.0000} {part.AccurateAfterMiss} {part.Hidden}";
+        }
+
         private RunningUpdater? running;
         private readonly List<string> logged = new List<string>();
 
@@ -389,6 +439,7 @@ namespace osu.Game.Tests.Database
         [TearDown]
         public void StopRunning()
         {
+            PracticeHalves.InTests = null;
             Logger.NewEntry -= listen;
             whileMaking = null;
             running?.Expire();

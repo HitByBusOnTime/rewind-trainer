@@ -39,6 +39,18 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
         /// </summary>
         private const double late_circle = 1900;
 
+        /// <summary>
+        /// How many times that one is hit late.
+        /// </summary>
+        private int timesLate = 1;
+
+        /// <summary>
+        /// A circle that isn't pressed the first time.
+        /// </summary>
+        private double? forgotten;
+
+        private bool wasForgotten;
+
         private ScheduledDelegate? player;
         private double lastPress;
         private IReadOnlyList<PracticePart> parts = Array.Empty<PracticePart>();
@@ -83,6 +95,9 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             player?.Cancel();
             FrameStabilityContainer.StrictClockJumpsInTests = true;
             lastPress = double.NegativeInfinity;
+            timesLate = 1;
+            forgotten = null;
+            wasForgotten = false;
             LocalConfig.SetValue(OsuSetting.AudioOffset, 0.0);
             lateResults.Clear();
 
@@ -130,6 +145,9 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                 {
                     if (r.HitObject.StartTime == late_circle)
                         lateResults.Add(r.Type);
+
+                    if (r.HitObject.StartTime == forgotten && !r.IsHit)
+                        wasForgotten = true;
                 };
 
                 player = Scheduler.AddDelayed(() =>
@@ -146,12 +164,16 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
                     for (int i = 0; i < circles.Length; i++)
                     {
                         double circle = circles[i];
+
+                        if (circle == forgotten && !wasForgotten)
+                            continue;
+
                         var windows = Player.DrawableRuleset.Objects.First(o => o.StartTime == circle).HitWindows;
                         double great = windows.WindowFor(HitResult.Great);
 
                         // A 300, or the late one not a 300 until it has been: later than a 300 can be, before it's a miss.
                         // The test clock moves in steps, so each is as wide as it can be.
-                        var (from, to) = circle == late_circle && !lateResults.Any(notBest)
+                        var (from, to) = circle == late_circle && lateResults.Count(notBest) < timesLate
                             ? (great + 5, windows.WindowFor(HitResult.Meh) - 10)
                             : (-60, great - 20);
 
@@ -394,6 +416,72 @@ namespace osu.Game.Rulesets.Osu.Tests.Mods
             AddUntilStep("its first try was recorded", () => (late = firstTryAt(late_circle)) != null);
             AddAssert("as hit", () => (int)late[2]!, () => Is.EqualTo(notBest(lateResults[0]) ? 0 : 1));
             AddAssert("the play says how accurate", () => readRecord()?.First(l => (string?)l["t"] == "play")["parts"]?.Select(p => (double?)p["accuracy"]), () => Is.EqualTo(new double?[] { 0.6, null }));
+        }
+
+        /// <summary>
+        /// In a hard part any hit will do until something is missed. The pass that gets past that has to be accurate, and asks for less each time it wasn't
+        /// (2026-12-30: "whouldnt the accuracy be in this to make more mistakes to learn more so why its so insenificant").
+        /// </summary>
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        public void TestHasToBeAccurateAfterAMiss(bool overload, bool misses)
+        {
+            var said = new List<string>();
+
+            AddStep("a hard part, played with one circle always late", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(PracticeLog.NOTES_FILENAME);
+                timesLate = int.MaxValue;
+                forgotten = misses ? 2200 : null;
+
+                // Within 60 of the 200 ms it can be off, and within 130 the time after. It's late by more than the 80 ms a 300 can be.
+                var easy = new BeatmapDifficulty { OverallDifficulty = 0 };
+                parts = new[] { new PracticePart("one", 11000, 12500, 1000, easy, Accuracy: 0.7, AccurateAfterMiss: true), new PracticePart("two", 53800, 55300, 3800, easy, AccurateAfterMiss: false) };
+            });
+
+            createPlay(overload ? new OsuModRewindOverloadOnMiss { SpeedUpEasyParts = { Value = false } } : new OsuModRewindOnMiss(),
+                Enumerable.Range(0, 6).Select(i => 1000 + i * 300d).Concat(Enumerable.Range(0, 6).Select(i => 3800 + i * 300d)).ToArray());
+
+            ScheduledDelegate? watcher = null;
+            AddStep("watch what it says", () =>
+            {
+                var watched = Player;
+                watcher = Scheduler.AddDelayed(() =>
+                {
+                    if (Player == watched && watched.IsLoaded)
+                        said.AddRange(wordsOfMarks(watched).Except(said).ToList());
+                }, 0, true);
+            });
+
+            AddUntilStep("the map was finished", () => Player.ScoreProcessor.HasCompleted.Value);
+            AddStep("stop watching", () => watcher?.Cancel());
+            AddAssert("hit late the first time", () => notBest(lateResults[0]));
+
+            if (!misses)
+            {
+                AddAssert("any hit will do", () => rewoundForNotBest(), () => Is.Zero);
+                return;
+            }
+
+            AddAssert("any hit will do until the miss", () =>
+            {
+                lock (rewoundFor)
+                    return rewoundFor[0];
+            }, () => Does.Contain("Miss on HitCircle at 2,200"));
+
+            // Then too far off for the level, and for half and a quarter of it if a busy computer pressed it as late as that.
+            AddAssert("then it has to be closer", () => rewoundForNotBest(late_circle), () => Is.InRange(1, 3));
+            AddAssert("it goes on all the same", () => notBest(lateResults[^1]));
+            AddAssert("says it wasn't accurate enough", () => said, () => Has.Some.StartsWith("not accurate enough, too late"));
+
+            List<JObject> late = null!;
+            AddUntilStep("the rewinds were recorded", () => (late = readRecord()?.Where(l => (string?)l["t"] == "rewind" && (double?)l["missed"] == late_circle).ToList()!) != null && late.Count > 0);
+            AddAssert("as ones that say nothing about misses", () => late.Select(l => (bool?)l["forSS"]), () => Has.All.EqualTo(true));
+            AddAssert("nothing got slower for it", () => late.Select(l => (double)l["speed"]!), () => Has.All.EqualTo(1));
+            AddAssert("the miss is one", () => (bool?)readRecord()!.First(l => (string?)l["t"] == "rewind")["forSS"], () => Is.Null);
+            AddAssert("the play says which parts", () => readRecord()?.First(l => (string?)l["t"] == "play")["parts"]?.Select(p => (bool?)p["accurateAfterMiss"]), () => Is.EqualTo(new bool?[] { true, false }));
         }
 
         /// <summary>

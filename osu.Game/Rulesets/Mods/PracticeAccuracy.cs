@@ -13,8 +13,11 @@ namespace osu.Game.Rulesets.Mods
     /// </summary>
     /// <remarks>
     /// In the record this was made on, notes that were hit far off were only a little more likely to be missed the next time (osu! 5% against 4%), but they were off again (47 ms against 25). So it's for
-    /// the timing itself, and not worth making a part much harder that isn't passed yet: there only hits count as misses that the player hardly ever makes. What they can pass gets stricter,
-    /// until they pass it half of the time, when a try says and teaches the most.
+    /// the timing itself, and not worth making a part much harder that isn't passed yet. What they can pass gets stricter, until they pass it half of the time, when a try says and teaches the most.
+    /// <para>
+    /// Where they don't pass it that often, only hits counted as misses that they hardly ever make, so it did nothing in nearly all parts: 2 of 100 rewinds (2026-12-30: "at 7% accuracy i find it that i dont
+    /// do no mistakes because of accuracy", "the rule should be to help improvement to the player"). There any hit will do now until something is missed, and then it's <see cref="AfterMiss"/>.
+    /// </para>
     /// <para>
     /// There are no steps and no limits (2026-12-29: "why should it not be 11%", up to then it was 10%, 15%, 20%...): it's exactly as far as the player's own hits say. Hits on notes as close to each
     /// other as the part's told no better how far off they'd be there than all of the latest ones.
@@ -49,14 +52,21 @@ namespace osu.Game.Rulesets.Mods
         /// </summary>
         private readonly double hiddenCorrection;
 
+        /// <summary>
+        /// How far off the worst hit was in each of the latest passes without a miss, the closest first.
+        /// </summary>
+        private readonly double[] worstInPasses;
+
         /// <param name="offs">How far off the latest hits were, early or late alike, in what <see cref="Level"/> gets its windows in.</param>
         /// <param name="missed">How likely one note is missed at its first try.</param>
         /// <param name="predictions">The parts that were played: how likely each was predicted to be missed, and whether it was.</param>
         /// <param name="notesBetweenMisses">How many notes there are for each miss at the speed the player practises at.</param>
         /// <param name="hidden">The parts that were played with Hidden, like <paramref name="predictions"/>.</param>
+        /// <param name="worstInPasses">How far off the worst hit was in each of the latest passes without a miss over notes that were tried before, without the first one after going back.</param>
         public PracticeAccuracy(IEnumerable<double> offs, double missed, IReadOnlyCollection<(double predicted, bool missed)> predictions, int notesBetweenMisses,
-                                IReadOnlyCollection<(double predicted, bool missed)>? hidden = null)
+                                IReadOnlyCollection<(double predicted, bool missed)>? hidden = null, IEnumerable<double>? worstInPasses = null)
         {
+            this.worstInPasses = (worstInPasses ?? Array.Empty<double>()).Order().ToArray();
             this.offs = offs.Order().ToArray();
             this.missed = Math.Clamp(missed, 0, 1);
             this.notesBetweenMisses = Math.Max(1, notesBetweenMisses);
@@ -96,6 +106,44 @@ namespace osu.Game.Rulesets.Mods
         public double PassedAt(double? predicted, int notes) => predicted is double p ? 1 - Math.Pow(Math.Clamp(p, 0, 1), correction) : Math.Pow(1 - missed, notes);
 
         /// <summary>
+        /// Whether a part is one the player doesn't get through half of the time as it is. In one that's here for their timing (<paramref name="predicted"/> is null) that's what it's for all the same.
+        /// </summary>
+        /// <inheritdoc cref="Level"/>
+        public bool IsHard(double? predicted, int notes, bool hidden = false) => predicted != null && passedAt(predicted, notes, hidden) < half;
+
+        private double passedAt(double? predicted, int notes, bool hidden)
+        {
+            double passed = PassedAt(predicted, notes);
+            return hidden ? 1 - Math.Pow(1 - passed, hiddenCorrection) : passed;
+        }
+
+        /// <summary>
+        /// How accurate the pass has to be that gets the player past what they missed in a hard part (<see cref="AccuratePass"/>): as close as every hit is in half of their passes without a miss.
+        /// So half of them are good enough at once. Null if any hit will do.
+        /// </summary>
+        /// <param name="window">How far off a note there can be hit.</param>
+        public double? AfterMiss(double window)
+        {
+            if (worstInPasses.Length == 0 || window <= 0)
+                return null;
+
+            // With one more that was as far off as it can be, so a few don't make it strict yet.
+            double[] worst = worstInPasses.Select(w => Math.Min(w, window)).Append(window).ToArray();
+            double level = 1 - at(worst, worst.Length * half - 0.5) / window;
+
+            return Shown(level) > 0 ? level : null;
+        }
+
+        /// <summary>
+        /// What's at a place in a list, also between two of them.
+        /// </summary>
+        private static double at(double[] list, double place)
+        {
+            int before = (int)Math.Max(0, place);
+            return list[before] + (list[Math.Min(before + 1, list.Length - 1)] - list[before]) * (Math.Max(0, place) - before);
+        }
+
+        /// <summary>
         /// How accurate the player has to be in a part: the share of its hit window that doesn't count, from the outside in. Null if any hit will do.
         /// </summary>
         /// <param name="predicted"><inheritdoc cref="PassedAt"/></param>
@@ -107,10 +155,10 @@ namespace osu.Game.Rulesets.Mods
             if (notes == 0 || window <= 0)
                 return null;
 
-            double passed = PassedAt(predicted, notes);
+            if (IsHard(predicted, notes, hidden))
+                return null;
 
-            if (hidden)
-                passed = 1 - Math.Pow(1 - passed, hiddenCorrection);
+            double passed = passedAt(predicted, notes, hidden);
 
             // As the speed is right when one note in so many is missed, one hit in so many may be too far off, and in a long part no more than one. Fewer if it isn't passed half of the time as it is.
             double tooFar = Math.Min(1, passed / half) / Math.Max(notesBetweenMisses, notes);
@@ -123,10 +171,7 @@ namespace osu.Game.Rulesets.Mods
                 return null;
 
             // Between the two hits that share is between.
-            double place = Math.Max(0, offs.Length * (1 - tooFar) - 0.5);
-            int before = (int)place;
-            double within = offs[before] + (offs[Math.Min(before + 1, offs.Length - 1)] - offs[before]) * (place - before);
-            double level = 1 - within / window;
+            double level = 1 - at(offs, offs.Length * (1 - tooFar) - 0.5) / window;
 
             return Shown(level) > 0 ? level : null;
         }

@@ -85,6 +85,12 @@ namespace osu.Game.Rulesets.Mods
         }
 
         /// <summary>
+        /// Whether something is only the first note after a rewind, and not the one being practised.
+        /// </summary>
+        /// <param name="time">Its time.</param>
+        public bool IsOnlyFirst(double time) => first is int note && note != practised && noteAt(time) <= note;
+
+        /// <summary>
         /// When the note that something belongs to starts, like the slider of a tick.
         /// </summary>
         public double StartOf(double time) => starts.Length == 0 ? time : starts[noteAt(time)];

@@ -114,8 +114,20 @@ namespace osu.Game.Rulesets.AllModes
             // The first part's mode from the start, not first another one for a frame.
             Playing.Value = ModeAt(turns, double.NegativeInfinity);
 
-            foreach (var rewind in modsOfModes.SelectMany(m => m).OfType<ModRewind>())
-                rewind.EarliestStart = time => TurnStart(turns, time);
+            for (int i = 0; i < modes.Count; i++)
+            {
+                foreach (var rewind in modsOfModes[i].OfType<ModRewind>())
+                {
+                    rewind.EarliestStart = time => TurnStart(turns, time);
+
+                    if (laps)
+                        continue;
+
+                    rewind.MayLeaveSpots = true;
+                    rewind.InTurn = comingBack;
+                    rewind.NameInTurn = names[i];
+                }
+            }
 
             containers = modes.Select(m => new ModeContainer { Child = m }).ToArray();
 
@@ -232,6 +244,11 @@ namespace osu.Game.Rulesets.AllModes
                 updateTurns();
         }
 
+        /// <summary>
+        /// Once the map is over, whose hard spots it goes back to.
+        /// </summary>
+        private readonly ComingBackInTurn comingBack = new ComingBackInTurn();
+
         private int furthestTurn;
         private bool startSaid;
 
@@ -245,6 +262,26 @@ namespace osu.Game.Rulesets.AllModes
         private void updateTurns()
         {
             double now = gameplayClock.CurrentTime;
+
+            if (comingBack.MapIsOver && !HasReplayLoaded.Value)
+            {
+                // One that a skip left behind does nothing at all, so it would never go back to its spots, nor say that it has none, and the results would wait for it.
+                if (!comingBack.IsBusy)
+                {
+                    foreach (var m in Modes)
+                        catchUp(m, now);
+                }
+
+                // The mode that goes back to a spot is there until another one does.
+                if (comingBack.Spots > 0)
+                {
+                    if (comingBack.Up is string up)
+                        Playing.Value = names.ToList().IndexOf(up);
+
+                    return;
+                }
+            }
+
             int turn = turns.Count(t => t.from <= now) - 1;
 
             // Once it took over, the new keys stay where nothing of the part before is left. Stopping the song to say their name puts its time back where the music is,
@@ -259,14 +296,7 @@ namespace osu.Game.Rulesets.AllModes
 
             Playing.Value = turns[Math.Max(turn, 0)].mode;
 
-            // The game refuses a jump of more than half a second while play is frame-stable: a mode left behind by one stood still while the song played on.
-            var playing = Modes[Playing.Value];
-
-            if (playing.FrameStablePlayback && Math.Abs(playing.FrameStableClock.CurrentTime - now) > 500)
-            {
-                playing.FrameStablePlayback = false;
-                ScheduleAfterChildren(() => playing.FrameStablePlayback = true);
-            }
+            catchUp(Modes[Playing.Value], now);
 
             // The first part's mode is there to see, but not that only an SS will do. Nothing plays yet, so there's nothing to hold.
             if (asks[0] != FoundationSign.Kind.Any && !startSaid && clockContainer != null && gameplayClock.IsRunning)
@@ -299,6 +329,18 @@ namespace osu.Game.Rulesets.AllModes
                 clockContainer.HoldClock();
                 showModeFor(mode, timing.BeatLength * timing.TimeSignature.Numerator, asks[turn]);
             });
+        }
+
+        /// <summary>
+        /// The game refuses a jump of more than half a second while play is frame-stable: a mode left behind by one stood still while the song played on.
+        /// </summary>
+        private void catchUp(DrawableRuleset mode, double now)
+        {
+            if (mode.FrameStablePlayback && Math.Abs(mode.FrameStableClock.CurrentTime - now) > 500)
+            {
+                mode.FrameStablePlayback = false;
+                ScheduleAfterChildren(() => mode.FrameStablePlayback = true);
+            }
         }
 
         /// <summary>
