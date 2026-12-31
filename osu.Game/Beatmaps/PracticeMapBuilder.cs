@@ -241,12 +241,12 @@ namespace osu.Game.Beatmaps
         /// (<see cref="PatternChain.Order"/>).
         /// </summary>
         /// <param name="spots">The parts.</param>
-        /// <param name="likeliestMissedFirst">Whether the likeliest to be missed at the first try come first (<see cref="PracticeSpots.Spot.Predicted"/>) instead of what was played the
+        /// <param name="likeliestMissedFirst">Whether the likeliest to be missed at the first try come first (<see cref="PracticeSpots.Spot.Order"/>) instead of what was played the
         /// longest time ago: once that's predicted well, the parts the player gets to are those they'd miss (2026-12-20, "the objective its perfect prediction").</param>
         /// <param name="pieceOf">What each part is made of, for what prepares it.</param>
         public static IReadOnlyList<PracticeSpots.Spot> Arrange(IEnumerable<PracticeSpots.Spot> spots, bool likeliestMissedFirst = false,
                                                                 Func<PracticeSpots.Spot, PatternChain.Piece>? pieceOf = null)
-            => PatternChain.Order((likeliestMissedFirst ? spots.OrderByDescending(s => s.Predicted ?? double.PositiveInfinity) : spots.OrderBy(s => s.LastTried))
+            => PatternChain.Order((likeliestMissedFirst ? spots.OrderByDescending(s => s.Order ?? double.PositiveInfinity) : spots.OrderBy(s => s.LastTried))
                                   .ThenBy(s => s.Map, StringComparer.Ordinal).ThenBy(s => s.Start), pieceOf);
 
         private static List<HitObject> objectsOf(Source source)

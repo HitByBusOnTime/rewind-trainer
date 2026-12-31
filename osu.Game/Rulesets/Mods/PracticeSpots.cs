@@ -91,11 +91,24 @@ namespace osu.Game.Rulesets.Mods
         /// <param name="SameDay">Whether it comes back the same day when it was missed at the first try, or waits for the next one (<see cref="SameDayTrial"/>). Null if nothing was drawn for it.</param>
         /// <param name="Due">Whether it was missed today, comes back today, and hasn't yet (<see cref="SameDayTrial"/>).</param>
         /// <param name="AccurateAfterMiss">Whether <paramref name="Accuracy"/> is for getting past what was missed (<see cref="Beatmaps.PracticePart.AccurateAfterMiss"/>).</param>
+        /// <param name="Notes">How many notes it has, with those hit together as one. 0 if they weren't counted.</param>
+        /// <param name="Rests">If others would teach more in its place (<see cref="WithRests"/>): whether it's left out of today's Practice maps for that, or is where it would have been. Null for all the others.</param>
+        /// <param name="Place">The chance of the one whose place it has in the order (<see cref="WithRests"/>).</param>
         public record Spot(string Map, double Start, double End, DateTime LastTried, int Tries = 0, int Passed = 0, string? Chosen = null, RandomPlacement? Random = null,
                            DateTime LastDay = default, bool PassedOnLastDay = false, double? Predicted = null, bool Timing = false, double UsualNotBest = 0, bool NewLayout = false,
                            double? Jumps = null, bool Foundation = false, double? Accuracy = null, bool Sliders = false, bool? Hidden = null, bool Leaving = false, bool? Yesterday = null, int TimesOnLastDay = 0, bool? SameDay = null,
-                           bool Due = false, bool? AccurateAfterMiss = null)
+                           bool Due = false, bool? AccurateAfterMiss = null, int Notes = 0, bool? Rests = null, double? Place = null)
         {
+            /// <summary>
+            /// How much one more day at it teaches: the misses there are to lose, by the share of them that a day takes away. Each doubling of the days takes the same share.
+            /// </summary>
+            public double Gain => -Math.Log(1 - Math.Min(Predicted ?? 0, 0.995)) * Math.Log2(1 + 1d / Math.Max(1, Tries));
+
+            /// <summary>
+            /// Which come before others in a Practice map once their misses are predicted: those with more of it.
+            /// </summary>
+            public double? Order => Place ?? Predicted;
+
             /// <summary>
             /// What comes first in a Practice map: 0 is back from the day before (<see cref="StuckYesterday"/>), then 1 is back from earlier today (<see cref="SameDayTrial"/>), and 2 is all the others.
             /// </summary>
@@ -107,9 +120,9 @@ namespace osu.Game.Rulesets.Mods
             public bool WasMissedOn(DateTime day) => LastDay == day && !PassedOnLastDay;
 
             /// <summary>
-            /// Whether it was missed today and isn't to come back before tomorrow (<see cref="SameDayTrial"/>).
+            /// Whether it was missed today and isn't to come back before tomorrow (<see cref="SameDayTrial"/>), or rests (<see cref="WithRests"/>).
             /// </summary>
-            public bool Waits(DateTime today) => SameDay == false && WasMissedOn(today);
+            public bool Waits(DateTime today) => Rests == true || (SameDay == false && WasMissedOn(today));
         }
 
         /// <param name="Raw">The map as it was made.</param>
@@ -410,7 +423,7 @@ namespace osu.Game.Rulesets.Mods
                                      .Where(t => t.passed != null).GroupBy(t => t.day == default ? (object)new object() : t.day).Select(g => g.First().passed!.Value).ToList();
 
                 return new Spot(hash, starts[s.First], starts[s.End - 1], s.LastTried, went.Count, went.Count(passed => passed), Random: s.Random, LastDay: s.LastDay,
-                                PassedOnLastDay: s.PassedOnLastDay, TimesOnLastDay: s.TimesOnLastDay);
+                                PassedOnLastDay: s.PassedOnLastDay, TimesOnLastDay: s.TimesOnLastDay, Notes: s.End - s.First);
             });
 
             // Null if most of it wasn't played.
@@ -443,12 +456,74 @@ namespace osu.Game.Rulesets.Mods
         /// <returns>Before them, all of those that come back from the day before (<see cref="StuckYesterday"/>) or from earlier today, however hard they are. Without those that wait for tomorrow (<see cref="SameDayTrial"/>).</returns>
         public static IReadOnlyList<Spot> Hardest(IReadOnlyCollection<Spot> spots, DateTime? today = null, PartPrediction.Chances? chances = null)
         {
-            var back = spots.Where(s => s.Turn < 2).Select(s => chances?.With(s) ?? s).OrderBy(s => s.Turn).ThenByDescending(s => s.Predicted ?? 0).ThenBy(s => s.LastTried);
+            var back = spots.Where(s => s.Turn < 2).Select(s => chances?.With(s) ?? s).OrderBy(s => s.Turn).ThenByDescending(s => s.Order ?? 0).ThenBy(s => s.LastTried);
 
             // Left out only now, so the others are chosen as they'd be with them.
             var day = today ?? PracticeHistory.DayOf(DateTime.UtcNow);
 
             return back.Concat(hardest(spots, today, chances).Where(s => s.Turn == 2 && !s.Waits(day))).ToList();
+        }
+
+        /// <summary>
+        /// Puts those of the hardest spots first that teach the player most (<see cref="Spot.Gain"/>), and finds those practised so often that others take their room in the map for that.
+        /// Half of these rest (<see cref="PracticeHalves"/>), for as many days as they were practised on, and are back where they were for a day then. The others stay where they were.
+        /// </summary>
+        /// <remarks>
+        /// In the record (2026-12-31), 17 of 196 osu! parts had half of the time spent at parts, those in a map had been practised on 6 or 7 days, and 8 in 10 were the same as the day before.
+        /// Each doubling of the days a part had come took a fifth of its misses away, so the tenth time teaches a part of what the second does. In this order, with half of them resting, a map
+        /// had 17 parts instead of 14, practised on 2 days or so. The next time they really were played, 78% were missed (76% before), with 21 misses a minute instead of 14. In mania 71% (56%), with 12 instead of 9.
+        ///
+        /// Those with fewer notes than most come last: they were predicted to be missed 66% of the time and were 19%.
+        ///
+        /// Whether the ones that rest lose anything isn't known from that: it shows when they're back, next to the half that came every day until then. As long as they were practised on,
+        /// as what took more days to learn is kept longer, and without an end a hard one would only be back after weeks.
+        /// </remarks>
+        /// <param name="spots">What <see cref="Find"/> found, each with its chance (<see cref="Spot.Predicted"/>), which has to be good enough to choose by (<see cref="PartPrediction.Chooses"/>).</param>
+        /// <param name="today">The day it is (<see cref="PracticeHistory.DayOf"/>). What was tried today already never rests: whether that comes back is for <see cref="SameDayTrial"/>.</param>
+        /// <param name="lengthOf">How long one takes in the map.</param>
+        /// <param name="length">How long the map gets. None of them rests if everything fits.</param>
+        public static IReadOnlyList<Spot> WithRests(IReadOnlyList<Spot> spots, DateTime today, Func<Spot, double> lengthOf, double? length)
+        {
+            var before = LikeliestMissed(spots);
+
+            if (before.Count == 0)
+                return spots;
+
+            int usualNotes = spots.Select(s => s.Notes).Order().ElementAt(spots.Count / 2);
+            var after = before.OrderByDescending(s => s.Notes >= usualNotes).ThenByDescending(s => s.Gain).ToList();
+
+            var fits = thoseThatFit(after).ToHashSet();
+            var gone = thoseThatFit(before).Where(s => !fits.Contains(s) && s.LastDay < today)
+                                           .ToDictionary(s => s, s => PracticeHalves.Has("worn", s.Map, s.Start) && (today - s.LastDay).TotalDays <= s.Tries);
+
+            after.RemoveAll(gone.ContainsKey);
+
+            for (int i = 0; i < before.Count; i++)
+            {
+                if (gone.TryGetValue(before[i], out bool rests) && !rests)
+                    after.Insert(Math.Min(i, after.Count), before[i]);
+            }
+
+            // They only change places among themselves, so what else is in the map comes where it did.
+            var places = after.Select((s, i) => (s, i)).ToDictionary(s => s.s, s => before[s.i].Predicted);
+
+            return spots.Select(s => s with { Rests = gone.TryGetValue(s, out bool rests) ? rests : null, Place = places.GetValueOrDefault(s) }).ToList();
+
+            IEnumerable<Spot> thoseThatFit(IEnumerable<Spot> all)
+            {
+                double taken = 0;
+
+                foreach (var spot in all)
+                {
+                    double takes = lengthOf(spot);
+
+                    if (taken > 0 && taken + takes > length)
+                        yield break;
+
+                    taken += takes;
+                    yield return spot;
+                }
+            }
         }
 
         private static IReadOnlyList<Spot> hardest(IReadOnlyCollection<Spot> spots, DateTime? today, PartPrediction.Chances? chances)
@@ -481,6 +556,7 @@ namespace osu.Game.Rulesets.Mods
         /// <remarks>
         /// A spot passed at the first try is left out until it's likely missed again (2026-12-20: "it should not have parts that easy at all", "the objective its perfect prediction").
         /// Its chance rises with the time since it was passed as much as the player's own record says they forget, so it comes back after that long, never after a fixed number of days.
+        /// Those that changed places (<see cref="WithRests"/>) are in that order.
         /// </remarks>
         public static IReadOnlyList<Spot> LikeliestMissed(IReadOnlyList<Spot> spots)
         {
@@ -497,7 +573,7 @@ namespace osu.Game.Rulesets.Mods
             double least = kept.Count > 0 ? kept.Min(chanceOf) : usual;
 
             return spots.Where(s => kept.Contains(s) || (s.PassedOnLastDay && chanceOf(s) >= least - 1e-9))
-                        .OrderByDescending(chanceOf).ThenBy(s => s.LastTried).ToList();
+                        .OrderByDescending(s => s.Order ?? 0).ThenBy(s => s.LastTried).ToList();
         }
 
         private IEnumerable<Spot> spotsOf(string hash, Map map, IReadOnlyList<EarlierPlay> earlier) => spotsOf(hash, map, earlier, rewindsWhenStuck);

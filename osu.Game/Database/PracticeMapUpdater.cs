@@ -943,6 +943,8 @@ namespace osu.Game.Database
 
         private SameDayTrial? sameDayTrial;
 
+        private WornRecord? worn;
+
         // Asked by the player's thread as well.
         private SameDayTrial sameDay => LazyInitializer.EnsureInitialized(ref sameDayTrial, () => new SameDayTrial(storage));
 
@@ -974,7 +976,29 @@ namespace osu.Game.Database
             sources.Spots = spots;
 
             var today = PracticeHistory.DayOf(DateTime.UtcNow);
-            var found = sameDay.Draw(ruleset.ShortName, today, spots.StuckYesterday(spots.Find(), today));
+
+            sources.CountIn = spots.CountIn();
+            Logger.Log($"[practice] {ruleset.Name}: parts start {(sources.CountIn is int beats ? $"{beats} beats" : "a measure")} before their first note; {spots.CountInSays}");
+
+            // How likely each part is missed at its first try (2026-12-20, "the objective its perfect prediction"): learnt once for each record, from every ruleset.
+            var chances = PartPrediction.For(record).In(ruleset.ShortName);
+            Logger.Log($"[practice] {ruleset.Name}: predicting parts: {chances.Says}");
+
+            // Those practised so often that others teach more, of which half rest: before anything else could bring them back.
+            var all = spots.Find();
+
+            if (chances.Chooses)
+            {
+                all = PracticeSpots.WithRests(all.Select(chances.With).ToList(), today, lengthOf, spots.LengthToFinish);
+
+                if (all.Any(s => s.Rests != null))
+                {
+                    Logger.Log($"[practice] {ruleset.Name}: {all.Count(s => s.Rests != null)} spots were practised so often that others teach more now, {all.Count(s => s.Rests == true)} of them rest today");
+                    (worn ??= new WornRecord(storage)).Write(ruleset.ShortName, today, all);
+                }
+            }
+
+            var found = sameDay.Draw(ruleset.ShortName, today, spots.StuckYesterday(all.Where(s => s.Rests != true).ToList(), today)).Concat(all.Where(s => s.Rests == true)).ToList();
             double? length = spots.LengthToFinish;
 
             // Some of it was played already: what's left. Without a length to go by, one part more.
@@ -992,27 +1016,20 @@ namespace osu.Game.Database
                 (yesterdays ??= new YesterdayRecord(storage)).Write(ruleset.ShortName, today, found);
             }
 
-            sources.CountIn = spots.CountIn();
-            Logger.Log($"[practice] {ruleset.Name}: parts start {(sources.CountIn is int beats ? $"{beats} beats" : "a measure")} before their first note; {spots.CountInSays}");
-
             var catalog = spots.Catalog(mayBeOlder: inRound);
 
             if (written.GetValueOrDefault(ruleset.ShortName) != catalog)
                 toWrite[ruleset.ShortName] = (ruleset, catalog);
 
-            // How likely each part is missed at its first try (2026-12-20, "the objective its perfect prediction"): learnt once for each record, from every ruleset.
-            var chances = PartPrediction.For(record).In(ruleset.ShortName);
-            Logger.Log($"[practice] {ruleset.Name}: predicting parts: {chances.Says}");
-
             // With nothing else to learn, like on a player's first day, they come back all the same: an empty map teaches nothing.
             if (PracticeSpots.Hardest(found, today, chances).Count == 0)
-                found = found.Select(s => s.Waits(today) ? s with { SameDay = null } : s).ToList();
+                found = found.Select(s => s.Waits(today) ? s with { SameDay = null, Rests = null } : s).ToList();
 
             // They're in no map today, and nothing else may bring them back either.
             sources.Waiting = found.Where(s => s.Waits(today)).ToList();
 
             if (found.Any(s => s.WasMissedOn(today)))
-                Logger.Log($"[practice] {ruleset.Name}: {found.Count(s => s.WasMissedOn(today))} spots missed at the first try today, {sources.Waiting.Count} of them wait for tomorrow, {found.Count(s => s.Due)} come back first");
+                Logger.Log($"[practice] {ruleset.Name}: {found.Count(s => s.WasMissedOn(today))} spots missed at the first try today, {sources.Waiting.Count(s => s.Rests != true)} of them wait for tomorrow, {found.Count(s => s.Due)} come back first");
 
             var toLearn = found.ToLookup(columnsOf);
             var hardest = toLearn.ToDictionary(g => g.Key, g => thatFit(PracticeSpots.Hardest(g.ToList(), chances: chances).Select(sources.OpenToChange).OfType<PracticeMapBuilder.Source>()));
@@ -1078,7 +1095,7 @@ namespace osu.Game.Database
             // they were passed at the first try 14% of the time in osu!, the spots stuck at 33%). A spot passed at the first try the last time isn't there (see PracticeSpots.Hardest).
             // Once the prediction chooses, both together, the likeliest to be missed first.
             if (chances.Chooses)
-                forEveryMode.AddRange(TakeTurns(layouts.Select(c => patterns[c].Select(withChance).Concat(stuckOf[c]).OrderByDescending(s => s.Predicted ?? double.PositiveInfinity))));
+                forEveryMode.AddRange(TakeTurns(layouts.Select(c => patterns[c].Select(withChance).Concat(stuckOf[c]).OrderByDescending(s => s.Order ?? double.PositiveInfinity))));
             else
             {
                 forEveryMode.AddRange(TakeTurns(layouts.Select(c => patterns[c].Select(withChance))));
@@ -1101,12 +1118,18 @@ namespace osu.Game.Database
 
             int columnsOf(PracticeSpots.Spot spot) => PracticeMapUpdater.columnsOf(sources.Open(spot.Map)!.Playable);
 
+            double lengthOf(PracticeSpots.Spot spot)
+            {
+                waitWhilePlaying();
+                return sources.Open(spot.Map) is PracticeSpots.Map map ? PracticeMapBuilder.LengthOf(new PracticeMapBuilder.Source(spot, map.Playable, 0, sources.CountIn)) : 0;
+            }
+
             // The prediction knows nothing about habits, so it would put the parts for those last, where they're never played.
             PracticeSpots.Spot withChance(PracticeSpots.Spot spot) => spot.Sliders || spot.Leaving ? spot : chances.With(spot);
 
             // Once the prediction chooses, the likeliest to be missed first, so what fits in the map is what's likeliest missed. One without a chance was put in by another rule: first.
             IEnumerable<PracticeMapBuilder.Source> likeliestFirst(IEnumerable<PracticeMapBuilder.Source> all)
-                => backFirst(chances.Chooses ? all.OrderByDescending(s => s.Spot.Predicted ?? double.PositiveInfinity) : all, s => s.Spot);
+                => backFirst(chances.Chooses ? all.OrderByDescending(s => s.Spot.Order ?? double.PositiveInfinity) : all, s => s.Spot);
 
             // What the player got stuck at the day before, or earlier today, comes before everything else, so it always fits and it's what they get to (half of the plays end within three parts).
             static IEnumerable<T> backFirst<T>(IEnumerable<T> all, Func<T, PracticeSpots.Spot> spotOf) => all.OrderBy(t => spotOf(t).Turn);

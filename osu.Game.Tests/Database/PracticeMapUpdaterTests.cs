@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -72,7 +73,8 @@ namespace osu.Game.Tests.Database
         /// <param name="keys">Played in mania with this many keys (a mod of the number of keys).</param>
         /// <param name="other">Another map of the set, by its place among the osu! maps.</param>
         /// <param name="seconds">How long it took.</param>
-        private void play(bool stuck, int? seed = null, string ruleset = "osu", bool today = false, bool share = false, int? keys = null, int other = 0, double? seconds = null) => AddStep($"play it in {ruleset}{(keys == null ? "" : $" {keys}K")}, {(stuck ? "getting stuck" : "without a miss")}", () =>
+        /// <param name="upTo">The last note it got to, if not that of the map: the fewer there are, the faster the shapes of notes are learnt from them.</param>
+        private void play(bool stuck, int? seed = null, string ruleset = "osu", bool today = false, bool share = false, int? keys = null, int other = 0, double? seconds = null, int? upTo = null) => AddStep($"play it in {ruleset}{(keys == null ? "" : $" {keys}K")}, {(stuck ? "getting stuck" : "without a miss")}", () =>
         {
             var source = importedSet.Beatmaps.Where(b => b.Ruleset.OnlineID == 0).ElementAt(other);
             double[] notes = beatmaps.GetWorkingBeatmap(source).Beatmap.HitObjects.Select(o => o.StartTime).ToArray();
@@ -107,7 +109,7 @@ namespace osu.Game.Tests.Database
             if (seconds == null)
                 add(new { t = "end", id, reached = notes[^1], finished = true });
             else
-                add(new { t = "end", id, reached = notes[^1], finished = true, real = seconds });
+                add(new { t = "end", id, reached = notes[upTo ?? notes.Length - 1], finished = true, real = seconds });
 
             using (var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Append))
                 stream.Write(Encoding.UTF8.GetBytes(text.ToString()));
@@ -311,6 +313,105 @@ namespace osu.Game.Tests.Database
                 using var reader = new StreamReader(stream!);
                 return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l.StartsWith("{\"t\":\"missed\"", StringComparison.Ordinal)).Select(JObject.Parse)
                              .Select(l => ((string)l["map"]!, (double)l["start"]!, (double)l["end"]!, (bool)l["again"]!)).ToArray();
+            }
+        }
+
+        /// <summary>
+        /// Once the misses are predicted, spots practised on many days give their room to as hard ones that came less often: half of them rest, the others stay (<see cref="PracticeSpots.WithRests"/>).
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestPractisedOftenRestsOrStays(bool rests)
+        {
+            int daysBefore = 0;
+
+            AddStep("choose the half", () => PracticeHalves.InTests = rests);
+            AddStep("a record that says what's missed", () =>
+            {
+                LocalStorage.Delete(PracticeLog.FILENAME);
+                LocalStorage.Delete(SameDayTrial.FILENAME);
+                LocalStorage.Delete(WornRecord.FILENAME);
+                Realm.Write(r => r.RemoveRange(r.All<BeatmapSetInfo>().Where(s => s.ID == PracticeMapUpdater.SET_ID)));
+                Add(updater = new PracticeMapUpdater { FillsUp = false });
+
+                // Parts of maps that aren't there any more, half of them hard.
+                var random = new Random(1);
+                var text = new StringBuilder();
+
+                for (int day = 0; day < 8; day++)
+                {
+                    var parts = Enumerable.Range(0, 60).Select(i => (map: $"gone{i / 2}", start: 10000d + i % 2 * 20000, at: 1000d + i * 6000, missed: random.NextDouble() < (i % 4 < 2 ? 0.9 : 0.15))).ToList();
+
+                    text.AppendLine(JsonConvert.SerializeObject(new
+                    {
+                        t = "play", v = 21, id = $"practice{day}", at = DateTimeOffset.UtcNow.AddDays(day - 1100), ruleset = "osu", mod = "RO", mods = new[] { new { acronym = "RO" } }, map = "practice",
+                        title = "Rewind Trainer - Practice [osu!: some parts]", start = 1000, end = 361000, between = 10,
+                        parts = parts.Select(p => new { map = p.map, start = p.start, end = p.start + 4000, at = p.at, countIn = 2 })
+                    }));
+
+                    foreach (var p in parts.Where(p => p.missed))
+                        text.AppendLine(JsonConvert.SerializeObject(new { t = "rewind", id = $"practice{day}", missed = p.at + 2000, speed = 1.0, first = true }));
+
+                    text.AppendLine(JsonConvert.SerializeObject(new { t = "end", id = $"practice{day}", reached = 361000, finished = true, real = 361 }));
+                }
+
+                using var stream = LocalStorage.GetStream(PracticeLog.FILENAME, FileAccess.Write, FileMode.Append);
+                stream.Write(Encoding.UTF8.GetBytes(text.ToString()));
+            });
+
+            // The first map's spots are missed on the last five days, the third's on two, and the second's are passed now and then.
+            AddStep("in the last days", () =>
+            {
+                daysBefore = playedDays;
+                playedDays = 1000 - 13;
+            });
+
+            for (int i = 0; i < 5; i++)
+                play(stuck: i % 2 == 0, other: 1, seconds: 16, upTo: 110);
+
+            for (int i = 0; i < 2; i++)
+                play(stuck: true, other: 2, seconds: 16, upTo: 110);
+
+            for (int i = 0; i < 5; i++)
+                play(stuck: true, seconds: 16, upTo: 110);
+
+            // Learning the shapes of notes from all of that takes longer than a step may.
+            Task update = null!;
+            Stopwatch taken = null!;
+
+            AddStep("update", () =>
+            {
+                taken = Stopwatch.StartNew();
+                update = Task.Run(() => updater.Update());
+            });
+
+            for (int i = 1; i <= 6; i++)
+            {
+                int turn = i;
+                AddUntilStep("wait for it", () => update.IsCompleted || taken.Elapsed.TotalSeconds > turn * 8);
+            }
+
+            AddAssert("updated", () => update.IsCompletedSuccessfully);
+
+            AddAssert("both halves are written down", () => written().Select(l => (string?)l["map"]).ToHashSet(), () => Is.EqualTo(new[] { source.MD5Hash }));
+            AddAssert("whether they rest too", () => written().Select(l => (bool?)l["rests"]), () => Has.All.EqualTo(rests));
+            AddAssert(rests ? "they aren't there" : "they're there as before", () => working.Beatmap.PracticeParts.Any(p => p.Map == source.MD5Hash && p.Chosen == null), () => Is.EqualTo(!rests));
+            AddAssert("in the map of every mode as well", () => ofEveryMode.PracticeParts.Any(p => p.Map == source.MD5Hash && p.Chosen == null), () => Is.EqualTo(!rests));
+            AddAssert("nothing brings their notes back", () => !rests || !working.Beatmap.PracticeParts.Any(p => written().Any(w => p.Map == (string?)w["map"] && p.Start <= (double?)w["end"] && p.End >= (double?)w["start"])));
+            AddStep("both halves again, and the days as they were", () =>
+            {
+                PracticeHalves.InTests = null;
+                playedDays = daysBefore;
+            });
+
+            JObject[] written()
+            {
+                if (!LocalStorage.Exists(WornRecord.FILENAME))
+                    return Array.Empty<JObject>();
+
+                using var stream = LocalStorage.GetStream(WornRecord.FILENAME);
+                using var reader = new StreamReader(stream!);
+                return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(JObject.Parse).ToArray();
             }
         }
 
